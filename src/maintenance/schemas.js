@@ -1,0 +1,146 @@
+/**
+ * Request validation for the Maintenance Module. Every query string and body
+ * passes through one of these before it reaches the database.
+ */
+
+import { z } from 'zod';
+import { ApiError } from './errors.js';
+import { PLANT_CODES, ROLE_CODES, CRITICALITY, KINDS, LANGUAGES, MANUAL_STATUSES, ASSET_ID_PATTERN } from './config.js';
+
+const text = (max = 200) => z.string().trim().max(max);
+const optText = (max = 200) => text(max).optional();
+
+const contact = z.object({
+	name: optText(),
+	contactPerson: optText(),
+	phone: optText(40),
+	email: optText(120),
+}).partial();
+
+const isoDateOrBlank = z.union([z.literal(''), z.iso.date()]);
+
+const machineFields = {
+	departmentCode: text(8).toUpperCase().min(2, 'Choose a department.'),
+	name: text(120).min(1, 'Enter the machine name.'),
+	machineType: optText(80),
+	kind: z.enum(KINDS).optional(),
+	make: optText(80),
+	model: optText(80),
+	serialNo: optText(80),
+	yearInstalled: z.union([z.null(), z.coerce.number().int().min(1950).max(2100)]).optional(),
+	location: optText(120),
+	erpMachineId: z.union([z.null(), z.coerce.number().int().positive()]).optional(),
+	criticality: z.union([z.null(), z.enum(CRITICALITY)]).optional(),
+	contract: z.object({
+		type: z.enum(['None', 'AMC', 'Warranty']).optional(),
+		vendor: optText(),
+		startDate: isoDateOrBlank.optional(),
+		endDate: isoDateOrBlank.optional(),
+		notes: optText(500),
+	}).partial().optional(),
+	oem: contact.optional(),
+	serviceVendor: contact.optional(),
+	subAssemblies: z.array(z.object({
+		code: optText(10),
+		name: text(80).min(1),
+	})).max(60).optional(),
+	notes: optText(2000),
+};
+
+export const machineCreateBody = z.object({
+	plant: z.enum(PLANT_CODES, { message: 'Choose a plant.' }),
+	...machineFields,
+});
+
+export const machineUpdateBody = z.object(machineFields).partial();
+
+export const assetIdParam = z.object({
+	assetId: z.string().trim().toUpperCase().regex(ASSET_ID_PATTERN, 'Not a machine ID.'),
+});
+
+export const machinesQuery = z.object({
+	plant: z.enum(PLANT_CODES).optional(),
+	department: optText(8),
+	status: optText(40),
+	criticality: z.enum([...CRITICALITY, 'none']).optional(),
+	kind: z.enum(KINDS).optional(),
+	search: optText(100),
+	includeRetired: z.enum(['true', 'false', '1', '0']).optional().transform((v) => v === 'true' || v === '1'),
+});
+
+export const statusBody = z.object({ status: z.enum(MANUAL_STATUSES) });
+export const criticalityBody = z.object({ criticality: z.union([z.null(), z.enum(CRITICALITY)]) });
+export const retireBody = z.object({ reason: text(300).min(3, 'Say why the machine is retired.') });
+
+export const loginBody = z.object({
+	mobile: z.union([z.string(), z.number()]).transform(String),
+	pin: z.union([z.string(), z.number()]).transform(String),
+});
+
+const pin = z.string().regex(/^\d{4}$/, 'The PIN must be 4 digits.');
+
+export const userCreateBody = z.object({
+	name: text(80).min(2, 'Enter the name.'),
+	mobile: z.union([z.string(), z.number()]).transform(String),
+	pin,
+	role: z.enum(ROLE_CODES),
+	plants: z.array(z.enum(PLANT_CODES)).default([]),
+	language: z.enum(LANGUAGES).default('en'),
+});
+
+export const userUpdateBody = z.object({
+	name: text(80).min(2),
+	mobile: z.union([z.string(), z.number()]).transform(String),
+	role: z.enum(ROLE_CODES),
+	plants: z.array(z.enum(PLANT_CODES)),
+	language: z.enum(LANGUAGES),
+	active: z.boolean(),
+	pin: pin.optional(),
+}).partial();
+
+export const userIdParam = z.object({ id: z.string().regex(/^[a-f0-9]{24}$/i, 'Not a user id.') });
+
+export const myPinBody = z.object({ currentPin: pin, newPin: pin });
+export const myLanguageBody = z.object({ language: z.enum(LANGUAGES) });
+
+export const departmentBody = z.object({
+	code: z.string().trim().toUpperCase().regex(/^[A-Z]{2,4}$/, 'Code is 2–4 capital letters.'),
+	name: text(60).min(2),
+	erpNames: z.array(text(80)).default([]),
+});
+
+export const departmentUpdateBody = z.object({
+	name: text(60).min(2),
+	erpNames: z.array(text(80)),
+	active: z.boolean(),
+}).partial();
+
+export const machineTypeBody = z.object({
+	name: text(80).min(2),
+	kind: z.enum(KINDS).default('Production'),
+	parts: z.array(text(80).min(1)).max(60).default([]),
+});
+
+export const erpMachinesQuery = z.object({ plant: z.enum(PLANT_CODES) });
+
+/** An uploaded .xlsx as base64. Preview first; apply=true sends the same file again to save. */
+export const sheetBody = z.object({
+	fileBase64: z.string().min(10, 'Choose a sheet to upload.').max(20_000_000, 'The sheet is too large.'),
+	apply: z.boolean().default(false),
+});
+
+export const labelsQuery = z.object({
+	ids: z.string().trim().min(1).transform((s) => [...new Set(s.split(',').map((x) => x.trim().toUpperCase()).filter((x) => ASSET_ID_PATTERN.test(x)))].slice(0, 500)),
+});
+
+export function parse(schema, value) {
+	const result = schema.safeParse(value ?? {});
+	if (!result.success) {
+		const first = result.error.issues[0];
+		const where = first?.path?.length ? ` (${first.path.join('.')})` : '';
+		throw new ApiError(400, 'VALIDATION_FAILED', `${first?.message || 'Invalid request.'}${where}`, {
+			issues: result.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
+		});
+	}
+	return result.data;
+}
