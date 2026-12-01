@@ -32,7 +32,8 @@ import supplierPortalRoutes from './supplier-portal/routes/index.js';
 import issueToolRoutes from './issue-tool/routes.js';
 import maintenanceRoutes from './maintenance/routes.js';
 import { closeMaintenance } from './maintenance/db.js';
-import { appUrl as maintenanceAppUrl } from './maintenance/config.js';
+import { startMaintenanceJobs } from './maintenance/jobs.js';
+import { appUrl as maintenanceAppUrl, ASSET_ID_PATTERN as MAINT_ASSET_ID } from './maintenance/config.js';
 import { corsOrigins as issueToolCorsOrigins } from './issue-tool/config.js';
 import { scheduleJobs as scheduleSupplierPortalJobs } from './supplier-portal/jobs/index.js';
 import { closeSupplierPortal } from './supplier-portal/db/mongo.js';
@@ -186,14 +187,14 @@ app.use('/api/whatsapp-monitor', whatsappMonitorRoutes);
 // ISSUE_TOOL_ALLOW_WRITES=true.
 app.use('/api/issue-tool', issueToolRoutes);
 
-// CDC Maintenance Module — machine register (phase 1), tickets to follow.
+// CDC Maintenance Module — machine register and tickets.
 // Own Mongo database (MAINT_DB_NAME), own mobile + PIN users. /m/:assetId is
 // what a machine's printed QR label opens; it forwards to the module's screens
 // so the screens can move without reprinting labels.
 app.use('/api/maintenance', maintenanceRoutes);
 app.get('/m/:assetId', (req, res) => {
 	const id = String(req.params.assetId || '').toUpperCase();
-	if (!/^(PAN|AHM)-[A-Z]{2,4}-d{3,4}$/.test(id)) return res.status(404).send('Unknown machine');
+	if (!MAINT_ASSET_ID.test(id)) return res.status(404).send('Unknown machine');
 	res.redirect(302, `${maintenanceAppUrl()}/?m=${encodeURIComponent(id)}`);
 });
 
@@ -229,6 +230,10 @@ const server = app.listen(port, () => {
 	// must not be able to stop the backend from booting.
 	startWhatsappMonitor().catch((err) => {
 		console.error('WhatsApp monitor failed to start:', err);
+	});
+	// Maintenance tickets from the WhatsApp group; only where the monitor runs.
+	startMaintenanceJobs().catch((err) => {
+		console.error('Maintenance WhatsApp tickets failed to start:', err);
 	});
 });
 

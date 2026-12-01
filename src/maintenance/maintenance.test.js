@@ -179,3 +179,94 @@ test('parseSheet reads a sheet by its headers, in any column order', () => {
 	assert.equal(rows[0].rowNumber, 2);
 	assert.ok(COLUMNS.every((c) => c.header));
 });
+
+// ── tickets ──
+
+import { reportTemplate, parseReport, jidToMobile, deriveMachineStatus, minutesBetween, formatTicketNo, PROBLEM_LABELS } from './services/tickets.js';
+import { planMessage } from './services/wa-ingest.js';
+import { waGroups } from './config.js';
+
+const sampleMachine = { assetId: 'PAN-PRT-001', name: 'Heidelberg CD102', departmentName: 'Printing', plantName: 'Panchla' };
+
+test('the QR report reads back as the same machine and type, in every language', () => {
+	for (const type of ['Breakdown', 'Issue']) {
+		for (const lang of Object.keys(PROBLEM_LABELS)) {
+			const typed = reportTemplate(sampleMachine, type, lang) + 'Feeder jam, sheets double';
+			assert.deepEqual(parseReport(typed), { assetId: 'PAN-PRT-001', type, problem: 'Feeder jam, sheets double' }, `${type} ${lang}`);
+		}
+	}
+	assert.equal(reportTemplate(sampleMachine, 'Breakdown', 'bn').split('\n')[2], 'Problem / সমস্যা: ');
+});
+
+test('a report with nothing written still opens, with an empty problem', () => {
+	assert.deepEqual(parseReport(reportTemplate(sampleMachine, 'Breakdown')), { assetId: 'PAN-PRT-001', type: 'Breakdown', problem: '' });
+});
+
+test('the problem can run over several lines, or sit above the template', () => {
+	const below = reportTemplate(sampleMachine, 'Issue') + 'Noise from gear\nsince morning';
+	assert.equal(parseReport(below).problem, 'Noise from gear\nsince morning');
+	const above = 'Urgent please\n' + reportTemplate(sampleMachine, 'Issue');
+	assert.equal(parseReport(above).problem, 'Urgent please');
+	// "Problem:" line deleted: everything after the machine name line.
+	assert.equal(parseReport('🔴 BREAKDOWN · pan-prt-001\nHeidelberg CD102\nmotor burnt').problem, 'motor burnt');
+	assert.equal(parseReport('🔴 BREAKDOWN · pan-prt-001\nx').assetId, 'PAN-PRT-001');
+});
+
+test('a message that only mentions a machine ID is not a report', () => {
+	assert.equal(parseReport('PAN-PRT-001 is running fine now'), null);
+	assert.equal(parseReport('BREAKDOWN on the folder'), null);
+	assert.equal(parseReport(''), null);
+	assert.equal(parseReport(undefined), null);
+	assert.equal(parseReport('🟡 ISSUE · KOL-PRT-001'), null);
+});
+
+test('a WhatsApp sender id becomes a 10-digit mobile', () => {
+	assert.equal(jidToMobile('919830012345@c.us'), '9830012345');
+	assert.equal(jidToMobile('9830012345@c.us'), '9830012345');
+	assert.equal(jidToMobile('18425543938231@lid'), null);
+	assert.equal(jidToMobile(null), null);
+});
+
+test('open tickets set the machine status; closing the last one sets it running', () => {
+	assert.equal(deriveMachineStatus('Running', [{ type: 'Breakdown' }]), 'Down');
+	assert.equal(deriveMachineStatus('Idle', [{ type: 'Breakdown' }]), 'Down');
+	assert.equal(deriveMachineStatus('Running', [{ type: 'Issue' }]), 'Running with issue');
+	assert.equal(deriveMachineStatus('Idle', [{ type: 'Issue' }]), 'Idle');
+	assert.equal(deriveMachineStatus('Down', [{ type: 'Issue' }]), 'Running with issue');
+	assert.equal(deriveMachineStatus('Down', []), 'Running');
+	assert.equal(deriveMachineStatus('Running with issue', []), 'Running');
+	assert.equal(deriveMachineStatus('Idle', []), 'Idle');
+	assert.equal(deriveMachineStatus('Under planned maintenance', []), 'Under planned maintenance');
+});
+
+test('downtime minutes and ticket numbers', () => {
+	assert.equal(minutesBetween('2026-12-01T10:00:00Z', '2026-12-01T11:30:20Z'), 90);
+	assert.equal(minutesBetween('2026-12-01T10:00:00Z', '2026-12-01T09:00:00Z'), 0);
+	assert.equal(minutesBetween(null, new Date()), null);
+	assert.equal(formatTicketNo('PAN', 7), 'TK-PAN-0007');
+	assert.equal(formatTicketNo('AHM', 12345), 'TK-AHM-12345');
+});
+
+test('a WhatsApp message is a report, a reply to something, or nothing', () => {
+	const report = { msgId: 'a', text: reportTemplate(sampleMachine, 'Breakdown') + 'stopped', threadRootId: 'a' };
+	assert.equal(planMessage(report).kind, 'report');
+	assert.equal(planMessage({ ...report, fromMe: true }).kind, 'ignore');
+	// A root message's thread is itself: not a reply.
+	assert.equal(planMessage({ msgId: 'b', text: 'hello', threadRootId: 'b' }).kind, 'ignore');
+	assert.deepEqual(planMessage({ msgId: 'c', text: '[image]', quotedMsgId: 'a', threadRootId: 'a' }), { kind: 'reply', refs: ['a'] });
+	assert.deepEqual(planMessage({ msgId: 'd', text: 'ok', quotedMsgId: 'c', threadRootId: 'a' }).refs, ['c', 'a']);
+});
+
+test('WhatsApp groups come from MAINT_WA_GROUPS, defaulting to CDC Maintenance for Panchla', () => {
+	const before = process.env.MAINT_WA_GROUPS;
+	try {
+		delete process.env.MAINT_WA_GROUPS;
+		assert.deepEqual([...waGroups()], [['919830312721-1551352436@g.us', 'PAN']]);
+		process.env.MAINT_WA_GROUPS = 'PAN=1@g.us; ahm=2@g.us, junk';
+		assert.deepEqual([...waGroups()], [['1@g.us', 'PAN'], ['2@g.us', 'AHM']]);
+		process.env.MAINT_WA_GROUPS = '';
+		assert.equal(waGroups().size, 0);
+	} finally {
+		if (before === undefined) delete process.env.MAINT_WA_GROUPS; else process.env.MAINT_WA_GROUPS = before;
+	}
+});

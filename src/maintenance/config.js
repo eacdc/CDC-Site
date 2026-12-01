@@ -58,6 +58,12 @@ export const CAN = {
 	/** Roles only an admin may hand out. */
 	grantPrivileged: ['admin'],
 	editDepartments: ['admin', 'coordinator'],
+	/** Open a ticket from the screens (a phone call, a freehand WhatsApp message). */
+	raiseTickets: ['admin', 'coordinator', 'plant_head', 'engineer'],
+	/** Assign, cancel, change Breakdown ↔ Issue. */
+	manageTickets: ['admin', 'coordinator', 'plant_head'],
+	/** Start work, close with what was done, add a note. */
+	workTickets: ['admin', 'coordinator', 'plant_head', 'engineer'],
 };
 export const PRIVILEGED_ROLES = ['admin', 'management'];
 
@@ -98,6 +104,43 @@ export function appUrl() {
 /** Base URL a printed QR points at; the asset ID is appended. */
 export function qrBaseUrl() {
 	return (process.env.MAINT_QR_BASE_URL || 'https://cdcapi.onrender.com/m').replace(/\/+$/, '');
+}
+
+/**
+ * Tickets. A Breakdown means the machine has stopped and runs the downtime
+ * clock; an Issue means it still runs. Open, Assigned and In progress are the
+ * open states.
+ */
+export const TICKET_TYPES = ['Breakdown', 'Issue'];
+export const TICKET_STATUSES = ['Open', 'Assigned', 'In progress', 'Closed', 'Cancelled'];
+export const OPEN_TICKET_STATUSES = ['Open', 'Assigned', 'In progress'];
+
+/** The CDC Maintenance WhatsApp group, read through the WhatsApp monitor. */
+const DEFAULT_WA_GROUPS = 'PAN=919830312721-1551352436@g.us';
+
+/**
+ * WhatsApp groups that QR reports are sent to, as group id → plant.
+ * MAINT_WA_GROUPS="PAN=<group id>;AHM=<group id>". A plant can have several
+ * groups; a group belongs to one plant.
+ */
+export function waGroups() {
+	const raw = process.env.MAINT_WA_GROUPS ?? DEFAULT_WA_GROUPS;
+	const out = new Map();
+	for (const part of raw.split(/[;,\s]+/)) {
+		const m = /^(PAN|AHM)=(.+@g\.us)$/i.exec(part.trim());
+		if (m) out.set(m[2], m[1].toUpperCase());
+	}
+	return out;
+}
+
+/**
+ * How often the module reads its WhatsApp groups (node-cron). The monitor
+ * polls every group every 5 minutes; this polls only the maintenance groups,
+ * so a report becomes a ticket within a minute or two. "off" leaves the
+ * fetching to the monitor and only turns stored messages into tickets.
+ */
+export function waPollCron() {
+	return (process.env.MAINT_WA_POLL_CRON || '* * * * *').trim();
 }
 
 /** PIN tries before the account is locked, and for how long. */

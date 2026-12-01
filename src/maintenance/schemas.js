@@ -5,7 +5,7 @@
 
 import { z } from 'zod';
 import { ApiError } from './errors.js';
-import { PLANT_CODES, ROLE_CODES, CRITICALITY, KINDS, LANGUAGES, MANUAL_STATUSES, ASSET_ID_PATTERN } from './config.js';
+import { PLANT_CODES, ROLE_CODES, CRITICALITY, KINDS, LANGUAGES, MANUAL_STATUSES, ASSET_ID_PATTERN, TICKET_TYPES } from './config.js';
 
 const text = (max = 200) => z.string().trim().max(max);
 const optText = (max = 200) => text(max).optional();
@@ -132,6 +132,39 @@ export const sheetBody = z.object({
 export const labelsQuery = z.object({
 	ids: z.string().trim().min(1).transform((s) => [...new Set(s.split(',').map((x) => x.trim().toUpperCase()).filter((x) => ASSET_ID_PATTERN.test(x)))].slice(0, 500)),
 });
+
+// ── tickets ──
+
+const flag = z.enum(['true', 'false', '1', '0']).optional().transform((v) => v === 'true' || v === '1');
+
+export const ticketsQuery = z.object({
+	view: z.enum(['open', 'closed', 'all']).default('open'),
+	plant: z.enum(PLANT_CODES).optional(),
+	type: z.enum(TICKET_TYPES).optional(),
+	assetId: z.string().trim().toUpperCase().regex(ASSET_ID_PATTERN).optional(),
+	mine: flag,
+	search: optText(100),
+});
+
+export const ticketNoParam = z.object({
+	ticketNo: z.string().trim().toUpperCase().regex(/^TK-(PAN|AHM)-\d{4,6}$/, 'Not a ticket number.'),
+});
+
+export const raiseTicketBody = z.object({
+	assetId: z.string().trim().toUpperCase().regex(ASSET_ID_PATTERN, 'Choose a machine.'),
+	type: z.enum(TICKET_TYPES, { message: 'Say whether the machine has stopped.' }),
+	problem: text(2000).min(3, 'Write what the problem is.'),
+});
+
+export const assignBody = z.object({ userId: z.string().regex(/^[a-f0-9]{24}$/i, 'Choose who to give it to.') });
+export const closeBody = z.object({
+	note: text(2000).min(3, 'Write what was done.'),
+	runningAt: z.iso.datetime({ offset: true }).optional(),
+});
+export const cancelBody = z.object({ reason: text(300).min(3, 'Say why the ticket is cancelled.') });
+export const noteBody = z.object({ text: text(2000).min(1, 'Write the note.') });
+export const ticketTypeBody = z.object({ type: z.enum(TICKET_TYPES) });
+export const assigneesQuery = z.object({ plant: z.enum(PLANT_CODES) });
 
 export function parse(schema, value) {
 	const result = schema.safeParse(value ?? {});

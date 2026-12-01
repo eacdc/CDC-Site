@@ -1,5 +1,5 @@
 /**
- * CDC Maintenance Module API — phase 1, the machine register.
+ * CDC Maintenance Module API: the machine register (phase 1) and tickets.
  *
  * Mounted at `/api/maintenance` by src/server.js; paths below are relative to
  * that. docs/maintenance-api.md is the contract the screens are built from.
@@ -26,6 +26,20 @@
  *   GET  /sheet                          register + unloaded ERP machines as .xlsx
  *   POST /sheet                          upload .xlsx: preview, or apply
  *
+ *   GET  /public/machines/:assetId       what a QR scan shows, with the WhatsApp report texts (no sign-in)
+ *
+ *   GET  /tickets                        open (default), closed or all tickets, with counts
+ *   POST /tickets                        open a ticket from the screens (or add to the machine's open one)
+ *   GET  /tickets/:ticketNo              one ticket with its timeline
+ *   POST /tickets/:ticketNo/assign       { userId }
+ *   POST /tickets/:ticketNo/start
+ *   POST /tickets/:ticketNo/close        { note, runningAt? }
+ *   POST /tickets/:ticketNo/cancel       { reason }
+ *   POST /tickets/:ticketNo/note         { text }
+ *   POST /tickets/:ticketNo/type         { type: Breakdown | Issue }
+ *   GET  /assignees?plant=PAN            who a ticket can be given to
+ *   GET  /whatsapp/health                when the maintenance group was last read
+ *
  *   GET  /users  POST /users  PUT /users/:id         (admin, coordinator)
  *   POST /departments  PUT /departments/:code        (admin, coordinator)
  *   POST /machine-types                               (admin, coordinator; upsert by name)
@@ -38,12 +52,19 @@ import { errorHandler, ApiError } from './errors.js';
 import { ready, Department, MachineType, Machine, audit } from './db.js';
 import {
 	PLANTS, ROLES, STATUSES, MANUAL_STATUSES, CRITICALITY, KINDS, LANGUAGES, CAN, can, ASSET_ID_PATTERN,
+	TICKET_TYPES, TICKET_STATUSES,
 } from './config.js';
 import {
 	parse, loginBody, machinesQuery, machineCreateBody, machineUpdateBody, assetIdParam, statusBody, criticalityBody,
 	retireBody, userCreateBody, userUpdateBody, userIdParam, myPinBody, myLanguageBody, departmentBody, departmentUpdateBody, machineTypeBody,
 	erpMachinesQuery, sheetBody, labelsQuery,
+	ticketsQuery, ticketNoParam, raiseTicketBody, assignBody, closeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
 } from './schemas.js';
+import {
+	listTickets, getTicket, raiseTicket, assignTicket, startTicket, closeTicket, cancelTicket, noteTicket, setTicketType,
+	assignees, machineTickets, publicMachine,
+} from './services/tickets.js';
+import { whatsappHealth } from './services/wa-ingest.js';
 import {
 	listMachines, getMachine, createMachine, updateMachine, setStatus, setCriticality, retireMachine, restoreMachine,
 	machinesForLabels, qrUrl,
@@ -72,6 +93,13 @@ router.get('/qr/:file', (req, res) => {
 	const svg = qr.imageSync(qrUrl(assetId), { type: 'svg', ec_level: 'M', margin: 1 });
 	res.set('Cache-Control', 'public, max-age=86400');
 	res.type('image/svg+xml').send(svg);
+});
+
+// What a QR scan opens. No sign-in: anyone at the machine can report on it,
+// so this shows only what identifies the machine and its open ticket.
+router.get('/public/machines/:assetId', async (req, res) => {
+	const { assetId } = parse(assetIdParam, req.params);
+	res.json(await publicMachine(assetId));
 });
 
 router.use(authenticate);
@@ -107,6 +135,8 @@ router.get('/lookups', async (req, res) => {
 		machineTypes: machineTypes.map(({ name, kind, parts, active }) => ({ name, kind, parts, active })),
 		roles: Object.entries(ROLES).map(([code, r]) => ({ code, label: r.label, allPlants: r.allPlants })),
 		statuses: STATUSES,
+		ticketTypes: TICKET_TYPES,
+		ticketStatuses: TICKET_STATUSES,
 		manualStatuses: MANUAL_STATUSES,
 		criticality: CRITICALITY,
 		kinds: KINDS,
@@ -124,7 +154,8 @@ router.post('/machines', requireCan('editMachines'), async (req, res) => {
 
 router.get('/machines/:assetId', async (req, res) => {
 	const { assetId } = parse(assetIdParam, req.params);
-	res.json(await getMachine(req.mt.user, assetId));
+	const out = await getMachine(req.mt.user, assetId);
+	res.json({ ...out, tickets: await machineTickets(req.mt.user, assetId) });
 });
 
 router.put('/machines/:assetId', requireCan('editMachines'), async (req, res) => {
@@ -195,6 +226,42 @@ router.post('/sheet', async (req, res) => {
 	const { fileBase64, apply } = parse(sheetBody, req.body);
 	const buffer = Buffer.from(fileBase64.replace(/^data:[^,]*,/, ''), 'base64');
 	res.json(await importSheet(user, buffer, { apply }));
+});
+
+router.get('/tickets', async (req, res) => {
+	res.json(await listTickets(req.mt.user, parse(ticketsQuery, req.query)));
+});
+
+router.post('/tickets', requireCan('raiseTickets'), async (req, res) => {
+	const out = await raiseTicket(req.mt.user, parse(raiseTicketBody, req.body));
+	res.status(out.merged ? 200 : 201).json(out);
+});
+
+router.get('/tickets/:ticketNo', async (req, res) => {
+	const { ticketNo } = parse(ticketNoParam, req.params);
+	res.json(await getTicket(req.mt.user, ticketNo));
+});
+
+const ticketAction = (permission, schema, fn) => [requireCan(permission), async (req, res) => {
+	const { ticketNo } = parse(ticketNoParam, req.params);
+	const body = schema ? parse(schema, req.body) : {};
+	res.json({ ticket: await fn(req.mt.user, ticketNo, body) });
+}];
+
+router.post('/tickets/:ticketNo/assign', ...ticketAction('manageTickets', assignBody, (u, no, b) => assignTicket(u, no, b.userId)));
+router.post('/tickets/:ticketNo/start', ...ticketAction('workTickets', null, (u, no) => startTicket(u, no)));
+router.post('/tickets/:ticketNo/close', ...ticketAction('workTickets', closeBody, (u, no, b) => closeTicket(u, no, b)));
+router.post('/tickets/:ticketNo/cancel', ...ticketAction('manageTickets', cancelBody, (u, no, b) => cancelTicket(u, no, b.reason)));
+router.post('/tickets/:ticketNo/note', ...ticketAction('workTickets', noteBody, (u, no, b) => noteTicket(u, no, b.text)));
+router.post('/tickets/:ticketNo/type', ...ticketAction('manageTickets', ticketTypeBody, (u, no, b) => setTicketType(u, no, b.type)));
+
+router.get('/assignees', requireCan('manageTickets'), async (req, res) => {
+	const { plant } = parse(assigneesQuery, req.query);
+	res.json({ users: await assignees(req.mt.user, plant) });
+});
+
+router.get('/whatsapp/health', async (req, res) => {
+	res.json(await whatsappHealth());
 });
 
 router.get('/users', requireCan('manageUsers'), async (req, res) => {
