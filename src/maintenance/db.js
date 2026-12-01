@@ -11,7 +11,7 @@
  */
 
 import mongoose from 'mongoose';
-import { mongoUri, dbName, PLANT_CODES, ROLE_CODES, STATUSES, CRITICALITY, KINDS, LANGUAGES } from './config.js';
+import { mongoUri, dbName, PLANT_CODES, ROLE_CODES, STATUSES, CRITICALITY, KINDS, LANGUAGES, TICKET_TYPES, TICKET_STATUSES } from './config.js';
 import { DEFAULT_DEPARTMENTS, DEFAULT_MACHINE_TYPES } from './seed.js';
 import { ApiError } from './errors.js';
 
@@ -121,7 +121,64 @@ const auditSchema = new Schema({
 }, { collection: 'mt_audit' });
 auditSchema.index({ entity: 1, entityId: 1, at: -1 });
 
+const person = new Schema({ id: String, name: String, phone: String }, { _id: false });
+
+const ticketUpdateSchema = new Schema({
+	at: { type: Date, default: Date.now },
+	/** report: a (further) report of the problem; reply: a WhatsApp reply to it; note, status, assigned, type: from the screens. */
+	kind: { type: String, required: true },
+	by: person,
+	text: { type: String, default: '' },
+	mediaUrl: { type: String, default: '' },
+	mediaType: { type: String, default: '' },
+	msgId: { type: String, default: '' },
+}, { _id: false });
+
+export const ticketSchema = new Schema({
+	ticketNo: { type: String, required: true, unique: true },
+	plant: { type: String, enum: PLANT_CODES, required: true },
+	assetId: { type: String, required: true },
+	machineName: { type: String, default: '' },
+	departmentCode: { type: String, default: '' },
+	type: { type: String, enum: TICKET_TYPES, required: true },
+	status: { type: String, enum: TICKET_STATUSES, default: 'Open' },
+	problem: { type: String, default: '' },
+	source: { type: String, enum: ['whatsapp', 'app'], required: true },
+	reportedBy: person,
+	reportedAt: { type: Date, required: true },
+	/** When the machine stopped: the report of a Breakdown, or the moment an Issue became one. */
+	downSince: { type: Date, default: null },
+	/** The WhatsApp messages that belong to this ticket: the report(s) and replies to them. */
+	waGroupId: { type: String, default: '' },
+	waMsgIds: { type: [String], default: [] },
+	assignedTo: actor,
+	assignedAt: { type: Date, default: null },
+	startedAt: { type: Date, default: null },
+	closedAt: { type: Date, default: null },
+	closedBy: actor,
+	closeNote: { type: String, default: '' },
+	/** When the machine ran again (Breakdown only); downtime = runningAt − downSince. */
+	runningAt: { type: Date, default: null },
+	downtimeMinutes: { type: Number, default: null },
+	cancelReason: { type: String, default: '' },
+	updates: { type: [ticketUpdateSchema], default: [] },
+	createdBy: actor,
+	updatedBy: actor,
+}, { timestamps: true, collection: 'mt_tickets' });
+ticketSchema.index({ assetId: 1, status: 1 });
+ticketSchema.index({ plant: 1, status: 1, reportedAt: -1 });
+ticketSchema.index({ waMsgIds: 1 });
+
+/** WhatsApp messages already looked at, so a message is turned into a ticket once. */
+const waSeenSchema = new Schema({
+	_id: String,
+	at: { type: Date, default: Date.now, expires: 60 * 60 * 24 * 90 },
+	result: { type: String, default: '' },
+}, { collection: 'mt_wa_seen' });
+
 export let Machine = null;
+export let Ticket = null;
+export let WaSeen = null;
 export let Department = null;
 export let MachineType = null;
 export let User = null;
@@ -157,7 +214,9 @@ export async function ready() {
 		User = connection.model('MtUser', userSchema);
 		Counter = connection.model('MtCounter', counterSchema);
 		Audit = connection.model('MtAudit', auditSchema);
-		await Promise.all([Machine, Department, MachineType, User, Counter, Audit].map((m) => m.init()));
+		Ticket = connection.model('MtTicket', ticketSchema);
+		WaSeen = connection.model('MtWaSeen', waSeenSchema);
+		await Promise.all([Machine, Department, MachineType, User, Counter, Audit, Ticket, WaSeen].map((m) => m.init()));
 		await seedDefaults();
 	})();
 	try {
@@ -191,4 +250,5 @@ export async function closeMaintenance() {
 	if (connection) await connection.close();
 	connection = null;
 	Machine = null;
+	Ticket = null;
 }
