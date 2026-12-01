@@ -1,0 +1,254 @@
+/**
+ * CDC Maintenance Module API — phase 1, the machine register.
+ *
+ * Mounted at `/api/maintenance` by src/server.js; paths below are relative to
+ * that. docs/maintenance-api.md is the contract the screens are built from.
+ *
+ *   POST /auth/login                     mobile + PIN → session token
+ *   GET  /qr/:assetId.svg                QR code for a machine label (no sign-in: it only encodes a URL)
+ *
+ *   GET  /session                        who is signed in, what they may do
+ *   POST /me/pin                         change own PIN
+ *   POST /me/language                    change own language
+ *   GET  /lookups                        plants, departments, machine types, roles, statuses
+ *
+ *   GET  /machines                       register list with filters and counts
+ *   POST /machines                       add a machine
+ *   GET  /machines/:assetId              one machine with its change history
+ *   PUT  /machines/:assetId              edit a machine
+ *   POST /machines/:assetId/status       Running ↔ Idle (the other statuses come from tickets)
+ *   POST /machines/:assetId/criticality  rate A / B / C (admin, management)
+ *   POST /machines/:assetId/retire       retire (never deleted; the ID is not reused)
+ *   POST /machines/:assetId/restore
+ *   GET  /labels?ids=PAN-PRT-001,…       machines for the QR label sheet
+ *
+ *   GET  /erp/machines?plant=PAN         ERP machine master, with which register machines use each
+ *   GET  /sheet                          register + unloaded ERP machines as .xlsx
+ *   POST /sheet                          upload .xlsx: preview, or apply
+ *
+ *   GET  /users  POST /users  PUT /users/:id         (admin, coordinator)
+ *   POST /departments  PUT /departments/:code        (admin, coordinator)
+ *   POST /machine-types                               (admin, coordinator; upsert by name)
+ */
+
+import { Router } from 'express';
+import qr from 'qr-image';
+import { login, authenticate, requireCan } from './auth.js';
+import { errorHandler, ApiError } from './errors.js';
+import { ready, Department, MachineType, Machine, audit } from './db.js';
+import {
+	PLANTS, ROLES, STATUSES, MANUAL_STATUSES, CRITICALITY, KINDS, LANGUAGES, CAN, can, ASSET_ID_PATTERN,
+} from './config.js';
+import {
+	parse, loginBody, machinesQuery, machineCreateBody, machineUpdateBody, assetIdParam, statusBody, criticalityBody,
+	retireBody, userCreateBody, userUpdateBody, userIdParam, myPinBody, myLanguageBody, departmentBody, departmentUpdateBody, machineTypeBody,
+	erpMachinesQuery, sheetBody, labelsQuery,
+} from './schemas.js';
+import {
+	listMachines, getMachine, createMachine, updateMachine, setStatus, setCriticality, retireMachine, restoreMachine,
+	machinesForLabels, qrUrl,
+} from './services/machines.js';
+import { listUsers, createUser, updateUser, changeOwnPin, setOwnLanguage } from './services/users.js';
+import { erpMachines } from './services/erp.js';
+import { buildSheet, importSheet } from './services/sheet.js';
+
+const router = Router();
+
+router.use((req, res, next) => {
+	res.set('Cache-Control', 'no-store');
+	next();
+});
+
+router.post('/auth/login', async (req, res) => {
+	res.json(await login(parse(loginBody, req.body)));
+});
+
+// A printed label's QR. It encodes only the machine's public URL, so it needs
+// no sign-in, and it can be cached: the URL for an ID never changes.
+router.get('/qr/:file', (req, res) => {
+	const m = /^([A-Z0-9-]+)\.svg$/i.exec(req.params.file);
+	const assetId = m?.[1]?.toUpperCase();
+	if (!assetId || !ASSET_ID_PATTERN.test(assetId)) throw new ApiError(404, 'UNKNOWN_MACHINE', 'Not a machine ID.');
+	const svg = qr.imageSync(qrUrl(assetId), { type: 'svg', ec_level: 'M', margin: 1 });
+	res.set('Cache-Control', 'public, max-age=86400');
+	res.type('image/svg+xml').send(svg);
+});
+
+router.use(authenticate);
+
+router.get('/session', (req, res) => {
+	const { user } = req.mt;
+	res.json({
+		user,
+		permissions: Object.fromEntries(Object.keys(CAN).map((k) => [k, can(user.role, k)])),
+	});
+});
+
+router.post('/me/pin', async (req, res) => {
+	const { currentPin, newPin } = parse(myPinBody, req.body);
+	res.json(await changeOwnPin(req.mt.user, currentPin, newPin));
+});
+
+router.post('/me/language', async (req, res) => {
+	const { language } = parse(myLanguageBody, req.body);
+	res.json(await setOwnLanguage(req.mt.user, language));
+});
+
+router.get('/lookups', async (req, res) => {
+	await ready();
+	const [departments, machineTypes] = await Promise.all([
+		Department.find().sort({ sort: 1, name: 1 }).lean(),
+		MachineType.find().sort({ kind: 1, name: 1 }).lean(),
+	]);
+	res.json({
+		plants: req.mt.user.visiblePlants.map((p) => PLANTS[p]),
+		allPlants: Object.values(PLANTS),
+		departments: departments.map(({ code, name, erpNames, active }) => ({ code, name, erpNames, active })),
+		machineTypes: machineTypes.map(({ name, kind, parts, active }) => ({ name, kind, parts, active })),
+		roles: Object.entries(ROLES).map(([code, r]) => ({ code, label: r.label, allPlants: r.allPlants })),
+		statuses: STATUSES,
+		manualStatuses: MANUAL_STATUSES,
+		criticality: CRITICALITY,
+		kinds: KINDS,
+		languages: LANGUAGES,
+	});
+});
+
+router.get('/machines', async (req, res) => {
+	res.json(await listMachines(req.mt.user, parse(machinesQuery, req.query)));
+});
+
+router.post('/machines', requireCan('editMachines'), async (req, res) => {
+	res.status(201).json({ machine: await createMachine(req.mt.user, parse(machineCreateBody, req.body)) });
+});
+
+router.get('/machines/:assetId', async (req, res) => {
+	const { assetId } = parse(assetIdParam, req.params);
+	res.json(await getMachine(req.mt.user, assetId));
+});
+
+router.put('/machines/:assetId', requireCan('editMachines'), async (req, res) => {
+	const { assetId } = parse(assetIdParam, req.params);
+	res.json(await updateMachine(req.mt.user, assetId, parse(machineUpdateBody, req.body)));
+});
+
+// Idle / back to running: the coordinator, the plant head, or anyone at the
+// machine (operator, engineer) may say a machine has no load.
+router.post('/machines/:assetId/status', async (req, res) => {
+	const { assetId } = parse(assetIdParam, req.params);
+	const { status } = parse(statusBody, req.body);
+	if (['stores', 'purchase'].includes(req.mt.user.role)) throw new ApiError(403, 'NOT_ALLOWED', 'Your role cannot change machine status.');
+	res.json({ machine: await setStatus(req.mt.user, assetId, status) });
+});
+
+router.post('/machines/:assetId/criticality', requireCan('rateCriticality'), async (req, res) => {
+	const { assetId } = parse(assetIdParam, req.params);
+	const { criticality } = parse(criticalityBody, req.body);
+	res.json({ machine: await setCriticality(req.mt.user, assetId, criticality) });
+});
+
+router.post('/machines/:assetId/retire', requireCan('editMachines'), async (req, res) => {
+	const { assetId } = parse(assetIdParam, req.params);
+	const { reason } = parse(retireBody, req.body);
+	res.json({ machine: await retireMachine(req.mt.user, assetId, reason) });
+});
+
+router.post('/machines/:assetId/restore', requireCan('editMachines'), async (req, res) => {
+	const { assetId } = parse(assetIdParam, req.params);
+	res.json({ machine: await restoreMachine(req.mt.user, assetId) });
+});
+
+router.get('/labels', async (req, res) => {
+	const { ids } = parse(labelsQuery, req.query);
+	res.json({ machines: await machinesForLabels(req.mt.user, ids) });
+});
+
+router.get('/erp/machines', requireCan('editMachines'), async (req, res) => {
+	const { plant } = parse(erpMachinesQuery, req.query);
+	if (!req.mt.user.visiblePlants.includes(plant)) throw new ApiError(403, 'NOT_YOUR_PLANT', 'Not your plant.');
+	await ready();
+	const [rows, linked] = await Promise.all([
+		erpMachines(plant),
+		Machine.find({ plant, erpMachineId: { $ne: null }, retired: { $ne: true } }, { assetId: 1, erpMachineId: 1, name: 1 }).lean(),
+	]);
+	const usedBy = new Map();
+	for (const m of linked) {
+		if (!usedBy.has(m.erpMachineId)) usedBy.set(m.erpMachineId, []);
+		usedBy.get(m.erpMachineId).push(m.assetId);
+	}
+	res.json({ machines: rows.map((r) => ({ ...r, usedBy: usedBy.get(r.erpMachineId) || [] })) });
+});
+
+router.get('/sheet', requireCan('editMachines'), async (req, res) => {
+	const buf = await buildSheet(req.mt.user);
+	const day = new Date().toISOString().slice(0, 10);
+	res.set('Content-Disposition', `attachment; filename="machine-register-${day}.xlsx"`);
+	res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').send(buf);
+});
+
+// Rating criticality is part of what the sheet is for, so management (who
+// cannot edit machines otherwise) may upload too; the planner refuses any
+// non-criticality change their role does not allow.
+router.post('/sheet', async (req, res) => {
+	const user = req.mt.user;
+	if (!can(user.role, 'editMachines') && !can(user.role, 'rateCriticality')) throw new ApiError(403, 'NOT_ALLOWED', 'Your role cannot load the register sheet.');
+	const { fileBase64, apply } = parse(sheetBody, req.body);
+	const buffer = Buffer.from(fileBase64.replace(/^data:[^,]*,/, ''), 'base64');
+	res.json(await importSheet(user, buffer, { apply }));
+});
+
+router.get('/users', requireCan('manageUsers'), async (req, res) => {
+	res.json(await listUsers());
+});
+
+router.post('/users', requireCan('manageUsers'), async (req, res) => {
+	res.status(201).json({ user: await createUser(req.mt.user, parse(userCreateBody, req.body)) });
+});
+
+router.put('/users/:id', requireCan('manageUsers'), async (req, res) => {
+	const { id } = parse(userIdParam, req.params);
+	res.json({ user: await updateUser(req.mt.user, id, parse(userUpdateBody, req.body)) });
+});
+
+router.post('/departments', requireCan('editDepartments'), async (req, res) => {
+	await ready();
+	const body = parse(departmentBody, req.body);
+	if (await Department.exists({ code: body.code })) throw new ApiError(409, 'DUPLICATE', `Department code ${body.code} is taken.`);
+	const last = await Department.findOne().sort({ sort: -1 }).lean();
+	const d = await Department.create({ ...body, sort: (last?.sort || 0) + 10 });
+	await audit({ user: req.mt.user, entity: 'department', entityId: d.code, action: 'created', note: d.name });
+	res.status(201).json({ department: { code: d.code, name: d.name, erpNames: d.erpNames, active: d.active } });
+});
+
+// The code is in every asset ID of the department, so only the name, ERP
+// names and active flag can change.
+router.put('/departments/:code', requireCan('editDepartments'), async (req, res) => {
+	await ready();
+	const code = String(req.params.code || '').toUpperCase();
+	const d = await Department.findOne({ code });
+	if (!d) throw new ApiError(404, 'UNKNOWN_DEPARTMENT', `No department ${code}.`);
+	const { name, erpNames, active } = parse(departmentUpdateBody, req.body);
+	if (name !== undefined) d.name = name;
+	if (erpNames !== undefined) d.erpNames = erpNames;
+	if (active !== undefined) {
+		if (active === false && await Machine.exists({ departmentCode: code, retired: { $ne: true } })) {
+			throw new ApiError(409, 'DEPARTMENT_IN_USE', 'Machines are still in this department. Move them first.');
+		}
+		d.active = Boolean(active);
+	}
+	await d.save();
+	await audit({ user: req.mt.user, entity: 'department', entityId: code, action: 'edited' });
+	res.json({ department: { code: d.code, name: d.name, erpNames: d.erpNames, active: d.active } });
+});
+
+router.post('/machine-types', requireCan('editDepartments'), async (req, res) => {
+	await ready();
+	const body = parse(machineTypeBody, req.body);
+	const t = await MachineType.findOneAndUpdate({ name: body.name }, { $set: { ...body, active: true } }, { upsert: true, new: true });
+	await audit({ user: req.mt.user, entity: 'machine-type', entityId: t.name, action: 'saved', note: t.parts.join(' | ') });
+	res.json({ machineType: { name: t.name, kind: t.kind, parts: t.parts, active: t.active } });
+});
+
+router.use(errorHandler);
+
+export default router;
