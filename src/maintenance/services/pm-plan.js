@@ -6,6 +6,9 @@
  */
 
 import ExcelJS from 'exceljs';
+import { readFileSync, existsSync } from 'fs';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
 import { ready, Machine, audit } from '../db.js';
 import { ApiError } from '../errors.js';
 import { PLANTS } from '../config.js';
@@ -19,6 +22,14 @@ const PLANT_ADDRESS = {
 	AHM: 'Super Industrial Park, Plot No. 46, 47, 52, 53, Village Dhanvada, Taluka Bavla, Ahmedabad - 382220, Gujarat',
 };
 const DOC_NO = 'Document no. CDCPPL-MNT-PMC';
+
+/** The company logo shown before the company name (the backend's images/cdc logo.png). */
+const LOGO_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'images', 'cdc logo.png');
+let logoCache;
+function companyLogo() {
+	if (logoCache === undefined) logoCache = existsSync(LOGO_PATH) ? readFileSync(LOGO_PATH) : null;
+	return logoCache;
+}
 const ISSUE = 'Issue no. 01, Issue date - 01.06.2026';
 const REVISION = 'Revision no. 00, date - NA';
 
@@ -137,11 +148,11 @@ function ymdToDate(ymd) {
 }
 
 /** One month's plan sheet in the plant's format. */
-function addMonthSheet(wb, name, plant, ym, rows) {
+function addMonthSheet(wb, name, plant, ym, rows, logoId) {
 	const ws = wb.addWorksheet(name, {
 		pageSetup: { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true, margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.3, footer: 0.3 } },
 	});
-	ws.columns = [{ width: 9 }, { width: 16 }, { width: 46 }, { width: 15 }, { width: 16 }];
+	ws.columns = [{ width: 12 }, { width: 16 }, { width: 46 }, { width: 15 }, { width: 16 }];
 	const head = (r, text, font, align = 'center') => {
 		const cell = ws.getCell(r);
 		cell.value = text;
@@ -162,7 +173,18 @@ function addMonthSheet(wb, name, plant, ym, rows) {
 	['SL NO.', 'Machine No', 'MACHINE DETAILS', 'DATE', 'ACTUAL DATE'].forEach((h, i) => {
 		head(`${'ABCDE'[i]}5`, h, { name: 'Arial', size: 12, bold: true });
 	});
-	ws.getRow(1).height = 34;
+	ws.getRow(1).height = 56;
+	if (logoId != null) {
+		// In the top-left corner, before the centred company name.
+		// Corner to corner inside A1 (63 × 56 pt), placed in exact points: Excel
+		// refuses ExcelJS's fixed-size anchor, and fractional cells come out wrong.
+		const pt = (n) => Math.round(n * 12700); // EMU per point
+		ws.addImage(logoId, {
+			tl: { nativeCol: 0, nativeColOff: pt(8), nativeRow: 0, nativeRowOff: pt(5) },
+			br: { nativeCol: 0, nativeColOff: pt(55), nativeRow: 0, nativeRowOff: pt(51) },
+			editAs: 'oneCell',
+		});
+	}
 	ws.getRow(2).height = 27;
 	ws.getRow(3).height = 30;
 	ws.getRow(4).height = 29;
@@ -236,11 +258,14 @@ export async function pmWorkbook({ plants, from, to, rows, machines, departments
 	const wb = new ExcelJS.Workbook();
 	wb.creator = 'CDC Maintenance';
 	wb.created = new Date();
+	const logo = companyLogo();
+	// The file is named .png but holds a JPEG; Excel refuses a picture of the wrong type.
+	const logoId = logo ? wb.addImage({ buffer: logo, extension: logo[0] === 0xff && logo[1] === 0xd8 ? 'jpeg' : 'png' }) : null;
 	for (const p of plants) {
 		for (const ym of monthsBetween(from, to)) {
 			const { first, last } = monthRange(ym);
 			const monthRows = rows.filter((r) => r.plant === p && r.dueDate >= first && r.dueDate <= last);
-			addMonthSheet(wb, plants.length > 1 ? `${monthTab(ym)} ${p}` : monthTab(ym), p, ym, monthRows);
+			addMonthSheet(wb, plants.length > 1 ? `${monthTab(ym)} ${p}` : monthTab(ym), p, ym, monthRows, logoId);
 		}
 	}
 	addPlansSheet(wb, machines, departments);

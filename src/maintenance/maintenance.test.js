@@ -471,4 +471,7 @@ test('the export is the plant plan sheet: one tab per month, departments apart, 
 	assert.deepEqual([ws.getCell('A9').value, ws.getCell('A10').value], [3, 4]);
 	assert.equal(wb.getWorksheet('Feb 27').getCell('C6').value, 'No maintenance planned this month');
 	assert.equal(wb.getWorksheet('All plans').getCell('F2').value, 'Every 10 days');
+	const pics = ws.getImages();
+	assert.equal(pics.length, 1, 'the company logo is on each month sheet');
+	assert.equal(Math.floor(pics[0].range.tl.nativeRow), 0, 'in the first row, with the company name');
 });
