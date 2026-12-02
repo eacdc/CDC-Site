@@ -226,6 +226,93 @@ export async function loadPoForEdit(site, transactionId) {
   };
 }
 
+/**
+ * A PO as stored in the ERP, for its PDF on the Purchase orders tab: the
+ * supplier's copy with the quantities, rates, tax and totals the ERP holds,
+ * not worked out again. Any PO, made here or in the ERP.
+ */
+export async function poForPrint(site, transactionId) {
+  assertSite(site);
+  const tid = Number(transactionId);
+  const params = { tid: { type: sql.BigInt, value: tid }, companyId: COMPANY_ID, po: VOUCHER.PURCHASE_ORDER };
+  const [heads, lines] = await Promise.all([
+    query(site, `
+      SELECT M.VoucherNo, M.VoucherDate, M.TermsOfPayment, M.ModeOfTransport, M.DeliveryAddress,
+             M.PurchaseReferenceRemark, M.TotalQuantity, M.TotalBasicAmount, M.TotalCGSTTaxAmount,
+             M.TotalSGSTTaxAmount, M.TotalIGSTTaxAmount, M.NetAmount, ISNULL(M.IsDeletedTransaction,0) AS IsDeleted,
+             L.LedgerName, L.GSTNo, L.State, U.UserName AS PreparedBy
+      FROM ItemTransactionMain M
+      LEFT JOIN LedgerMaster L ON L.LedgerID = M.LedgerID AND L.CompanyID = M.CompanyID
+      LEFT JOIN UserMaster U ON U.UserID = M.CreatedBy
+      WHERE M.TransactionID = @tid AND M.CompanyID = @companyId AND M.VoucherID = @po
+    `, params),
+    query(site, `
+      SELECT D.TransID, D.PurchaseOrderQuantity, D.ChallanWeight, D.PurchaseUnit, D.StockUnit, D.PurchaseRate,
+             ISNULL(NULLIF(D.TaxableAmount,0), D.GrossAmount) AS Taxable, D.ExpectedDeliveryDate,
+             D.CGSTPercentage, D.SGSTPercentage, D.IGSTPercentage, D.CGSTAmount, D.SGSTAmount, D.IGSTAmount, D.NetAmount,
+             IM.ItemCode, IM.ItemName, IM.StockUnit AS ItemStockUnit, IM.PurchaseUnit AS ItemPurchaseUnit,
+             ISNULL(HL.HSNCode, HI.HSNCode) AS HSNCode
+      FROM ItemTransactionDetail D
+      JOIN ItemMaster IM ON IM.ItemID = D.ItemID AND IM.CompanyID = D.CompanyID
+      LEFT JOIN ProductHSNMaster HL ON HL.ProductHSNID = D.ProductHSNID AND HL.CompanyID = D.CompanyID AND D.ProductHSNID > 0
+      LEFT JOIN ProductHSNMaster HI ON HI.ProductHSNID = IM.ProductHSNID AND HI.CompanyID = IM.CompanyID
+      WHERE D.TransactionID = @tid AND ISNULL(D.IsDeletedTransaction,0) = 0
+      ORDER BY D.TransID
+    `, params),
+  ]);
+  const h = heads[0];
+  if (!h) throw Object.assign(new Error('That PO is not in the ERP.'), { status: 404 });
+  const money = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const igst = money(h.TotalIGSTTaxAmount);
+  return {
+    transactionId: tid,
+    voucherNo: h.VoucherNo,
+    voucherDate: isoDate(h.VoucherDate),
+    deleted: Boolean(h.IsDeleted),
+    supplier: { name: h.LedgerName || '', gstin: String(h.GSTNo || '').trim().toUpperCase(), state: h.State || '' },
+    deliveryAddress: String(h.DeliveryAddress || '').replace(/rn/g, ' ').trim(),
+    paymentTerms: String(h.TermsOfPayment || '').trim(),
+    transport: String(h.ModeOfTransport || '').trim(),
+    purchaseReference: String(h.PurchaseReferenceRemark || '').trim(),
+    preparedBy: h.PreparedBy || '',
+    // The tax that applies, from what the PO carries.
+    intraState: !(igst > 0),
+    totals: {
+      quantity: Number(h.TotalQuantity) || 0,
+      basic: money(h.TotalBasicAmount),
+      cgst: money(h.TotalCGSTTaxAmount),
+      sgst: money(h.TotalSGSTTaxAmount),
+      igst,
+      net: money(h.NetAmount),
+    },
+    lines: lines.map((d) => {
+      const purchaseUnit = String(d.PurchaseUnit || d.ItemPurchaseUnit || '').trim();
+      const stockUnit = String(d.StockUnit || d.ItemStockUnit || '').trim();
+      return {
+        itemCode: d.ItemCode,
+        itemName: d.ItemName,
+        hsnCode: d.HSNCode || '',
+        poQty: Number(d.PurchaseOrderQuantity) || 0,
+        // Sheets, for sheet paper bought by kg.
+        stockQty: stockUnit.toUpperCase() === 'SHEET' && purchaseUnit.toUpperCase() === 'KG' ? Number(d.ChallanWeight) || 0 : null,
+        stockUnit,
+        purchaseUnit,
+        // PurchaseRate is a `real`: 16.32 comes back as 16.31999969482422.
+        rate: Math.round(Number(d.PurchaseRate) * 10000) / 10000,
+        amount: money(d.Taxable),
+        expectedDate: isoDate(d.ExpectedDeliveryDate),
+        cgstPct: Number(d.CGSTPercentage) || 0,
+        sgstPct: Number(d.SGSTPercentage) || 0,
+        igstPct: Number(d.IGSTPercentage) || 0,
+        cgst: money(d.CGSTAmount),
+        sgst: money(d.SGSTAmount),
+        igst: money(d.IGSTAmount),
+        net: money(d.NetAmount),
+      };
+    }),
+  };
+}
+
 /** An ERP datetime as India's yyyy-mm-dd: midnight comes back as 00:00Z or 18:30Z the day before. */
 function isoDate(value) {
   if (!value) return null;

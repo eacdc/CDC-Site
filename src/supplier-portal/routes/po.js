@@ -22,6 +22,7 @@
  *   POST /po/orders/:id/cancel         drop a PO waiting for approval
  *
  *   GET  /po/erp/:transactionId        a PO in the ERP, shaped for the edit screen, with why it is locked
+ *   GET  /po/erp/:transactionId/print  a PO as stored in the ERP, for its PDF
  *   POST /po/erp/:transactionId/edit   save an edit (same body as POST /po/orders; dryRun too)
  *   POST /po/erp/:transactionId/delete { reason }: mark it deleted, as the ERP does
  *
@@ -40,7 +41,7 @@ import {
   actorOf, createOrder, getOrder, approvalQueue, approveOrder, retrySave, cancelOrder,
   approvalImageKey, listOrders, editOrder,
 } from '../services/po-orders.js';
-import { loadPoForEdit, deletePo } from '../services/po-edit.js';
+import { loadPoForEdit, deletePo, poForPrint } from '../services/po-edit.js';
 import { uploadBuffer, viewUrl } from '../../lib/r2-storage.js';
 import { erpToday } from '../lib/erp-time.js';
 
@@ -169,6 +170,10 @@ function transactionIdParam(req) {
 
 router.get('/erp/:transactionId', async (req, res, next) => {
   try { res.json({ po: await loadPoForEdit(req.sp.site, transactionIdParam(req)) }); } catch (err) { sendError(res, next, err); }
+});
+
+router.get('/erp/:transactionId/print', async (req, res, next) => {
+  try { res.json({ po: await poForPrint(req.sp.site, transactionIdParam(req)) }); } catch (err) { sendError(res, next, err); }
 });
 
 router.post('/erp/:transactionId/edit', async (req, res, next) => {
