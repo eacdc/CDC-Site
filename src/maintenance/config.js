@@ -64,6 +64,10 @@ export const CAN = {
 	manageTickets: ['admin', 'coordinator', 'plant_head'],
 	/** Start work, close with what was done, add a note. */
 	workTickets: ['admin', 'coordinator', 'plant_head', 'engineer'],
+	/** Set a machine's maintenance plan, rename or delete it from the list. */
+	planMaintenance: ['admin'],
+	/** Mark a planned maintenance as done (the plan's Actual date). */
+	recordMaintenance: ['admin', 'coordinator', 'plant_head', 'engineer'],
 };
 export const PRIVILEGED_ROLES = ['admin', 'management'];
 

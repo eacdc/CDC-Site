@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { ApiError } from './errors.js';
 import { normaliseMobile, isValidMobile } from './auth.js';
 import { PLANT_CODES, ROLE_CODES, CRITICALITY, KINDS, LANGUAGES, MANUAL_STATUSES, ASSET_ID_PATTERN, TICKET_TYPES, TICKET_TARGET_CODES } from './config.js';
+import { isYmd, monthsBetween } from './services/pm-dates.js';
 
 const text = (max = 200) => z.string().trim().max(max);
 const optText = (max = 200) => text(max).optional();
@@ -133,6 +134,35 @@ export const sheetBody = z.object({
 export const labelsQuery = z.object({
 	ids: z.string().trim().min(1).transform((s) => [...new Set(s.split(',').map((x) => x.trim().toUpperCase()).filter((x) => ASSET_ID_PATTERN.test(x)))].slice(0, 500)),
 });
+
+// ── maintenance plans ──
+
+const ymd = z.string().trim().refine(isYmd, 'Enter a date as YYYY-MM-DD.');
+const ym = z.string().trim().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Enter a month as YYYY-MM.');
+
+/** plan = null clears it. Months: every 1–24; days: every 1–730. */
+export const pmPlanBody = z.object({
+	plan: z.object({
+		startDate: ymd,
+		unit: z.enum(['months', 'days']),
+		every: z.coerce.number().int().min(1),
+	}).refine((p) => p.every <= (p.unit === 'months' ? 24 : 730), 'That is too long between maintenances.').nullable(),
+});
+
+export const pmDoneBody = z.object({
+	dueDate: ymd,
+	doneOn: ymd,
+	note: z.string().trim().max(300).optional().default(''),
+});
+
+export const pmDueParam = z.object({ dueDate: ymd });
+
+export const pmQuery = z.object({
+	plant: z.enum(PLANT_CODES).optional(),
+	from: ym,
+	to: ym.optional(),
+}).refine((q) => !q.to || q.to >= q.from, 'The last month is before the first.')
+	.refine((q) => !q.to || monthsBetween(q.from, q.to).length <= 12, 'Export at most 12 months at a time.');
 
 // ── tickets ──
 

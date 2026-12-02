@@ -385,3 +385,90 @@ test('maintenance messages go out from MAINT_MAYTAPI_PHONE_ID when it is set', a
 		if (before === undefined) delete process.env.MAINT_MAYTAPI_PHONE_ID; else process.env.MAINT_MAYTAPI_PHONE_ID = before;
 	}
 });
+
+// ── maintenance plans ──
+
+import ExcelJS from 'exceljs';
+import { addMonths, dueDatesBetween, isDueDate, pmSummary, planLabel, monthsBetween, monthTab, isYmd } from './services/pm-dates.js';
+import { pmWorkbook } from './services/pm-plan.js';
+import { pmPlanBody, pmQuery } from './schemas.js';
+
+test('month plans keep the day, or the month end when the month is shorter', () => {
+	assert.equal(addMonths('2027-01-31', 1), '2027-02-28');
+	assert.equal(addMonths('2028-01-31', 1), '2028-02-29');
+	assert.equal(addMonths('2027-11-15', 3), '2028-02-15');
+	const plan = { startDate: '2027-01-31', unit: 'months', every: 1 };
+	// Worked out from the start each time, so it returns to the 31st.
+	assert.deepEqual(dueDatesBetween(plan, '2027-01-01', '2027-04-30'), ['2027-01-31', '2027-02-28', '2027-03-31', '2027-04-30']);
+	assert.deepEqual(dueDatesBetween({ startDate: '2027-01-01', unit: 'months', every: 3 }, '2027-03-01', '2027-12-31'), ['2027-04-01', '2027-07-01', '2027-10-01']);
+	assert.deepEqual(dueDatesBetween({ startDate: '2027-01-01', unit: 'months', every: 12 }, '2027-02-01', '2028-01-31'), ['2028-01-01']);
+	assert.deepEqual(dueDatesBetween(plan, '2026-01-01', '2026-12-31'), [], 'nothing before the start');
+});
+
+test('day plans fall several times in a month', () => {
+	const plan = { startDate: '2027-01-01', unit: 'days', every: 10 };
+	assert.deepEqual(dueDatesBetween(plan, '2027-01-01', '2027-01-31'), ['2027-01-01', '2027-01-11', '2027-01-21', '2027-01-31']);
+	assert.deepEqual(dueDatesBetween(plan, '2027-02-01', '2027-02-28'), ['2027-02-10', '2027-02-20']);
+	assert.ok(isDueDate(plan, '2027-02-10'));
+	assert.ok(!isDueDate(plan, '2027-02-11'));
+	assert.equal(planLabel(plan), 'Every 10 days');
+	assert.equal(planLabel({ unit: 'months', every: 1 }), 'Every month');
+	assert.equal(planLabel({ unit: 'months', every: 6 }), 'Every 6 months');
+});
+
+test('the summary gives the next undone date and counts missed ones since the plan was saved', () => {
+	const plan = { startDate: '2027-01-01', unit: 'months', every: 1, setAt: new Date('2026-12-20T06:00:00Z') };
+	const s = pmSummary(plan, [{ dueDate: '2027-01-01', doneOn: '2027-01-02' }], '2027-03-15');
+	assert.equal(s.nextDue, '2027-04-01');
+	assert.equal(s.overdue, 2, 'Feb and Mar not done');
+	assert.equal(s.oldestOverdue, '2027-02-01');
+	assert.equal(s.lastDoneOn, '2027-01-02');
+	// A plan saved today with a start in the past: the earlier dates are not "missed".
+	const late = pmSummary({ ...plan, setAt: new Date('2027-03-10T06:00:00Z') }, [], '2027-03-15');
+	assert.equal(late.overdue, 0);
+	assert.equal(late.nextDue, '2027-04-01');
+	assert.equal(pmSummary(null), null);
+});
+
+test('plan and export requests are checked', () => {
+	assert.deepEqual(pmPlanBody.parse({ plan: { startDate: '2027-01-01', unit: 'days', every: '90' } }).plan, { startDate: '2027-01-01', unit: 'days', every: 90 });
+	assert.equal(pmPlanBody.parse({ plan: null }).plan, null);
+	assert.throws(() => pmPlanBody.parse({ plan: { startDate: '2027-02-30', unit: 'months', every: 1 } }));
+	assert.throws(() => pmPlanBody.parse({ plan: { startDate: '2027-01-01', unit: 'weeks', every: 1 } }));
+	assert.throws(() => pmPlanBody.parse({ plan: { startDate: '2027-01-01', unit: 'days', every: 0 } }));
+	assert.throws(() => pmQuery.parse({ from: '2027-01', to: '2028-06' }), 'at most 12 months');
+	assert.throws(() => pmQuery.parse({ from: '2027-05', to: '2027-01' }));
+	assert.ok(!isYmd('2027-13-01'));
+	assert.deepEqual(monthsBetween('2026-11', '2027-02'), ['2026-11', '2026-12', '2027-01', '2027-02']);
+	assert.equal(monthTab('2027-01'), 'Jan 27');
+	assert.ok(can('admin', 'planMaintenance') && !can('coordinator', 'planMaintenance'));
+	assert.ok(can('engineer', 'recordMaintenance') && !can('operator', 'recordMaintenance'));
+});
+
+test('the export is the plant plan sheet: one tab per month, departments apart, actual date filled', async () => {
+	const row = (assetId, name, departmentCode, dueDate, doneOn = null) => ({ assetId, name, plant: 'PAN', departmentCode, dueDate, doneOn });
+	const rows = [
+		row('PAN-PRT-001', 'HEIDELBERG CD 102 (1)', 'PRT', '2027-01-27', '2027-01-28'),
+		row('PAN-PRT-002', 'HEIDELBERG SM 102 8 COLOR', 'PRT', '2027-01-07'),
+		row('PAN-CUT-001', 'POLAR 115E', 'CUT', '2027-01-06'),
+		row('PAN-CUT-001', 'POLAR 115E', 'CUT', '2027-01-16'),
+	];
+	const machines = [{ assetId: 'PAN-CUT-001', name: 'POLAR 115E', plant: 'PAN', departmentCode: 'CUT', pmPlan: { startDate: '2027-01-06', unit: 'days', every: 10 }, pmDone: [] }];
+	const buf = await pmWorkbook({ plants: ['PAN'], from: '2027-01', to: '2027-02', rows, machines, departments: new Map([['CUT', { name: 'Cutting' }]]) });
+	const wb = new ExcelJS.Workbook();
+	await wb.xlsx.load(buf);
+	assert.deepEqual(wb.worksheets.map((w) => w.name), ['Jan 27', 'Feb 27', 'All plans']);
+	const ws = wb.getWorksheet('Jan 27');
+	assert.equal(ws.getCell('A1').value, 'CDC PRINTERS PVT. LTD.');
+	assert.match(ws.getCell('A2').value, /Panchla/);
+	assert.equal(ws.getCell('A4').value, 'MONTHLY MAINTENANCE PLAN - January 2027');
+	assert.deepEqual(ws.getRow(5).values.slice(1), ['SL NO.', 'Machine No', 'MACHINE DETAILS', 'DATE', 'ACTUAL DATE']);
+	assert.deepEqual(ws.getRow(6).values.slice(1, 4), [1, 'PAN-PRT-001', 'HEIDELBERG CD 102 (1)']);
+	assert.equal(ws.getCell('D6').value.toISOString().slice(0, 10), '2027-01-27');
+	assert.equal(ws.getCell('E6').value.toISOString().slice(0, 10), '2027-01-28');
+	assert.equal(ws.getCell('E7').value, null, 'not done yet');
+	assert.equal(ws.getCell('A8').value, null, 'blank row between departments');
+	assert.deepEqual([ws.getCell('A9').value, ws.getCell('A10').value], [3, 4]);
+	assert.equal(wb.getWorksheet('Feb 27').getCell('C6').value, 'No maintenance planned this month');
+	assert.equal(wb.getWorksheet('All plans').getCell('F2').value, 'Every 10 days');
+});
