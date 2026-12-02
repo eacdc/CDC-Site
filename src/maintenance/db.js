@@ -33,6 +33,27 @@ const subAssemblySchema = new Schema({
 	active: { type: Boolean, default: true },
 }, { _id: false });
 
+/**
+ * Preventive maintenance plan: from startDate, every `every` months or days
+ * (services/pm-dates.js works out the due dates). One per machine.
+ */
+const pmPlanSchema = new Schema({
+	startDate: { type: String, required: true },
+	unit: { type: String, enum: ['months', 'days'], required: true },
+	every: { type: Number, required: true },
+	setBy: actor,
+	setAt: Date,
+}, { _id: false });
+
+/** A due date of the plan, marked done: when it was actually done, by whom. */
+const pmDoneSchema = new Schema({
+	dueDate: { type: String, required: true },
+	doneOn: { type: String, required: true },
+	note: { type: String, default: '' },
+	by: actor,
+	at: Date,
+}, { _id: false });
+
 export const machineSchema = new Schema({
 	assetId: { type: String, required: true, unique: true },
 	plant: { type: String, enum: PLANT_CODES, required: true },
@@ -66,6 +87,8 @@ export const machineSchema = new Schema({
 	retired: { type: Boolean, default: false },
 	retiredAt: { type: Date, default: null },
 	retiredReason: { type: String, default: '' },
+	pmPlan: { type: pmPlanSchema, default: null },
+	pmDone: { type: [pmDoneSchema], default: [] },
 	createdBy: actor,
 	updatedBy: actor,
 }, { timestamps: true, collection: 'mt_machines' });

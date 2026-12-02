@@ -20,6 +20,12 @@
  *   POST /machines/:assetId/criticality  rate A / B / C (admin, management)
  *   POST /machines/:assetId/retire       retire (never deleted; the ID is not reused)
  *   POST /machines/:assetId/restore
+ *   PUT  /machines/:assetId/pm-plan      { plan: { startDate, unit: months|days, every } | null } (admin)
+ *   POST /machines/:assetId/pm-done      { dueDate, doneOn, note } mark a planned maintenance done
+ *   DELETE /machines/:assetId/pm-done/:dueDate  undo that
+ *   GET  /pm?plant&from=YYYY-MM&to=YYYY-MM   planned maintenance due in those months
+ *   GET  /pm.xlsx?plant&from&to          the monthly maintenance plan sheet(s) to download
+ *
  *   GET  /labels?ids=PAN-PRT-001,…       machines for the QR label sheet
  *   GET  /labels.pdf?ids=…&size=small|large  the label sheets as a PDF to download
  *
@@ -60,7 +66,7 @@ import {
 import {
 	parse, loginBody, machinesQuery, machineCreateBody, machineUpdateBody, assetIdParam, statusBody, criticalityBody,
 	retireBody, userCreateBody, userUpdateBody, userIdParam, myPinBody, myLanguageBody, departmentBody, departmentUpdateBody, machineTypeBody,
-	erpMachinesQuery, sheetBody, labelsQuery,
+	erpMachinesQuery, sheetBody, labelsQuery, pmPlanBody, pmDoneBody, pmDueParam, pmQuery,
 	ticketsQuery, ticketNoParam, raiseTicketBody, publicReportBody, assignBody, closeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
 } from './schemas.js';
 import {
@@ -76,6 +82,7 @@ import { listUsers, createUser, updateUser, changeOwnPin, setOwnLanguage } from 
 import { erpMachines } from './services/erp.js';
 import { buildSheet, importSheet } from './services/sheet.js';
 import { buildLabelsPdf } from './services/labels-pdf.js';
+import { setPmPlan, recordPmDone, undoPmDone, pmSchedule, buildPmWorkbook } from './services/pm-plan.js';
 
 const router = Router();
 
@@ -223,6 +230,35 @@ router.post('/machines/:assetId/retire', requireCan('editMachines'), async (req,
 	const { assetId } = parse(assetIdParam, req.params);
 	const { reason } = parse(retireBody, req.body);
 	res.json({ machine: await retireMachine(req.mt.user, assetId, reason) });
+});
+
+router.put('/machines/:assetId/pm-plan', requireCan('planMaintenance'), async (req, res) => {
+	const { assetId } = parse(assetIdParam, req.params);
+	const { plan } = parse(pmPlanBody, req.body);
+	res.json(await setPmPlan(req.mt.user, assetId, plan));
+});
+
+router.post('/machines/:assetId/pm-done', requireCan('recordMaintenance'), async (req, res) => {
+	const { assetId } = parse(assetIdParam, req.params);
+	res.json(await recordPmDone(req.mt.user, assetId, parse(pmDoneBody, req.body)));
+});
+
+router.delete('/machines/:assetId/pm-done/:dueDate', requireCan('recordMaintenance'), async (req, res) => {
+	const { assetId } = parse(assetIdParam, { assetId: req.params.assetId });
+	const { dueDate } = parse(pmDueParam, { dueDate: req.params.dueDate });
+	res.json(await undoPmDone(req.mt.user, assetId, dueDate));
+});
+
+router.get('/pm', async (req, res) => {
+	res.json(await pmSchedule(req.mt.user, parse(pmQuery, req.query)));
+});
+
+router.get('/pm.xlsx', async (req, res) => {
+	const q = parse(pmQuery, req.query);
+	const buf = await buildPmWorkbook(req.mt.user, q);
+	const span = q.to && q.to !== q.from ? `${q.from}-to-${q.to}` : q.from;
+	res.set('Content-Disposition', `attachment; filename="maintenance-plan-${q.plant || 'all'}-${span}.xlsx"`);
+	res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').send(buf);
 });
 
 router.post('/machines/:assetId/restore', requireCan('editMachines'), async (req, res) => {

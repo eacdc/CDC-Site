@@ -79,6 +79,11 @@ Every response is JSON; errors are `{ "error": "message", "code": "CODE" }`.
 | POST | `/machines/:assetId/criticality` | admin, management | `{ criticality: A \| B \| C \| null }` |
 | POST | `/machines/:assetId/retire` | admin, coordinator | `{ reason }` |
 | POST | `/machines/:assetId/restore` | admin, coordinator | |
+| PUT | `/machines/:assetId/pm-plan` | admin | `{ plan: { startDate: YYYY-MM-DD, unit: months \| days, every } \| null }` |
+| POST | `/machines/:assetId/pm-done` | admin, coordinator, plant head, engineer | `{ dueDate, doneOn, note? }`: the plan's Actual date for one due date |
+| DELETE | `/machines/:assetId/pm-done/:dueDate` | same | take that back |
+| GET | `/pm?plant&from=YYYY-MM&to=YYYY-MM` | signed in | `{ rows: [{ assetId, name, dueDate, doneOn, overdue, … }], planned, unplanned }` |
+| GET | `/pm.xlsx?plant&from&to` | signed in | the monthly maintenance plan (CDCPPL-MNT-PMC format), one sheet per month (per plant when both), then "All plans"; up to 12 months |
 | GET | `/labels?ids=A,B,…` | signed in | machines for the label sheet |
 | GET | `/labels.pdf?ids=A,B,…&size=small\|large` | signed in | the label sheets as an A4 PDF to download: small = 21 a page on the standard 63.5 × 38.1 mm label grid, large = 6 a page; vector QR codes, English text |
 | GET | `/erp/machines?plant=PAN` | admin, coordinator | ERP machine master with `usedBy` asset IDs |
@@ -102,6 +107,14 @@ Every response is JSON; errors are `{ "error": "message", "code": "CODE" }`.
 | POST | `/machine-types` | admin, coordinator | upsert by name with its standard parts |
 
 Users see only their own plants, except admin, management, coordinator and purchase, who see both.
+
+## Maintenance plans (Manu, 2 Dec 2026)
+
+- One plan per machine, set by an admin from the machine list (**Edit**, which also renames the machine): a start date and every 1, 3, 6 or 12 months, or a custom number of days.
+- Due date k is start + k × interval, always from the start; a month plan keeps its day, or the month's last day when shorter (31 Jan → 28 Feb → 31 Mar).
+- The maintenance team marks each due date done with the actual date; the export fills ACTUAL DATE from that.
+- "Missed" = a past due date not marked done, counting only dates from the day the plan was saved.
+- **Delete** in the list retires the machine: out of the list, the plan and the export; its tickets and history stay, and it can be brought back.
 
 ## The register sheet
 

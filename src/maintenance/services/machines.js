@@ -13,6 +13,7 @@ import { ApiError } from '../errors.js';
 import { can, PLANTS, STATUSES, CRITICALITY, qrBaseUrl } from '../config.js';
 import { assertPlant } from '../auth.js';
 import { erpMachineById } from './erp.js';
+import { pmSummary } from './pm-dates.js';
 
 export function formatAssetId(plant, departmentCode, seq) {
 	return `${plant}-${departmentCode}-${String(seq).padStart(3, '0')}`;
@@ -122,6 +123,7 @@ function present(m, departments) {
 		retired: Boolean(m.retired),
 		retiredAt: m.retiredAt || null,
 		retiredReason: m.retiredReason || '',
+		pm: pmSummary(m.pmPlan, m.pmDone || []),
 		qrUrl: qrUrl(m.assetId),
 		createdAt: m.createdAt,
 		updatedAt: m.updatedAt,
@@ -184,6 +186,10 @@ export async function getMachine(user, assetId) {
 	]);
 	return {
 		machine: present(m.toObject(), departments),
+		pmDone: [...(m.pmDone || [])].sort((a, b) => (a.dueDate < b.dueDate ? 1 : -1)).slice(0, 24)
+			.map(({ dueDate, doneOn, note, by }) => ({ dueDate, doneOn, note, by: by?.name || '' })),
+		canPlan: can(user.role, 'planMaintenance'),
+		canRecordPm: can(user.role, 'recordMaintenance'),
 		history: history.map((h) => ({ at: h.at, user: h.user?.name || '', action: h.action, changes: h.changes, note: h.note })),
 		canEdit: can(user.role, 'editMachines'),
 		canRate: can(user.role, 'rateCriticality'),
@@ -338,4 +344,4 @@ export async function machinesForLabels(user, assetIds) {
 	return assetIds.map((id) => byId.get(id)).filter((m) => m && user.visiblePlants.includes(m.plant)).map((m) => present(m, departments));
 }
 
-export { present as presentMachine, departmentMap };
+export { present as presentMachine, departmentMap, findMachine, actorOf };
