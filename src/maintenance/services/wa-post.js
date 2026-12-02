@@ -6,6 +6,8 @@
  *   - A new ticket (QR form or the screens) is posted into the plant's
  *     maintenance group, with the photo when there is one.
  *   - A closed ticket is posted into the same group.
+ *   - When someone other than the assigned engineer closes or cancels a
+ *     ticket, the engineer is told one to one.
  *   - An assigned ticket is sent to the engineer, one to one, with when it
  *     should be done.
  *
@@ -123,6 +125,23 @@ export function assignedMessage({ ticket, departmentName, plantName, assignedBy,
 	].filter(Boolean).join('\n');
 }
 
+/**
+ * The one-to-one message to the engineer whose ticket someone else closed or
+ * cancelled, so they do not go on working on it. kind: 'closed' | 'cancelled'.
+ */
+export function stoppedMessage({ ticket, departmentName, plantName, kind, by, note = '' }) {
+	const where = whereOf({ departmentName, plantName });
+	const closed = kind === 'closed';
+	return [
+		`${closed ? '✅ *Your ticket was closed*' : '❌ *Your ticket was cancelled*'} · ${ticket.ticketNo}`,
+		`${ticket.machineName} (${ticket.assetId}${where ? `, ${where}` : ''})`,
+		`${ticket.type === 'Breakdown' ? '🔴 Breakdown' : '🟡 Issue'}: ${ticket.problem}`,
+		`*${closed ? 'Closed' : 'Cancelled'} by:* ${by}`,
+		note ? `*${closed ? 'Work done' : 'Reason'}:* ${note}` : '',
+		'No more work is needed on it.',
+	].filter(Boolean).join('\n');
+}
+
 // ── photos ──────────────────────────────────────────────────────────────
 
 /** The phone always sends a JPEG; check the bytes, not the declared type. */
@@ -215,7 +234,7 @@ export async function deliver(id) {
  * Queues a message and tries it straight away, waiting at most `waitMs` so the
  * person on the screen is not kept waiting on a slow Maytapi. Returns 'sent',
  * 'pending' (the background job carries on with it) or 'skipped' (sending is
- * off here). `kind` is report | assigned | closed.
+ * off here). `kind` is report | assigned | closed | closed-dm | cancelled-dm.
  */
 export async function send({ ticketNo, kind, to, toName = '', text, mediaKey = '' }, { waitMs = 15000 } = {}) {
 	await ready();

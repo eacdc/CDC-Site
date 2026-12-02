@@ -43,6 +43,7 @@ The module sends from the WhatsApp monitor's number through Maytapi (`services/w
 | A ticket is raised (QR form or the screens) | the plant's group | machine, Breakdown/Issue, problem, who reported, ticket number; with the photo |
 | A ticket is assigned | the engineer, one to one | the ticket, when it is to be done, who assigned it, a link to open it |
 | A ticket is closed (app or QR scan) | the plant's group | machine, ticket, who closed it, work done, downtime for a breakdown |
+| Someone other than the assigned engineer closes or cancels it | the engineer, one to one | that it was closed / cancelled, by whom, the work done or the reason; no more work needed |
 
 ```
 🔴 *BREAKDOWN* · PAN-PRT-001

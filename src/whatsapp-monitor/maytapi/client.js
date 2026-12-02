@@ -19,11 +19,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * Retries 3x with exponential backoff on network errors and 5xx / 429.
  * Other 4xx fail fast — retrying a bad request is pointless.
  */
-async function request(path, init = {}) {
+async function request(path, init = {}, { retries = config.maytapi.retries } = {}) {
   const url = `${BASE}/${path}`;
   let lastErr;
 
-  for (let attempt = 1; attempt <= config.maytapi.retries; attempt++) {
+  for (let attempt = 1; attempt <= retries; attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), config.maytapi.timeoutMs);
     try {
@@ -61,7 +61,7 @@ async function request(path, init = {}) {
       clearTimeout(timer);
     }
 
-    if (attempt < config.maytapi.retries) {
+    if (attempt < retries) {
       const backoff = 500 * 2 ** (attempt - 1);
       logger.warn({ path, attempt, backoff, err: String(lastErr) }, 'maytapi call failed, retrying');
       await sleep(backoff);
@@ -100,6 +100,11 @@ export const maytapi = {
   getMessages: (conversationId, { count, page } = {}) =>
     request(
       `${phoneScope()}/getMessages/${encodeURIComponent(conversationId)}${buildQuery({ count, page })}`,
+      {},
+      // A group that fails is polled again next cycle, so fail fast: each
+      // failed try costs ~16s ("Connection to Api is failed"), and three of
+      // them per group used to push a cycle past its five minutes.
+      { retries: config.maytapi.pollRetries },
     ),
   getMessage: (msgId) => request(`${phoneScope()}/getMessage/${encodeURIComponent(msgId)}`),
   /**

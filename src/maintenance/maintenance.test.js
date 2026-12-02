@@ -184,7 +184,7 @@ test('parseSheet reads a sheet by its headers, in any column order', () => {
 
 import { deriveMachineStatus, minutesBetween, formatTicketNo, dueAtFor, targetLabel } from './services/tickets.js';
 import { waGroups, waSendEnabled } from './config.js';
-import { reportPost, closedPost, assignedMessage, dmTo, fmtMinutes, targetText, isJpeg } from './services/wa-post.js';
+import { reportPost, closedPost, assignedMessage, stoppedMessage, dmTo, fmtMinutes, targetText, isJpeg } from './services/wa-post.js';
 import { publicReportBody, assignBody, closeBody } from './schemas.js';
 
 const sampleMachine = { assetId: 'PAN-PRT-001', name: 'Heidelberg CD102', departmentName: 'Printing', plantName: 'Panchla' };
@@ -343,4 +343,13 @@ test('the label PDF has one A4 page per 21 small or 6 large labels', async () =>
 	assert.ok(Math.abs(w - 595.28) < 0.5 && Math.abs(h - 841.89) < 0.5, `${w}×${h}`);
 	const large = await PDFDocument.load(await buildLabelsPdf(ms, 'large'));
 	assert.equal(large.getPageCount(), 4);
+});
+
+test('the engineer is told when someone else closes or cancels their ticket', () => {
+	const closed = stoppedMessage({ ticket: sampleTicket, departmentName: 'Printing', plantName: 'Panchla', kind: 'closed', by: 'Samagni', note: 'Fixed by vendor' });
+	assert.equal(closed, '✅ *Your ticket was closed* · TK-PAN-0007\nHeidelberg CD102 (PAN-PRT-001, Printing, Panchla)\n🔴 Breakdown: Feeder jam\n*Closed by:* Samagni\n*Work done:* Fixed by vendor\nNo more work is needed on it.');
+	const cancelled = stoppedMessage({ ticket: { ...sampleTicket, type: 'Issue' }, kind: 'cancelled', by: 'Samagni', note: 'Reported twice' });
+	assert.match(cancelled, /^❌ \*Your ticket was cancelled\* · TK-PAN-0007\n/);
+	assert.match(cancelled, /\*Cancelled by:\* Samagni\n\*Reason:\* Reported twice\n/);
+	assert.doesNotMatch(stoppedMessage({ ticket: sampleTicket, kind: 'closed', by: 'X' }), /Work done/);
 });

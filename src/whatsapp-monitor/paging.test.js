@@ -92,9 +92,10 @@ test('walks back while every page is newer than the cursor, up to maxPages', asy
     return page([`m${opts.page}`], '2026-01-01T13:00:00Z'); // always newer
   });
 
-  assert.deepEqual(calls, [0, 1, 2, 3, 4], 'walks the full maxPages');
+  const all = Array.from({ length: config.maytapi.maxPages }, (_, i) => i);
+  assert.deepEqual(calls, all, 'walks the full maxPages');
   assert.equal(result.reachedCursor, false, 'never reached the cursor - a real gap');
-  assert.equal(result.fetched.length, 5);
+  assert.equal(result.fetched.length, config.maytapi.maxPages);
 });
 
 test('an empty page ends the walk', async () => {
@@ -132,4 +133,32 @@ test('the time budget stops the walk even when pages keep coming', async () => {
   } finally {
     config.maytapi.groupBudgetMs = original;
   }
+});
+
+// ── skipping quiet groups ──
+
+import { recentlyActiveChatIds, shouldPoll } from './poller/poll.js';
+
+test('the activity list is read from getConversations; anything odd means poll every group', async () => {
+  const ids = await recentlyActiveChatIds(1, async () => ({
+    success: true,
+    data: [{ server: 'g.us', user: '1', _serialized: '1@g.us' }, { id: { _serialized: '2@g.us' } }, { id: '919000000000@c.us' }],
+  }));
+  assert.deepEqual([...ids].sort(), ['1@g.us', '2@g.us', '919000000000@c.us']);
+  assert.equal(await recentlyActiveChatIds(1, async () => ({ success: true, data: [] })), null, 'empty is a hiccup');
+  assert.equal(await recentlyActiveChatIds(1, async () => ({ success: false })), null);
+  assert.equal(await recentlyActiveChatIds(1, async () => { throw new Error('Maytapi 500'); }), null);
+  assert.equal(await recentlyActiveChatIds(0, async () => { throw new Error('not called'); }), null, '0 days turns the skip off');
+});
+
+test('a quiet group is skipped until it has not been fetched for an hour', () => {
+  const now = Date.parse('2026-12-02T10:00:00Z');
+  const recent = new Date(now - 10 * 60_000);
+  const active = new Set(['busy@g.us']);
+  assert.equal(shouldPoll({ _id: 'busy@g.us', lastRunAt: recent, lastRunStatus: 'ok' }, active, now), true);
+  assert.equal(shouldPoll({ _id: 'quiet@g.us', lastRunAt: recent, lastRunStatus: 'ok' }, active, now), false);
+  assert.equal(shouldPoll({ _id: 'quiet@g.us', lastRunAt: recent, lastRunStatus: 'error' }, active, now), false, 'nothing new to fetch');
+  assert.equal(shouldPoll({ _id: 'quiet@g.us', lastRunAt: new Date(now - 61 * 60_000), lastRunStatus: 'ok' }, active, now), true);
+  assert.equal(shouldPoll({ _id: 'new@g.us' }, active, now), true, 'never fetched');
+  assert.equal(shouldPoll({ _id: 'quiet@g.us', lastRunAt: recent, lastRunStatus: 'ok' }, null, now), true, 'activity unknown');
 });
