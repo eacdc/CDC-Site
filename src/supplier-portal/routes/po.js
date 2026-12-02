@@ -2,6 +2,10 @@
  * Create PO: purchase orders written to the ERP, priced and checked from the ERP alone.
  *
  *   GET  /po/reference                 delivery points, terms, company block, next PO number
+ *   GET  /po/indents                   indent lines no requisition has taken yet
+ *   POST /po/requisitions              { lines: [{ itemId, indentLineIds, qty, expectedDate }], remark }:
+ *                                      make a purchase requisition (PREQ) from indents, in the ERP
+ *                                      ({ ..., dryRun: true } returns the rows it would write)
  *   GET  /po/requisitions              PREQ lines not yet fully on a PO
  *   GET  /po/suppliers                 suppliers with a PO since last April, as ERP ledgers
  *   GET  /po/items?q=&supplierLedgerId=  items bought lately, and any ERP item matching q
@@ -31,6 +35,7 @@ import {
   poReference, pendingRequisitions, poSuppliers, poItems, itemContext,
 } from '../services/po.js';
 import { reqLinesHeldByTool } from '../services/po-save.js';
+import { pendingIndents, createPreq } from '../services/preq.js';
 import {
   actorOf, createOrder, getOrder, approvalQueue, approveOrder, retrySave, cancelOrder,
   approvalImageKey, listOrders, editOrder,
@@ -47,6 +52,18 @@ const SIGNED_PAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/heic'
 
 router.get('/reference', async (req, res, next) => {
   try { res.json(await poReference(req.sp.site)); } catch (err) { next(err); }
+});
+
+router.get('/indents', async (req, res, next) => {
+  try { res.json({ lines: await pendingIndents(req.sp.site) }); } catch (err) { next(err); }
+});
+
+router.post('/requisitions', async (req, res, next) => {
+  try {
+    const result = await createPreq(req.sp.site, req.body || {}, actorOf(req));
+    if (result.dryRun) return res.json(result);
+    return res.status(201).json({ requisition: result });
+  } catch (err) { return sendError(res, next, err); }
 });
 
 router.get('/requisitions', async (req, res, next) => {

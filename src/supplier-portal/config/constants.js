@@ -44,6 +44,7 @@ export const VOUCHER = {
 
 /** Voucher number prefixes, by voucher id. */
 export const VOUCHER_PREFIX = {
+  [VOUCHER.PURCHASE_REQUISITION]: 'PREQ',
   [VOUCHER.PURCHASE_ORDER]: 'PO',
   [VOUCHER.GRN]: 'REC',
   [VOUCHER.PURCHASE_INVOICE]: 'PI',
