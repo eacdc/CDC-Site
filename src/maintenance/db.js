@@ -131,6 +131,8 @@ const ticketUpdateSchema = new Schema({
 	text: { type: String, default: '' },
 	mediaUrl: { type: String, default: '' },
 	mediaType: { type: String, default: '' },
+	/** A photo sent with the report form, in the private R2 bucket; shown through a short-lived link. */
+	mediaKey: { type: String, default: '' },
 	msgId: { type: String, default: '' },
 }, { _id: false });
 
@@ -143,7 +145,7 @@ export const ticketSchema = new Schema({
 	type: { type: String, enum: TICKET_TYPES, required: true },
 	status: { type: String, enum: TICKET_STATUSES, default: 'Open' },
 	problem: { type: String, default: '' },
-	source: { type: String, enum: ['whatsapp', 'app'], required: true },
+	source: { type: String, enum: ['whatsapp', 'app', 'form'], required: true },
 	reportedBy: person,
 	reportedAt: { type: Date, required: true },
 	/** When the machine stopped: the report of a Breakdown, or the moment an Issue became one. */
@@ -176,9 +178,30 @@ const waSeenSchema = new Schema({
 	result: { type: String, default: '' },
 }, { collection: 'mt_wa_seen' });
 
+/**
+ * Messages the module posts into a WhatsApp group (a report sent from the QR
+ * form). Written before the send, so a failed or interrupted send is retried
+ * by the background job instead of being lost.
+ */
+const waOutboxSchema = new Schema({
+	ticketNo: { type: String, required: true },
+	groupId: { type: String, required: true },
+	text: { type: String, required: true },
+	mediaKey: { type: String, default: '' },
+	/** pending → sending → sent, or failed after the last try. */
+	state: { type: String, default: 'pending' },
+	tries: { type: Number, default: 0 },
+	lastTryAt: { type: Date, default: null },
+	lastError: { type: String, default: '' },
+	sentAt: { type: Date, default: null },
+	msgId: { type: String, default: '' },
+}, { timestamps: true, collection: 'mt_wa_outbox' });
+waOutboxSchema.index({ state: 1, createdAt: 1 });
+
 export let Machine = null;
 export let Ticket = null;
 export let WaSeen = null;
+export let WaOutbox = null;
 export let Department = null;
 export let MachineType = null;
 export let User = null;
@@ -216,7 +239,8 @@ export async function ready() {
 		Audit = connection.model('MtAudit', auditSchema);
 		Ticket = connection.model('MtTicket', ticketSchema);
 		WaSeen = connection.model('MtWaSeen', waSeenSchema);
-		await Promise.all([Machine, Department, MachineType, User, Counter, Audit, Ticket, WaSeen].map((m) => m.init()));
+		WaOutbox = connection.model('MtWaOutbox', waOutboxSchema);
+		await Promise.all([Machine, Department, MachineType, User, Counter, Audit, Ticket, WaSeen, WaOutbox].map((m) => m.init()));
 		await seedDefaults();
 	})();
 	try {

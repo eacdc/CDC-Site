@@ -5,6 +5,7 @@
 
 import { z } from 'zod';
 import { ApiError } from './errors.js';
+import { normaliseMobile, isValidMobile } from './auth.js';
 import { PLANT_CODES, ROLE_CODES, CRITICALITY, KINDS, LANGUAGES, MANUAL_STATUSES, ASSET_ID_PATTERN, TICKET_TYPES } from './config.js';
 
 const text = (max = 200) => z.string().trim().max(max);
@@ -154,6 +155,14 @@ export const raiseTicketBody = z.object({
 	assetId: z.string().trim().toUpperCase().regex(ASSET_ID_PATTERN, 'Choose a machine.'),
 	type: z.enum(TICKET_TYPES, { message: 'Say whether the machine has stopped.' }),
 	problem: text(2000).min(3, 'Write what the problem is.'),
+});
+
+/** The QR report form: no sign-in, so the person says who they are. Sent as multipart (with an optional photo). */
+export const publicReportBody = z.object({
+	type: z.enum(TICKET_TYPES, { message: 'Say whether the machine has stopped.' }),
+	problem: text(2000).min(3, 'Write what the problem is.'),
+	name: text(60).min(2, 'Enter your name.'),
+	mobile: z.string().transform((v) => normaliseMobile(v)).refine((v) => isValidMobile(v), 'Enter your 10-digit mobile number.'),
 });
 
 export const assignBody = z.object({ userId: z.string().regex(/^[a-f0-9]{24}$/i, 'Choose who to give it to.') });

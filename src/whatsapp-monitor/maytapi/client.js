@@ -133,5 +133,11 @@ export const maytapi = {
       method: 'POST',
       body: JSON.stringify({ to_number: to, type: 'text', message }),
     }),
+  /** A photo (or other file) by URL, with `caption` shown under it. Maytapi fetches the URL itself. */
+  sendMedia: (to, url, caption = '') =>
+    request(`${phoneScope()}/sendMessage`, {
+      method: 'POST',
+      body: JSON.stringify({ to_number: to, type: 'media', message: url, text: caption }),
+    }),
   request,
 };

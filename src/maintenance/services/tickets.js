@@ -2,11 +2,12 @@
  * Tickets: a problem reported on one machine, from the report to "running
  * again".
  *
- * Most tickets start in WhatsApp. Scanning a machine's QR opens WhatsApp with
- * a report already typed (reportTemplate); the person picks the CDC
- * Maintenance group, writes the problem and sends; wa-ingest.js reads the
- * group and turns the message into a ticket here. The coordinator can also
- * open one from the screens, for a phone call or a freehand message.
+ * Most tickets start at the machine. Scanning its QR opens a short report
+ * form (no sign-in); sending it saves the ticket here and posts the report
+ * into the plant's WhatsApp maintenance group (wa-post.js), where replies to
+ * it are read back onto the ticket (wa-ingest.js). A report typed straight
+ * into the group in the same shape (reportTemplate) is turned into a ticket
+ * too, and the coordinator can open one from the screens.
  *
  * A machine has at most one open ticket: a second report of the same machine
  * is added to the open one rather than opening another. Open tickets decide
@@ -16,6 +17,7 @@
 
 import { ready, Machine, Ticket, User, Department, nextSeq, audit } from '../db.js';
 import { ApiError } from '../errors.js';
+import { msgIdForms, reportPost, storeTicketPhoto, photoUrl, post, postsFor } from './wa-post.js';
 import { can, PLANTS, CAN, ROLES, OPEN_TICKET_STATUSES, TICKET_TYPES, waGroups } from '../config.js';
 import { assertPlant, normaliseMobile } from '../auth.js';
 
@@ -152,7 +154,7 @@ function present(t, { full = false } = {}) {
 	};
 	if (full) {
 		out.updates = (t.updates || []).map((u) => ({
-			at: u.at, kind: u.kind, by: u.by?.name || '', phone: u.by?.phone || '', text: u.text, mediaUrl: u.mediaUrl, mediaType: u.mediaType,
+			at: u.at, kind: u.kind, by: u.by?.name || '', phone: u.by?.phone || '', text: u.text, mediaUrl: u.mediaUrl, mediaType: u.mediaType, mediaKey: u.mediaKey || '',
 		})).sort((a, b) => new Date(a.at) - new Date(b.at));
 	}
 	return out;
@@ -164,13 +166,14 @@ function present(t, { full = false } = {}) {
  * Opens a ticket, or adds the report to the machine's open ticket.
  * `reporter` is { id?, name, phone }; `by` the actor written to the audit.
  */
-export async function openOrMerge({ machine, type, problem, source, reporter, reportedAt = new Date(), msgId = '', groupId = '', mediaUrl = '', mediaType = '', by = WHATSAPP }) {
+export async function openOrMerge({ machine, type, problem, source, reporter, reportedAt = new Date(), msgId = '', groupId = '', mediaUrl = '', mediaType = '', mediaKey = '', by = WHATSAPP }) {
 	await ready();
-	const update = { at: reportedAt, kind: 'report', by: reporter, text: problem, mediaUrl, mediaType, msgId };
+	const update = { at: reportedAt, kind: 'report', by: reporter, text: problem, mediaUrl, mediaType, mediaKey, msgId };
 	const existing = await Ticket.findOne({ assetId: machine.assetId, status: { $in: OPEN_TICKET_STATUSES } }).sort({ reportedAt: 1 });
 	if (existing) {
 		existing.updates.push(update);
-		if (msgId) existing.waMsgIds.push(msgId);
+		if (msgId) existing.waMsgIds.addToSet(...msgIdForms([msgId]));
+		if (!existing.waGroupId && groupId) existing.waGroupId = groupId;
 		if (!existing.problem && problem) existing.problem = problem;
 		if (type === 'Breakdown' && existing.type === 'Issue') {
 			existing.type = 'Breakdown';
@@ -199,7 +202,7 @@ export async function openOrMerge({ machine, type, problem, source, reporter, re
 		reportedAt,
 		downSince: type === 'Breakdown' ? reportedAt : null,
 		waGroupId: groupId,
-		waMsgIds: msgId ? [msgId] : [],
+		waMsgIds: msgIdForms([msgId]),
 		updates: [update],
 		createdBy: by,
 		updatedBy: by,
@@ -212,7 +215,7 @@ export async function openOrMerge({ machine, type, problem, source, reporter, re
 /** A reply to a ticket's WhatsApp message (a photo, a voice note, "fixed"). */
 export async function addReply(ticket, { reporter, at, text, mediaUrl = '', mediaType = '', msgId }) {
 	ticket.updates.push({ at, kind: 'reply', by: reporter, text, mediaUrl, mediaType, msgId });
-	if (msgId) ticket.waMsgIds.push(msgId);
+	if (msgId) ticket.waMsgIds.addToSet(...msgIdForms([msgId]));
 	await ticket.save();
 }
 
@@ -223,7 +226,7 @@ function escapeRegex(s) {
 }
 
 /** Lists need each update's kind and time (report count, last activity), not its text. */
-const LIST_FIELDS = { 'updates.text': 0, 'updates.mediaUrl': 0, 'updates.mediaType': 0, 'updates.msgId': 0, 'updates.by': 0, waMsgIds: 0 };
+const LIST_FIELDS = { 'updates.text': 0, 'updates.mediaUrl': 0, 'updates.mediaType': 0, 'updates.mediaKey': 0, 'updates.msgId': 0, 'updates.by': 0, waMsgIds: 0 };
 
 /** Open tickets first: breakdowns, then the longest waiting. Others newest first. */
 function sortTickets(a, b) {
@@ -275,8 +278,18 @@ async function findTicket(user, ticketNo) {
 export async function getTicket(user, ticketNo) {
 	const t = await findTicket(user, ticketNo);
 	const machine = await Machine.findOne({ assetId: t.assetId }, { status: 1, criticality: 1, name: 1 }).lean();
+	const ticket = present(t.toObject(), { full: true });
+	// Form photos sit in the private bucket: hand out a link that expires.
+	await Promise.all(ticket.updates.map(async (u) => {
+		if (u.mediaKey && !u.mediaUrl) {
+			u.mediaUrl = await photoUrl(u.mediaKey).catch(() => '');
+			u.mediaType = u.mediaType || 'image';
+		}
+		delete u.mediaKey;
+	}));
 	return {
-		ticket: present(t.toObject(), { full: true }),
+		ticket,
+		waPosts: await postsFor(t.ticketNo),
 		machine: machine ? { status: machine.status, criticality: machine.criticality ?? null, name: machine.name } : null,
 		canManage: can(user.role, 'manageTickets'),
 		canWork: can(user.role, 'workTickets'),
@@ -321,17 +334,49 @@ export async function publicMachine(assetId) {
 		statusSince: m.statusSince,
 	};
 	const open = await Ticket.findOne({ assetId, status: { $in: OPEN_TICKET_STATUSES } }, { updates: 0 }).sort({ reportedAt: 1 }).lean();
-	const templates = {};
-	for (const type of TICKET_TYPES) {
-		templates[type] = Object.fromEntries(Object.keys(PROBLEM_LABELS).map((lang) => [lang, reportTemplate(machine, type, lang)]));
-	}
 	return {
 		machine,
 		openTicket: open ? { ticketNo: open.ticketNo, type: open.type, status: open.status, reportedAt: open.reportedAt, problem: open.problem } : null,
-		// Only where a WhatsApp group is set up for the plant does a report reach a ticket.
-		canReport: [...waGroups().values()].includes(m.plant),
-		templates,
+		// Where the plant has a WhatsApp group, a sent report is also posted there.
+		whatsappGroup: Boolean(groupFor(m.plant)),
 	};
+}
+
+/** The plant's maintenance WhatsApp group id, or ''. */
+export function groupFor(plant) {
+	for (const [id, p] of waGroups()) if (p === plant) return id;
+	return '';
+}
+
+/**
+ * The QR report form, sent without signing in. Saves the ticket (or adds to
+ * the machine's open one) and posts the report into the plant's WhatsApp
+ * group. The person is whoever they say they are; a mobile that belongs to a
+ * module user is shown under that user's name.
+ */
+export async function reportFromForm({ assetId, type, problem, name, mobile, photo = null }) {
+	await ready();
+	const m = await Machine.findOne({ assetId }).lean();
+	if (!m || m.retired) throw new ApiError(404, 'UNKNOWN_MACHINE', `No machine ${assetId} in the register.`);
+	const user = await User.findOne({ mobile, active: true }, { name: 1 }).lean();
+	const reporter = { id: user ? String(user._id) : '', name: user?.name || name, phone: mobile };
+	const mediaKey = photo?.length ? await storeTicketPhoto(photo, m.plant) : '';
+	const groupId = groupFor(m.plant);
+	const { ticket, merged } = await openOrMerge({
+		machine: m, type, problem, source: 'form', reporter, groupId,
+		mediaKey, mediaType: mediaKey ? 'image' : '',
+		by: { id: reporter.id || `form:${mobile}`, name: `${reporter.name} (QR form)` },
+	});
+	let posted = 'no-group';
+	if (groupId) {
+		const dept = await Department.findOne({ code: m.departmentCode }, { name: 1 }).lean();
+		const text = reportPost({
+			machine: m, departmentName: dept?.name || m.departmentCode, plantName: PLANTS[m.plant]?.name || m.plant,
+			type, problem, reporter, ticketNo: ticket.ticketNo, merged,
+		});
+		posted = await post({ ticketNo: ticket.ticketNo, groupId, text, mediaKey });
+	}
+	return { ticketNo: ticket.ticketNo, type: ticket.type, merged, posted };
 }
 
 // ── opening and working tickets from the screens ────────────────────────
