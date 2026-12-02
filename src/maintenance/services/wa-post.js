@@ -1,17 +1,23 @@
 /**
- * Posting a report into the plant's WhatsApp maintenance group.
+ * The module's WhatsApp messages. Sending only: the module does not read the
+ * groups or act on replies (the WhatsApp monitor reads groups for its own
+ * purposes; that is separate).
  *
- * When someone sends the QR report form, the ticket is saved first and the
- * message is then sent from the WhatsApp monitor's number through Maytapi.
- * Every message goes through mt_wa_outbox: it is written before the send, so
- * when Maytapi is down the ticket still stands and the background job tries
- * again (MAX_TRIES times, for up to RETRY_FOR_MS).
+ *   - A new ticket (QR form or the screens) is posted into the plant's
+ *     maintenance group, with the photo when there is one.
+ *   - A closed ticket is posted into the same group.
+ *   - An assigned ticket is sent to the engineer it was given to, one to one.
  *
- * Replies to the posted message (a photo, "done") come back through the
- * normal WhatsApp reading in wa-ingest.js, matched by the sent message's id.
+ * Messages go out from the WhatsApp monitor's number through Maytapi. Each is
+ * written to mt_wa_outbox before the send, so when Maytapi fails nothing is
+ * lost: the minute job tries again (MAX_TRIES times, for up to RETRY_FOR_MS).
+ *
+ * MAINT_WA_SEND=off keeps everything in the outbox unsent (marked "skipped"),
+ * so a laptop testing against a copy of the data cannot message real people.
  */
 
-import { ready, Ticket, WaOutbox } from '../db.js';
+import { ready, WaOutbox } from '../db.js';
+import { appUrl, waGroups, waSendEnabled } from '../config.js';
 
 const MAX_TRIES = 5;
 const RETRY_FOR_MS = 6 * 60 * 60 * 1000;
@@ -20,33 +26,20 @@ const STUCK_MS = 5 * 60 * 1000;
 const PHOTO_MAX_BYTES = 6 * 1024 * 1024;
 const PHOTO_FOLDER = 'maintenance-tickets';
 
-// ── message ids ─────────────────────────────────────────────────────────
+// ── where messages go ───────────────────────────────────────────────────
 
-/**
- * The part of a WhatsApp message id that stays the same however it is
- * written. A stored id reads "true_<chat>_<KEY>_<participant>", a quoted one
- * may start "false_", and Maytapi's send answer gives the bare KEY.
- */
-export function msgKey(id) {
-	const s = String(id || '');
-	const parts = s.split('_');
-	if (parts.length >= 3 && (parts[0] === 'true' || parts[0] === 'false')) return parts[2];
-	return s;
+/** The plant's maintenance WhatsApp group id, or ''. */
+export function groupFor(plant) {
+	for (const [id, p] of waGroups()) if (p === plant) return id;
+	return '';
 }
 
-/** Every form of the ids worth matching a reply against. */
-export function msgIdForms(ids) {
-	return [...new Set(ids.filter(Boolean).flatMap((id) => [String(id), msgKey(id)]).filter(Boolean))];
+/** A one-to-one chat: Maytapi takes the number with the country code. */
+export function dmTo(mobile) {
+	return /^[6-9]\d{9}$/.test(mobile || '') ? `91${mobile}` : '';
 }
 
-/** The sent message's id, wherever this Maytapi version puts it. */
-export function sentMsgId(res) {
-	const d = res?.data;
-	const id = d?.msgId ?? d?.msg_id ?? d?.id ?? d?.[0]?.msgId ?? d?.[0]?.msg_id ?? res?.msgId ?? res?.message_id ?? '';
-	return typeof id === 'string' ? id : '';
-}
-
-// ── the message ─────────────────────────────────────────────────────────
+// ── the messages ────────────────────────────────────────────────────────
 
 const HEADS = { Breakdown: '🔴 *BREAKDOWN*', Issue: '🟡 *ISSUE* (machine running)' };
 
@@ -54,23 +47,66 @@ function spacedMobile(m) {
 	return /^\d{10}$/.test(m || '') ? `${m.slice(0, 5)} ${m.slice(5)}` : (m || '');
 }
 
-/** The group message for a report sent from the QR form. */
-export function reportPost({ machine, departmentName = '', plantName = '', type, problem, reporter, ticketNo, merged }) {
-	const where = [departmentName, plantName].filter(Boolean).join(', ');
+/** "2 h 30 min", "45 min", "1 day 2 h". */
+export function fmtMinutes(min) {
+	if (min == null) return '';
+	const d = Math.floor(min / 1440);
+	const h = Math.floor((min % 1440) / 60);
+	const m = min % 60;
+	const parts = [];
+	if (d) parts.push(`${d} day${d > 1 ? 's' : ''}`);
+	if (h) parts.push(`${h} h`);
+	if (m || !parts.length) parts.push(`${m} min`);
+	return parts.join(' ');
+}
+
+/** "02 Dec, 1:11 pm" in India time. */
+export function fmtWhen(at) {
+	if (!at) return '';
+	return new Date(at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true }).replace(/\s?(am|pm)$/i, (x) => x.toLowerCase());
+}
+
+const whereOf = ({ departmentName = '', plantName = '' }) => [departmentName, plantName].filter(Boolean).join(', ');
+const ticketLink = (ticketNo) => `${appUrl()}/#/ticket/${ticketNo}`;
+
+/** The group message for a new ticket. */
+export function reportPost({ machine, departmentName, plantName, type, problem, reporter, ticketNo }) {
+	const where = whereOf({ departmentName, plantName });
 	const who = [reporter?.name, spacedMobile(reporter?.phone)].filter(Boolean).join(' · ');
 	return [
 		`${HEADS[type] || HEADS.Issue} · ${machine.assetId}`,
 		`${machine.name}${where ? ` (${where})` : ''}`,
 		`*Problem:* ${problem}`,
 		`*Reported by:* ${who}`,
-		`*Ticket:* ${ticketNo}${merged ? ' (already open; this report is added to it)' : ''}`,
-		'_Reply to this message to add a photo or an update._',
+		`*Ticket:* ${ticketNo}`,
 	].join('\n');
 }
 
-/** Pulls the ticket number back out of a message this module posted. */
-export function ticketNoInPost(text) {
-	return /\*Ticket:\*\s*(TK-(?:PAN|AHM)-\d{4,6})\b/.exec(text || '')?.[1] || '';
+/** The group message for a closed ticket. */
+export function closedPost({ ticket, departmentName, plantName, closedBy, note }) {
+	const where = whereOf({ departmentName, plantName });
+	return [
+		`✅ *CLOSED* · ${ticket.assetId}`,
+		`${ticket.machineName}${where ? ` (${where})` : ''}`,
+		`*Ticket:* ${ticket.ticketNo} (${ticket.type}: ${ticket.problem})`,
+		`*Closed by:* ${closedBy}`,
+		note ? `*Work done:* ${note}` : '',
+		ticket.type === 'Breakdown' && ticket.downtimeMinutes != null ? `*Downtime:* ${fmtMinutes(ticket.downtimeMinutes)}` : '',
+	].filter(Boolean).join('\n');
+}
+
+/** The one-to-one message to the engineer a ticket is given to. */
+export function assignedMessage({ ticket, departmentName, plantName, assignedBy }) {
+	const where = whereOf({ departmentName, plantName });
+	const reported = [ticket.reportedBy?.name, spacedMobile(ticket.reportedBy?.phone)].filter(Boolean).join(' · ');
+	return [
+		`🔧 *Ticket assigned to you* · ${ticket.ticketNo}`,
+		`${ticket.machineName} (${ticket.assetId}${where ? `, ${where}` : ''})`,
+		`${ticket.type === 'Breakdown' ? '🔴 Breakdown' : '🟡 Issue'}: ${ticket.problem}`,
+		`*Reported:* ${[reported, fmtWhen(ticket.reportedAt)].filter(Boolean).join(', ')}`,
+		`*Assigned by:* ${assignedBy}`,
+		`Open it, enter your estimated time and start work: ${ticketLink(ticket.ticketNo)}`,
+	].join('\n');
 }
 
 // ── photos ──────────────────────────────────────────────────────────────
@@ -98,17 +134,25 @@ export async function photoUrl(key, expiresIn = 3600) {
 
 // ── sending ─────────────────────────────────────────────────────────────
 
-async function maytapiClient() {
-	const [{ maytapi }, { config }] = await Promise.all([
-		import('../../whatsapp-monitor/maytapi/client.js'),
-		import('../../whatsapp-monitor/config.js'),
-	]);
+async function maytapiSettings() {
+	const { config } = await import('../../whatsapp-monitor/config.js');
 	const m = config.maytapi || {};
-	if (!m.token || !m.productId || !m.phoneId) throw new Error('WhatsApp sending is not set up on this server (Maytapi settings missing).');
+	return Boolean(m.token && m.productId && m.phoneId);
+}
+
+/** Whether this server can send at all (Maytapi set up, sending not switched off). */
+export async function canSend() {
+	return waSendEnabled() && await maytapiSettings();
+}
+
+async function maytapiClient() {
+	if (!waSendEnabled()) throw Object.assign(new Error('WhatsApp sending is switched off on this server (MAINT_WA_SEND=off).'), { skip: true });
+	if (!await maytapiSettings()) throw new Error('WhatsApp sending is not set up on this server (Maytapi settings missing).');
+	const { maytapi } = await import('../../whatsapp-monitor/maytapi/client.js');
 	return maytapi;
 }
 
-function failed(res) {
+function refused(res) {
 	return res && res.success === false ? new Error(String(res.message || 'Maytapi did not send the message.')) : null;
 }
 
@@ -128,44 +172,44 @@ export async function deliver(id) {
 		let note = '';
 		if (row.mediaKey) {
 			try {
-				res = await maytapi.sendMedia(row.groupId, await photoUrl(row.mediaKey), row.text);
-				const err = failed(res);
+				res = await maytapi.sendMedia(row.to, await photoUrl(row.mediaKey), row.text);
+				const err = refused(res);
 				if (err) throw err;
 			} catch (err) {
 				// The words matter more than the picture: send them on their own.
 				note = `photo not sent: ${err?.message || err}`;
-				res = await maytapi.sendMessage(row.groupId, `${row.text}\n_(The photo is on the ticket in the maintenance app.)_`);
+				res = await maytapi.sendMessage(row.to, `${row.text}\n_(The photo is on the ticket in the maintenance app.)_`);
 			}
 		} else {
-			res = await maytapi.sendMessage(row.groupId, row.text);
+			res = await maytapi.sendMessage(row.to, row.text);
 		}
-		const err = failed(res);
+		const err = refused(res);
 		if (err) throw err;
-		const msgId = sentMsgId(res);
-		await WaOutbox.updateOne({ _id: row._id }, { $set: { state: 'sent', sentAt: new Date(), msgId, lastError: note } });
-		if (msgId) await Ticket.updateOne({ ticketNo: row.ticketNo }, { $addToSet: { waMsgIds: { $each: msgIdForms([msgId]) } } });
+		await WaOutbox.updateOne({ _id: row._id }, { $set: { state: 'sent', sentAt: new Date(), lastError: note } });
 		return { sent: true };
 	} catch (err) {
 		const message = String(err?.message || err).replace(/ on \S+$/, '').slice(0, 300);
-		const giveUp = row.tries >= MAX_TRIES || now - row.createdAt > RETRY_FOR_MS;
-		await WaOutbox.updateOne({ _id: row._id }, { $set: { state: giveUp ? 'failed' : 'pending', lastError: message } });
-		console.error(`[maintenance] WhatsApp post for ${row.ticketNo} not sent (try ${row.tries}${giveUp ? ', giving up' : ''}):`, message);
-		return { sent: false, error: message };
+		const giveUp = err?.skip || row.tries >= MAX_TRIES || now - row.createdAt > RETRY_FOR_MS;
+		const state = err?.skip ? 'skipped' : giveUp ? 'failed' : 'pending';
+		await WaOutbox.updateOne({ _id: row._id }, { $set: { state, lastError: message } });
+		if (!err?.skip) console.error(`[maintenance] WhatsApp ${row.kind} for ${row.ticketNo} not sent (try ${row.tries}${giveUp ? ', giving up' : ''}):`, message);
+		return { sent: false, error: message, state };
 	}
 }
 
 /**
- * Queues a post and tries it straight away, waiting at most `waitMs` so the
- * phone that sent the form is not kept waiting on a slow Maytapi. Returns
- * 'sent' or 'pending' (the background job carries on with it).
+ * Queues a message and tries it straight away, waiting at most `waitMs` so the
+ * person on the screen is not kept waiting on a slow Maytapi. Returns 'sent',
+ * 'pending' (the background job carries on with it) or 'skipped' (sending is
+ * off here). `kind` is report | assigned | closed.
  */
-export async function post({ ticketNo, groupId, text, mediaKey = '' }, { waitMs = 15000 } = {}) {
+export async function send({ ticketNo, kind, to, toName = '', text, mediaKey = '' }, { waitMs = 15000 } = {}) {
 	await ready();
-	const row = await WaOutbox.create({ ticketNo, groupId, text, mediaKey });
+	const row = await WaOutbox.create({ ticketNo, kind, to, toName, text, mediaKey });
 	const attempt = deliver(row._id);
 	const timeout = new Promise((resolve) => { setTimeout(() => resolve({ sent: false }), waitMs).unref?.(); });
 	const r = await Promise.race([attempt, timeout]);
-	return r.sent ? 'sent' : 'pending';
+	return r.sent ? 'sent' : r.state === 'skipped' ? 'skipped' : 'pending';
 }
 
 /** The background job's part: try again what has not gone out yet. */
@@ -189,9 +233,27 @@ export async function retryOutbox() {
 	return { tried: due.length, sent };
 }
 
-/** What happened to a ticket's group posts, for the ticket screen. */
+/** What happened to a ticket's WhatsApp messages, for the ticket screen. */
 export async function postsFor(ticketNo) {
 	await ready();
 	const rows = await WaOutbox.find({ ticketNo }).sort({ createdAt: 1 }).lean();
-	return rows.map((r) => ({ at: r.createdAt, state: r.state, sentAt: r.sentAt, error: r.lastError, tries: r.tries }));
+	return rows.map((r) => ({ at: r.createdAt, kind: r.kind || 'report', toName: r.toName || '', state: r.state, sentAt: r.sentAt, error: r.lastError, tries: r.tries }));
+}
+
+/** For the tickets screen: is WhatsApp sending working? */
+export async function whatsappStatus() {
+	await ready();
+	const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+	const [waiting, failed, last] = await Promise.all([
+		WaOutbox.countDocuments({ state: { $in: ['pending', 'sending'] }, createdAt: { $lt: new Date(Date.now() - 3 * 60 * 1000) } }),
+		WaOutbox.countDocuments({ state: 'failed', updatedAt: { $gte: since } }),
+		WaOutbox.findOne({ state: 'sent' }, { sentAt: 1 }).sort({ sentAt: -1 }).lean(),
+	]);
+	return {
+		enabled: await canSend(),
+		groups: [...waGroups()].map(([id, plant]) => ({ plant, id })),
+		waiting,
+		failed24h: failed,
+		lastSentAt: last?.sentAt || null,
+	};
 }

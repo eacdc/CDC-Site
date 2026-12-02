@@ -144,6 +144,7 @@ export const ticketsQuery = z.object({
 	type: z.enum(TICKET_TYPES).optional(),
 	assetId: z.string().trim().toUpperCase().regex(ASSET_ID_PATTERN).optional(),
 	mine: flag,
+	toApprove: flag,
 	search: optText(100),
 });
 
@@ -166,8 +167,12 @@ export const publicReportBody = z.object({
 });
 
 export const assignBody = z.object({ userId: z.string().regex(/^[a-f0-9]{24}$/i, 'Choose who to give it to.') });
+/** Estimated time to finish, in minutes: 5 minutes to 30 days. */
+const estimateMinutes = z.coerce.number({ message: 'Enter the estimated time.' }).int().min(5, 'The estimate must be at least 5 minutes.').max(30 * 24 * 60, 'The estimate cannot be more than 30 days.');
+export const estimateBody = z.object({ minutes: estimateMinutes });
+export const approveEstimateBody = z.object({ minutes: estimateMinutes.optional() });
 export const closeBody = z.object({
-	note: text(2000).min(3, 'Write what was done.'),
+	note: optText(2000).default(''),
 	runningAt: z.iso.datetime({ offset: true }).optional(),
 });
 export const cancelBody = z.object({ reason: text(300).min(3, 'Say why the ticket is cancelled.') });

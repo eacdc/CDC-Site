@@ -2,76 +2,37 @@
  * Tickets: a problem reported on one machine, from the report to "running
  * again".
  *
- * Most tickets start at the machine. Scanning its QR opens a short report
- * form (no sign-in); sending it saves the ticket here and posts the report
- * into the plant's WhatsApp maintenance group (wa-post.js), where replies to
- * it are read back onto the ticket (wa-ingest.js). A report typed straight
- * into the group in the same shape (reportTemplate) is turned into a ticket
- * too, and the coordinator can open one from the screens.
+ * Most tickets start at the machine: scanning its QR opens the report form
+ * (no sign-in). The coordinator can also open one from the screens. Each
+ * report is its own ticket, so a machine can have several open at once, and
+ * each is closed separately.
  *
- * A machine has at most one open ticket: a second report of the same machine
- * is added to the open one rather than opening another. Open tickets decide
- * the machine's status: a Breakdown makes it Down, an Issue makes it Running
- * with issue, and closing the last one puts it back to Running.
+ *   Open → Assigned (admin / coordinator / plant head gives it to an engineer)
+ *        → In progress (the engineer enters an estimated time and starts;
+ *          a manager approves the estimate or changes it)
+ *        → Closed (by the engineer or a manager, from the app or the QR scan),
+ *   or Cancelled.
+ *
+ * WhatsApp (wa-post.js), sending only: a new ticket and a closed ticket are
+ * posted into the plant's maintenance group; an assigned ticket is sent to the
+ * engineer one to one. Nothing is read back from WhatsApp.
+ *
+ * Open tickets decide the machine's status: a Breakdown makes it Down, an
+ * Issue makes it Running with issue, and closing the last one puts it back to
+ * Running.
  */
 
 import { ready, Machine, Ticket, User, Department, nextSeq, audit } from '../db.js';
 import { ApiError } from '../errors.js';
-import { msgIdForms, reportPost, storeTicketPhoto, photoUrl, post, postsFor } from './wa-post.js';
-import { can, PLANTS, CAN, ROLES, OPEN_TICKET_STATUSES, TICKET_TYPES, waGroups } from '../config.js';
-import { assertPlant, normaliseMobile } from '../auth.js';
+import {
+	reportPost, closedPost, assignedMessage, storeTicketPhoto, photoUrl, send, postsFor, groupFor, dmTo, fmtMinutes,
+} from './wa-post.js';
+import { can, PLANTS, CAN, ROLES, OPEN_TICKET_STATUSES } from '../config.js';
+import { assertPlant } from '../auth.js';
 
-// ── the WhatsApp report: what a scan types, and how it is read back ─────
+export { groupFor };
 
-const HEADS = { Breakdown: '🔴 BREAKDOWN', Issue: '🟡 ISSUE (machine running)' };
-export const PROBLEM_LABELS = { en: 'Problem', hi: 'समस्या', bn: 'সমস্যা', gu: 'સમસ્યા' };
-
-/**
- * The message a QR scan opens WhatsApp with. The first line carries what the
- * server needs (type and machine ID); the person only writes after "Problem:".
- */
-export function reportTemplate(machine, type, lang = 'en') {
-	const label = lang !== 'en' && PROBLEM_LABELS[lang] ? `Problem / ${PROBLEM_LABELS[lang]}` : 'Problem';
-	const where = [machine.departmentName, machine.plantName].filter(Boolean).join(', ');
-	return `${HEADS[type]} · ${machine.assetId}\n${machine.name}${where ? ` (${where})` : ''}\n${label}: `;
-}
-
-const ID_IN_TEXT = /\b(PAN|AHM)-[A-Z]{2,4}-\d{3,4}\b/i;
-const TYPE_WORD = /BREAKDOWN|ISSUE|🔴|🟡/i;
-const LABEL_WORDS = Object.values(PROBLEM_LABELS).join('|');
-const LABEL_LINE = new RegExp(`^\\s*\\*?\\s*(?:${LABEL_WORDS})(?:\\s*/\\s*(?:${LABEL_WORDS}))?\\s*\\*?\\s*[:：\\-]?\\s*`, 'i');
-
-/**
- * Reads a WhatsApp message as a report, or returns null when it is not one.
- *
- * A report is a message with a line holding both a machine ID and the word
- * BREAKDOWN or ISSUE (or their dots), which is the first line of the
- * template. A message that only mentions an ID ("PAN-PRT-001 is fine now") is
- * not a report. The problem is what follows "Problem:", plus anything typed
- * above the template; without a "Problem:" line, everything after the machine
- * name line.
- */
-export function parseReport(text) {
-	const lines = String(text || '').split(/\r?\n/);
-	const head = lines.findIndex((l) => ID_IN_TEXT.test(l) && TYPE_WORD.test(l));
-	if (head < 0) return null;
-	const assetId = ID_IN_TEXT.exec(lines[head])[0].toUpperCase();
-	const type = /BREAKDOWN|🔴/i.test(lines[head]) ? 'Breakdown' : 'Issue';
-	const rest = lines.slice(head + 1);
-	const at = rest.findIndex((l) => LABEL_LINE.test(l));
-	const body = at >= 0 ? [rest[at].replace(LABEL_LINE, ''), ...rest.slice(at + 1)] : rest.slice(1);
-	const problem = [...lines.slice(0, head), ...body].join('\n').replace(/\n{3,}/g, '\n\n').trim();
-	return { assetId, type, problem };
-}
-
-/** "919830012345@c.us" → "9830012345"; null when it is not an Indian mobile. */
-export function jidToMobile(jid) {
-	const digits = String(jid || '').split('@')[0].replace(/\D/g, '');
-	const m = normaliseMobile(digits);
-	return /^[6-9]\d{9}$/.test(m) ? m : null;
-}
-
-// ── machine status and downtime ─────────────────────────────────────────
+// ── machine status, downtime, estimates ─────────────────────────────────
 
 /**
  * The machine status its open tickets call for. A Breakdown means Down; an
@@ -95,10 +56,16 @@ export function formatTicketNo(plant, seq) {
 	return `TK-${plant}-${String(seq).padStart(4, '0')}`;
 }
 
-const WHATSAPP = { id: 'whatsapp', name: 'WhatsApp' };
+/** When the work should be done: the start plus the estimate. */
+export function expectedReadyAt(startedAt, minutes) {
+	if (!startedAt || minutes == null) return null;
+	return new Date(new Date(startedAt).getTime() + minutes * 60000);
+}
+
+const SYSTEM = { id: 'system', name: 'System' };
 
 function actorOf(user) {
-	return user ? { id: String(user.id), name: user.name } : WHATSAPP;
+	return user ? { id: String(user.id), name: user.name } : SYSTEM;
 }
 
 function personOf(user) {
@@ -106,7 +73,7 @@ function personOf(user) {
 }
 
 /** Puts the machine's status in line with its open tickets; returns the machine. */
-export async function refreshMachineStatus(assetId, { by = WHATSAPP, at = new Date(), note = '' } = {}) {
+export async function refreshMachineStatus(assetId, { by = SYSTEM, at = new Date(), note = '' } = {}) {
 	const m = await Machine.findOne({ assetId });
 	if (!m) return null;
 	const open = await Ticket.find({ assetId, status: { $in: OPEN_TICKET_STATUSES } }, { type: 1 }).lean();
@@ -123,8 +90,23 @@ export async function refreshMachineStatus(assetId, { by = WHATSAPP, at = new Da
 
 // ── presenting ──────────────────────────────────────────────────────────
 
+function presentEstimate(e) {
+	if (!e || e.minutes == null) return null;
+	return {
+		minutes: e.minutes,
+		state: e.state,
+		proposedMinutes: e.proposedMinutes ?? null,
+		proposedBy: e.proposedBy?.name || '',
+		proposedAt: e.proposedAt,
+		approvedBy: e.approvedBy?.name || '',
+		approvedAt: e.approvedAt,
+	};
+}
+
 function present(t, { full = false } = {}) {
 	const open = OPEN_TICKET_STATUSES.includes(t.status);
+	const estimate = presentEstimate(t.estimate);
+	const readyAt = estimate ? expectedReadyAt(t.startedAt, estimate.minutes) : null;
 	const out = {
 		ticketNo: t.ticketNo,
 		plant: t.plant,
@@ -143,13 +125,15 @@ function present(t, { full = false } = {}) {
 		assignedTo: t.assignedTo?.name ? t.assignedTo : null,
 		assignedAt: t.assignedAt,
 		startedAt: t.startedAt,
+		estimate,
+		expectedReadyAt: readyAt,
+		overdue: Boolean(open && readyAt && readyAt < new Date()),
 		closedAt: t.closedAt,
 		closedBy: t.closedBy?.name || '',
 		closeNote: t.closeNote,
 		runningAt: t.runningAt,
 		downtimeMinutes: open && t.downSince ? minutesBetween(t.downSince, new Date()) : t.downtimeMinutes,
 		cancelReason: t.cancelReason,
-		reports: (t.updates || []).filter((u) => u.kind === 'report').length,
 		lastUpdateAt: (t.updates || []).reduce((m, u) => (u.at > m ? u.at : m), t.reportedAt),
 	};
 	if (full) {
@@ -160,33 +144,26 @@ function present(t, { full = false } = {}) {
 	return out;
 }
 
+// ── WhatsApp ────────────────────────────────────────────────────────────
+
+async function placeOf(m) {
+	const dept = await Department.findOne({ code: m.departmentCode }, { name: 1 }).lean();
+	return { departmentName: dept?.name || m.departmentCode, plantName: PLANTS[m.plant]?.name || m.plant };
+}
+
+/** Posts a new ticket to the plant group; 'sent' | 'pending' | 'skipped' | 'no-group'. */
+async function postNewTicket(machine, ticket, reporter, mediaKey = '') {
+	const to = groupFor(machine.plant);
+	if (!to) return 'no-group';
+	const text = reportPost({ machine, ...(await placeOf(machine)), type: ticket.type, problem: ticket.problem, reporter, ticketNo: ticket.ticketNo });
+	return send({ ticketNo: ticket.ticketNo, kind: 'report', to, toName: 'maintenance group', text, mediaKey });
+}
+
 // ── opening ─────────────────────────────────────────────────────────────
 
-/**
- * Opens a ticket, or adds the report to the machine's open ticket.
- * `reporter` is { id?, name, phone }; `by` the actor written to the audit.
- */
-export async function openOrMerge({ machine, type, problem, source, reporter, reportedAt = new Date(), msgId = '', groupId = '', mediaUrl = '', mediaType = '', mediaKey = '', by = WHATSAPP }) {
+/** Opens a ticket. `reporter` is { id?, name, phone }; `by` the actor written to the audit. */
+export async function openTicket({ machine, type, problem, source, reporter, reportedAt = new Date(), mediaKey = '', by = SYSTEM }) {
 	await ready();
-	const update = { at: reportedAt, kind: 'report', by: reporter, text: problem, mediaUrl, mediaType, mediaKey, msgId };
-	const existing = await Ticket.findOne({ assetId: machine.assetId, status: { $in: OPEN_TICKET_STATUSES } }).sort({ reportedAt: 1 });
-	if (existing) {
-		existing.updates.push(update);
-		if (msgId) existing.waMsgIds.addToSet(...msgIdForms([msgId]));
-		if (!existing.waGroupId && groupId) existing.waGroupId = groupId;
-		if (!existing.problem && problem) existing.problem = problem;
-		if (type === 'Breakdown' && existing.type === 'Issue') {
-			existing.type = 'Breakdown';
-			existing.downSince = reportedAt;
-			existing.updates.push({ at: reportedAt, kind: 'type', by: reporter, text: 'Issue → Breakdown: reported again as stopped' });
-		}
-		existing.updatedBy = by;
-		await existing.save();
-		await audit({ user: by, entity: 'ticket', entityId: existing.ticketNo, action: 'reported again', note: `${reporter.name}: ${problem}`.slice(0, 300) });
-		await refreshMachineStatus(machine.assetId, { by, at: reportedAt, note: existing.ticketNo });
-		return { ticket: present(existing.toObject()), merged: true };
-	}
-
 	const ticketNo = formatTicketNo(machine.plant, await nextSeq(`ticket:${machine.plant}`));
 	const doc = await Ticket.create({
 		ticketNo,
@@ -201,22 +178,46 @@ export async function openOrMerge({ machine, type, problem, source, reporter, re
 		reportedBy: reporter,
 		reportedAt,
 		downSince: type === 'Breakdown' ? reportedAt : null,
-		waGroupId: groupId,
-		waMsgIds: msgIdForms([msgId]),
-		updates: [update],
+		updates: [{ at: reportedAt, kind: 'report', by: reporter, text: problem, mediaKey, mediaType: mediaKey ? 'image' : '' }],
 		createdBy: by,
 		updatedBy: by,
 	});
 	await audit({ user: by, entity: 'ticket', entityId: ticketNo, action: 'opened', note: `${machine.assetId} ${type}: ${problem}`.slice(0, 300) });
 	await refreshMachineStatus(machine.assetId, { by, at: reportedAt, note: ticketNo });
-	return { ticket: present(doc.toObject()), merged: false };
+	return present(doc.toObject());
 }
 
-/** A reply to a ticket's WhatsApp message (a photo, a voice note, "fixed"). */
-export async function addReply(ticket, { reporter, at, text, mediaUrl = '', mediaType = '', msgId }) {
-	ticket.updates.push({ at, kind: 'reply', by: reporter, text, mediaUrl, mediaType, msgId });
-	if (msgId) ticket.waMsgIds.addToSet(...msgIdForms([msgId]));
-	await ticket.save();
+/**
+ * The QR report form, sent without signing in. Saves the ticket and posts it
+ * into the plant's WhatsApp group. The person is whoever they say they are; a
+ * mobile that belongs to a module user is shown under that user's name.
+ */
+export async function reportFromForm({ assetId, type, problem, name, mobile, photo = null }) {
+	await ready();
+	const m = await Machine.findOne({ assetId }).lean();
+	if (!m || m.retired) throw new ApiError(404, 'UNKNOWN_MACHINE', `No machine ${assetId} in the register.`);
+	const user = await User.findOne({ mobile, active: true }, { name: 1 }).lean();
+	const reporter = { id: user ? String(user._id) : '', name: user?.name || name, phone: mobile };
+	const mediaKey = photo?.length ? await storeTicketPhoto(photo, m.plant) : '';
+	const ticket = await openTicket({
+		machine: m, type, problem, source: 'form', reporter, mediaKey,
+		by: { id: reporter.id || `form:${mobile}`, name: `${reporter.name} (QR form)` },
+	});
+	const posted = await postNewTicket(m, ticket, reporter, mediaKey);
+	return { ticketNo: ticket.ticketNo, type: ticket.type, posted };
+}
+
+/** A ticket opened from the screens (a phone call, a message). Posted to the group too. */
+export async function raiseTicket(user, { assetId, type, problem }) {
+	await ready();
+	const m = await Machine.findOne({ assetId }).lean();
+	if (!m) throw new ApiError(404, 'UNKNOWN_MACHINE', `No machine ${assetId} in the register.`);
+	assertPlant(user, m.plant);
+	if (m.retired) throw new ApiError(409, 'RETIRED', `${assetId} is retired.`);
+	const reporter = personOf(user);
+	const ticket = await openTicket({ machine: m, type, problem, source: 'app', reporter, by: actorOf(user) });
+	const posted = await postNewTicket(m, ticket, reporter);
+	return { ticket, posted };
 }
 
 // ── reading ─────────────────────────────────────────────────────────────
@@ -225,8 +226,8 @@ function escapeRegex(s) {
 	return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** Lists need each update's kind and time (report count, last activity), not its text. */
-const LIST_FIELDS = { 'updates.text': 0, 'updates.mediaUrl': 0, 'updates.mediaType': 0, 'updates.mediaKey': 0, 'updates.msgId': 0, 'updates.by': 0, waMsgIds: 0 };
+/** Lists need each update's kind and time (last activity), not its text. */
+const LIST_FIELDS = { 'updates.text': 0, 'updates.mediaUrl': 0, 'updates.mediaType': 0, 'updates.mediaKey': 0, 'updates.by': 0 };
 
 /** Open tickets first: breakdowns, then the longest waiting. Others newest first. */
 function sortTickets(a, b) {
@@ -248,6 +249,10 @@ export async function listTickets(user, q = {}) {
 	if (q.type) filter.type = q.type;
 	if (q.assetId) filter.assetId = q.assetId;
 	if (q.mine) filter['assignedTo.id'] = String(user.id);
+	if (q.toApprove) {
+		filter.status = { $in: OPEN_TICKET_STATUSES };
+		filter['estimate.state'] = 'proposed';
+	}
 	if (q.search) {
 		const re = new RegExp(escapeRegex(q.search), 'i');
 		filter.$or = [{ ticketNo: re }, { assetId: re }, { machineName: re }, { problem: re }, { 'reportedBy.name': re }, { 'assignedTo.name': re }];
@@ -255,7 +260,7 @@ export async function listTickets(user, q = {}) {
 	const rows = await Ticket.find(filter, LIST_FIELDS).sort({ reportedAt: -1 }).limit(view === 'open' ? 1000 : 300).lean();
 	const tickets = rows.map((t) => present(t)).sort(sortTickets);
 
-	const openRows = await Ticket.find({ plant: filter.plant, status: { $in: OPEN_TICKET_STATUSES } }, { type: 1, status: 1, assignedTo: 1 }).lean();
+	const openRows = await Ticket.find({ plant: filter.plant, status: { $in: OPEN_TICKET_STATUSES } }, { type: 1, status: 1, assignedTo: 1, estimate: 1 }).lean();
 	const summary = {
 		open: openRows.length,
 		breakdowns: openRows.filter((t) => t.type === 'Breakdown').length,
@@ -263,6 +268,7 @@ export async function listTickets(user, q = {}) {
 		unassigned: openRows.filter((t) => t.status === 'Open').length,
 		inProgress: openRows.filter((t) => t.status === 'In progress').length,
 		mine: openRows.filter((t) => t.assignedTo?.id === String(user.id)).length,
+		toApprove: openRows.filter((t) => t.estimate?.state === 'proposed').length,
 	};
 	return { tickets, summary };
 }
@@ -303,7 +309,7 @@ export async function machineTickets(user, assetId, limit = 20) {
 	return rows.map((t) => present(t)).sort(sortTickets);
 }
 
-/** People a ticket can be given to: anyone who works tickets at that plant. */
+/** People a ticket can be assigned to: anyone who works tickets at that plant. */
 export async function assignees(user, plant) {
 	await ready();
 	assertPlant(user, plant);
@@ -316,8 +322,9 @@ export async function assignees(user, plant) {
 // ── what a QR scan shows, without signing in ────────────────────────────
 
 /**
- * The scan card: enough to recognise the machine and report on it, nothing
- * more, because it needs no sign-in. Retired machines are not reportable.
+ * The scan card: enough to recognise the machine, see its open tickets and
+ * report on it, nothing more, because it needs no sign-in. Retired machines
+ * are not reportable.
  */
 export async function publicMachine(assetId) {
 	await ready();
@@ -333,62 +340,24 @@ export async function publicMachine(assetId) {
 		status: m.status,
 		statusSince: m.statusSince,
 	};
-	const open = await Ticket.findOne({ assetId, status: { $in: OPEN_TICKET_STATUSES } }, { updates: 0 }).sort({ reportedAt: 1 }).lean();
+	const open = await Ticket.find({ assetId, status: { $in: OPEN_TICKET_STATUSES } }, { updates: 0 }).sort({ reportedAt: 1 }).lean();
 	return {
 		machine,
-		openTicket: open ? { ticketNo: open.ticketNo, type: open.type, status: open.status, reportedAt: open.reportedAt, problem: open.problem } : null,
-		// Where the plant has a WhatsApp group, a sent report is also posted there.
+		openTickets: open.map((t) => ({
+			ticketNo: t.ticketNo,
+			type: t.type,
+			status: t.status,
+			reportedAt: t.reportedAt,
+			problem: t.problem,
+			reportedBy: t.reportedBy?.name || '',
+			assignedTo: t.assignedTo?.name || '',
+		})),
+		// Where the plant has a WhatsApp group, a new ticket is also posted there.
 		whatsappGroup: Boolean(groupFor(m.plant)),
 	};
 }
 
-/** The plant's maintenance WhatsApp group id, or ''. */
-export function groupFor(plant) {
-	for (const [id, p] of waGroups()) if (p === plant) return id;
-	return '';
-}
-
-/**
- * The QR report form, sent without signing in. Saves the ticket (or adds to
- * the machine's open one) and posts the report into the plant's WhatsApp
- * group. The person is whoever they say they are; a mobile that belongs to a
- * module user is shown under that user's name.
- */
-export async function reportFromForm({ assetId, type, problem, name, mobile, photo = null }) {
-	await ready();
-	const m = await Machine.findOne({ assetId }).lean();
-	if (!m || m.retired) throw new ApiError(404, 'UNKNOWN_MACHINE', `No machine ${assetId} in the register.`);
-	const user = await User.findOne({ mobile, active: true }, { name: 1 }).lean();
-	const reporter = { id: user ? String(user._id) : '', name: user?.name || name, phone: mobile };
-	const mediaKey = photo?.length ? await storeTicketPhoto(photo, m.plant) : '';
-	const groupId = groupFor(m.plant);
-	const { ticket, merged } = await openOrMerge({
-		machine: m, type, problem, source: 'form', reporter, groupId,
-		mediaKey, mediaType: mediaKey ? 'image' : '',
-		by: { id: reporter.id || `form:${mobile}`, name: `${reporter.name} (QR form)` },
-	});
-	let posted = 'no-group';
-	if (groupId) {
-		const dept = await Department.findOne({ code: m.departmentCode }, { name: 1 }).lean();
-		const text = reportPost({
-			machine: m, departmentName: dept?.name || m.departmentCode, plantName: PLANTS[m.plant]?.name || m.plant,
-			type, problem, reporter, ticketNo: ticket.ticketNo, merged,
-		});
-		posted = await post({ ticketNo: ticket.ticketNo, groupId, text, mediaKey });
-	}
-	return { ticketNo: ticket.ticketNo, type: ticket.type, merged, posted };
-}
-
-// ── opening and working tickets from the screens ────────────────────────
-
-export async function raiseTicket(user, { assetId, type, problem }) {
-	await ready();
-	const m = await Machine.findOne({ assetId }).lean();
-	if (!m) throw new ApiError(404, 'UNKNOWN_MACHINE', `No machine ${assetId} in the register.`);
-	assertPlant(user, m.plant);
-	if (m.retired) throw new ApiError(409, 'RETIRED', `${assetId} is retired.`);
-	return openOrMerge({ machine: m, type, problem, source: 'app', reporter: personOf(user), by: actorOf(user) });
-}
+// ── working a ticket ────────────────────────────────────────────────────
 
 function assertOpen(t) {
 	if (!OPEN_TICKET_STATUSES.includes(t.status)) throw new ApiError(409, 'TICKET_CLOSED', `${t.ticketNo} is ${t.status.toLowerCase()}.`);
@@ -400,43 +369,95 @@ async function saveWith(user, t, action, note = '') {
 	await audit({ user, entity: 'ticket', entityId: t.ticketNo, action, note: String(note).slice(0, 300) });
 }
 
+/** Assigns the ticket to an engineer and sends them the ticket on WhatsApp. */
 export async function assignTicket(user, ticketNo, userId) {
 	const t = await findTicket(user, ticketNo);
 	assertOpen(t);
 	const target = await User.findById(userId).lean();
 	if (!target || !target.active) throw new ApiError(400, 'UNKNOWN_USER', 'That person is not an active user.');
-	if (!CAN.workTickets.includes(target.role)) throw new ApiError(400, 'CANNOT_WORK_TICKETS', `A ${ROLES[target.role]?.label || target.role} cannot be given tickets.`);
+	if (!CAN.workTickets.includes(target.role)) throw new ApiError(400, 'CANNOT_WORK_TICKETS', `A ${ROLES[target.role]?.label || target.role} cannot be assigned tickets.`);
 	if (!ROLES[target.role]?.allPlants && !(target.plants || []).includes(t.plant)) {
 		throw new ApiError(400, 'NOT_THEIR_PLANT', `${target.name} does not work at ${PLANTS[t.plant].name}.`);
 	}
 	t.assignedTo = { id: String(target._id), name: target.name };
 	t.assignedAt = new Date();
 	if (t.status === 'Open') t.status = 'Assigned';
-	t.updates.push({ kind: 'assigned', by: personOf(user), text: `Given to ${target.name}` });
+	t.updates.push({ kind: 'assigned', by: personOf(user), text: `Assigned to ${target.name}` });
 	await saveWith(user, t, 'assigned', target.name);
+
+	let messaged = 'no-mobile';
+	const to = dmTo(target.mobile);
+	if (to) {
+		const m = await Machine.findOne({ assetId: t.assetId }, { departmentCode: 1, plant: 1 }).lean();
+		const text = assignedMessage({ ticket: t.toObject(), ...(await placeOf(m || t)), assignedBy: user.name });
+		messaged = await send({ ticketNo: t.ticketNo, kind: 'assigned', to, toName: target.name, text });
+	}
+	return { ticket: present(t.toObject(), { full: true }), messaged };
+}
+
+/**
+ * The engineer's estimate of how long the work takes. The first one starts the
+ * work (In progress). From an engineer it waits for approval; from admin,
+ * coordinator or plant head it is approved at once. Entering it again replaces
+ * it (and needs approving again).
+ */
+export async function estimateTicket(user, ticketNo, minutes) {
+	const t = await findTicket(user, ticketNo);
+	assertOpen(t);
+	const now = new Date();
+	const manager = can(user.role, 'manageTickets');
+	const first = !t.estimate || t.estimate.minutes == null;
+	const startsNow = t.status !== 'In progress';
+	if (!t.assignedTo?.id) {
+		t.assignedTo = actorOf(user);
+		t.assignedAt = now;
+	}
+	if (startsNow) {
+		t.status = 'In progress';
+		t.startedAt = t.startedAt || now;
+	}
+	t.estimate = {
+		minutes,
+		state: manager ? 'approved' : 'proposed',
+		proposedMinutes: minutes,
+		proposedBy: actorOf(user),
+		proposedAt: now,
+		approvedBy: manager ? actorOf(user) : null,
+		approvedAt: manager ? now : null,
+	};
+	const what = `${first ? 'Estimated' : 'Estimate changed to'} ${fmtMinutes(minutes)}${manager ? '' : ' (waiting for approval)'}`;
+	t.updates.push({ at: now, kind: 'estimate', by: personOf(user), text: startsNow ? `Work started. ${what}` : what });
+	await saveWith(user, t, startsNow ? 'started' : 'estimate', fmtMinutes(minutes));
 	return present(t.toObject(), { full: true });
 }
 
-export async function startTicket(user, ticketNo) {
+/** Admin, coordinator or plant head: approve the estimate, or change it and approve. */
+export async function approveEstimate(user, ticketNo, minutes) {
 	const t = await findTicket(user, ticketNo);
 	assertOpen(t);
-	if (t.status === 'In progress') return present(t.toObject(), { full: true });
-	if (!t.assignedTo?.id) {
-		t.assignedTo = actorOf(user);
-		t.assignedAt = new Date();
-	}
-	t.status = 'In progress';
-	t.startedAt = new Date();
-	t.updates.push({ kind: 'status', by: personOf(user), text: 'Work started' });
-	await saveWith(user, t, 'started');
+	if (!t.estimate || t.estimate.minutes == null) throw new ApiError(409, 'NO_ESTIMATE', 'There is no estimate to approve yet.');
+	const now = new Date();
+	const from = t.estimate.minutes;
+	const changed = minutes != null && minutes !== from;
+	t.estimate = {
+		...t.estimate.toObject(),
+		minutes: changed ? minutes : from,
+		state: 'approved',
+		approvedBy: actorOf(user),
+		approvedAt: now,
+	};
+	const text = changed ? `Estimate changed from ${fmtMinutes(from)} to ${fmtMinutes(minutes)} and approved` : `Estimate of ${fmtMinutes(from)} approved`;
+	t.updates.push({ at: now, kind: 'estimate', by: personOf(user), text });
+	await saveWith(user, t, 'estimate approved', text);
 	return present(t.toObject(), { full: true });
 }
 
 /**
- * Closes with what was done. For a Breakdown, `runningAt` is when the machine
- * ran again (default now); downtime is counted from downSince to then.
+ * Closes with what was done (optional). For a Breakdown, `runningAt` is when
+ * the machine ran again (default now); downtime is counted from downSince to
+ * then. The closing is posted into the plant's WhatsApp group.
  */
-export async function closeTicket(user, ticketNo, { note, runningAt }) {
+export async function closeTicket(user, ticketNo, { note = '', runningAt } = {}) {
 	const t = await findTicket(user, ticketNo);
 	assertOpen(t);
 	const now = new Date();
@@ -451,12 +472,20 @@ export async function closeTicket(user, ticketNo, { note, runningAt }) {
 	t.status = 'Closed';
 	t.closedAt = now;
 	t.closedBy = actorOf(user);
-	t.closeNote = note;
+	t.closeNote = note || '';
 	if (!t.assignedTo?.id) t.assignedTo = actorOf(user);
-	t.updates.push({ kind: 'status', by: personOf(user), text: `Closed: ${note}` });
+	t.updates.push({ kind: 'status', by: personOf(user), text: note ? `Closed: ${note}` : 'Closed' });
 	await saveWith(user, t, 'closed', note);
 	await refreshMachineStatus(t.assetId, { by: actorOf(user), at: t.runningAt || now, note: t.ticketNo });
-	return present(t.toObject(), { full: true });
+
+	let posted = 'no-group';
+	const to = groupFor(t.plant);
+	if (to) {
+		const m = await Machine.findOne({ assetId: t.assetId }, { departmentCode: 1, plant: 1 }).lean();
+		const text = closedPost({ ticket: t.toObject(), ...(await placeOf(m || t)), closedBy: user.name, note });
+		posted = await send({ ticketNo: t.ticketNo, kind: 'closed', to, toName: 'maintenance group', text });
+	}
+	return { ticket: present(t.toObject(), { full: true }), posted };
 }
 
 export async function cancelTicket(user, ticketNo, reason) {

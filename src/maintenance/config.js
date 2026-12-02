@@ -119,7 +119,7 @@ export const OPEN_TICKET_STATUSES = ['Open', 'Assigned', 'In progress'];
 const DEFAULT_WA_GROUPS = 'PAN=919830312721-1551352436@g.us';
 
 /**
- * WhatsApp groups that QR reports are sent to, as group id → plant.
+ * WhatsApp groups that new and closed tickets are posted to, as group id → plant.
  * MAINT_WA_GROUPS="PAN=<group id>;AHM=<group id>". A plant can have several
  * groups; a group belongs to one plant.
  */
@@ -134,13 +134,11 @@ export function waGroups() {
 }
 
 /**
- * How often the module reads its WhatsApp groups (node-cron). The monitor
- * polls every group every 5 minutes; this polls only the maintenance groups,
- * so a report becomes a ticket within a minute or two. "off" leaves the
- * fetching to the monitor and only turns stored messages into tickets.
+ * Whether this server sends the module's WhatsApp messages. MAINT_WA_SEND=off
+ * keeps them in the outbox unsent: for a laptop working on a copy of the data.
  */
-export function waPollCron() {
-	return (process.env.MAINT_WA_POLL_CRON || '* * * * *').trim();
+export function waSendEnabled() {
+	return !/^(off|false|0|no)$/i.test(String(process.env.MAINT_WA_SEND || '').trim());
 }
 
 /** PIN tries before the account is locked, and for how long. */
