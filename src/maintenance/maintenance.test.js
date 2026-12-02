@@ -215,11 +215,11 @@ test('downtime minutes and ticket numbers', () => {
 	assert.equal(fmtMinutes(1500), '1 day 1 h');
 });
 
-test('WhatsApp groups come from MAINT_WA_GROUPS, defaulting to CDC Maintenance for Panchla', () => {
+test('WhatsApp groups come from MAINT_WA_GROUPS, defaulting to the Panchla and Ahmedabad maintenance groups', () => {
 	const before = process.env.MAINT_WA_GROUPS;
 	try {
 		delete process.env.MAINT_WA_GROUPS;
-		assert.deepEqual([...waGroups()], [['919830312721-1551352436@g.us', 'PAN']]);
+		assert.deepEqual([...waGroups()], [['919830312721-1551352436@g.us', 'PAN'], ['120363407187142375@g.us', 'AHM']]);
 		process.env.MAINT_WA_GROUPS = 'PAN=1@g.us; ahm=2@g.us, junk';
 		assert.deepEqual([...waGroups()], [['1@g.us', 'PAN'], ['2@g.us', 'AHM']]);
 		process.env.MAINT_WA_GROUPS = '';
@@ -352,4 +352,36 @@ test('the engineer is told when someone else closes or cancels their ticket', ()
 	assert.match(cancelled, /^❌ \*Your ticket was cancelled\* · TK-PAN-0007\n/);
 	assert.match(cancelled, /\*Cancelled by:\* Samagni\n\*Reason:\* Reported twice\n/);
 	assert.doesNotMatch(stoppedMessage({ ticket: sampleTicket, kind: 'closed', by: 'X' }), /Work done/);
+});
+
+// ── the module's own WhatsApp number ──
+
+import { waPhoneId } from './config.js';
+import { senderFor } from '../whatsapp-monitor/maytapi/client.js';
+
+test('maintenance messages go out from MAINT_MAYTAPI_PHONE_ID when it is set', async () => {
+	const before = process.env.MAINT_MAYTAPI_PHONE_ID;
+	const realFetch = globalThis.fetch;
+	const seen = [];
+	globalThis.fetch = async (url, init) => {
+		seen.push({ url: String(url), body: JSON.parse(init.body) });
+		return new Response(JSON.stringify({ success: true }), { status: 200 });
+	};
+	try {
+		process.env.MAINT_MAYTAPI_PHONE_ID = ' 47493 ';
+		assert.equal(waPhoneId(), '47493');
+		const s = senderFor(waPhoneId());
+		await s.sendMessage('919830312721-1551352436@g.us', 'hello');
+		await s.sendMedia('919800000002', 'https://x/y.jpg', 'cap');
+		assert.match(seen[0].url, /\/47493\/sendMessage$/);
+		assert.deepEqual(seen[0].body, { to_number: '919830312721-1551352436@g.us', type: 'text', message: 'hello' });
+		assert.deepEqual(seen[1].body, { to_number: '919800000002', type: 'media', message: 'https://x/y.jpg', text: 'cap' });
+		delete process.env.MAINT_MAYTAPI_PHONE_ID;
+		assert.equal(waPhoneId(), '');
+		await senderFor(waPhoneId()).sendMessage('x', 'y');
+		assert.doesNotMatch(seen[2].url, /\/47493\//, 'falls back to the monitor phone');
+	} finally {
+		globalThis.fetch = realFetch;
+		if (before === undefined) delete process.env.MAINT_MAYTAPI_PHONE_ID; else process.env.MAINT_MAYTAPI_PHONE_ID = before;
+	}
 });

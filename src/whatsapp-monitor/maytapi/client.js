@@ -146,3 +146,26 @@ export const maytapi = {
     }),
   request,
 };
+
+/**
+ * Sending from another phone on the same Maytapi product. The Maintenance
+ * Module has its own number (MAINT_MAYTAPI_PHONE_ID), so its messages do not
+ * come from, or queue behind, the monitor's phone. Without a phone id this is
+ * the monitor's phone.
+ */
+export function senderFor(phoneId) {
+  const scope = () => `${config.maytapi.productId}/${phoneId || config.maytapi.phoneId}`;
+  return {
+    phoneId: phoneId || config.maytapi.phoneId,
+    sendMessage: (to, message) =>
+      request(`${scope()}/sendMessage`, {
+        method: 'POST',
+        body: JSON.stringify({ to_number: to, type: 'text', message }),
+      }),
+    sendMedia: (to, url, caption = '') =>
+      request(`${scope()}/sendMessage`, {
+        method: 'POST',
+        body: JSON.stringify({ to_number: to, type: 'media', message: url, text: caption }),
+      }),
+  };
+}

@@ -11,7 +11,8 @@
  *   - An assigned ticket is sent to the engineer, one to one, with when it
  *     should be done.
  *
- * Messages go out from the WhatsApp monitor's number through Maytapi. Each is
+ * Messages go out through Maytapi from the module's own number
+ * (MAINT_MAYTAPI_PHONE_ID), or the WhatsApp monitor's when that is not set. Each is
  * written to mt_wa_outbox before the send, so when Maytapi fails nothing is
  * lost: the minute job tries again (MAX_TRIES times, for up to RETRY_FOR_MS).
  *
@@ -20,7 +21,7 @@
  */
 
 import { ready, WaOutbox } from '../db.js';
-import { appUrl, waGroups, waSendEnabled } from '../config.js';
+import { appUrl, waGroups, waSendEnabled, waPhoneId } from '../config.js';
 
 const MAX_TRIES = 5;
 const RETRY_FOR_MS = 6 * 60 * 60 * 1000;
@@ -170,7 +171,7 @@ export async function photoUrl(key, expiresIn = 3600) {
 async function maytapiSettings() {
 	const { config } = await import('../../whatsapp-monitor/config.js');
 	const m = config.maytapi || {};
-	return Boolean(m.token && m.productId && m.phoneId);
+	return Boolean(m.token && m.productId && (waPhoneId() || m.phoneId));
 }
 
 /** Whether this server can send at all (Maytapi set up, sending not switched off). */
@@ -181,8 +182,8 @@ export async function canSend() {
 async function maytapiClient() {
 	if (!waSendEnabled()) throw Object.assign(new Error('WhatsApp sending is switched off on this server (MAINT_WA_SEND=off).'), { skip: true });
 	if (!await maytapiSettings()) throw new Error('WhatsApp sending is not set up on this server (Maytapi settings missing).');
-	const { maytapi } = await import('../../whatsapp-monitor/maytapi/client.js');
-	return maytapi;
+	const { senderFor } = await import('../../whatsapp-monitor/maytapi/client.js');
+	return senderFor(waPhoneId());
 }
 
 function refused(res) {
@@ -284,6 +285,7 @@ export async function whatsappStatus() {
 	]);
 	return {
 		enabled: await canSend(),
+		phoneId: waPhoneId() || 'monitor',
 		groups: [...waGroups()].map(([id, plant]) => ({ plant, id })),
 		waiting,
 		failed24h: failed,
