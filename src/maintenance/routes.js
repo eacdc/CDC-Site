@@ -21,6 +21,7 @@
  *   POST /machines/:assetId/retire       retire (never deleted; the ID is not reused)
  *   POST /machines/:assetId/restore
  *   GET  /labels?ids=PAN-PRT-001,…       machines for the QR label sheet
+ *   GET  /labels.pdf?ids=…&size=small|large  the label sheets as a PDF to download
  *
  *   GET  /erp/machines?plant=PAN         ERP machine master, with which register machines use each
  *   GET  /sheet                          register + unloaded ERP machines as .xlsx
@@ -54,16 +55,16 @@ import { errorHandler, ApiError } from './errors.js';
 import { ready, Department, MachineType, Machine, audit } from './db.js';
 import {
 	PLANTS, ROLES, STATUSES, MANUAL_STATUSES, CRITICALITY, KINDS, LANGUAGES, CAN, can, ASSET_ID_PATTERN,
-	TICKET_TYPES, TICKET_STATUSES,
+	TICKET_TYPES, TICKET_STATUSES, TICKET_TARGETS,
 } from './config.js';
 import {
 	parse, loginBody, machinesQuery, machineCreateBody, machineUpdateBody, assetIdParam, statusBody, criticalityBody,
 	retireBody, userCreateBody, userUpdateBody, userIdParam, myPinBody, myLanguageBody, departmentBody, departmentUpdateBody, machineTypeBody,
 	erpMachinesQuery, sheetBody, labelsQuery,
-	ticketsQuery, ticketNoParam, raiseTicketBody, publicReportBody, assignBody, estimateBody, approveEstimateBody, closeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
+	ticketsQuery, ticketNoParam, raiseTicketBody, publicReportBody, assignBody, closeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
 } from './schemas.js';
 import {
-	listTickets, getTicket, raiseTicket, assignTicket, estimateTicket, approveEstimate, closeTicket, cancelTicket, noteTicket, setTicketType,
+	listTickets, getTicket, raiseTicket, assignTicket, closeTicket, cancelTicket, noteTicket, setTicketType,
 	assignees, machineTickets, publicMachine, reportFromForm,
 } from './services/tickets.js';
 import { whatsappStatus } from './services/wa-post.js';
@@ -74,6 +75,7 @@ import {
 import { listUsers, createUser, updateUser, changeOwnPin, setOwnLanguage } from './services/users.js';
 import { erpMachines } from './services/erp.js';
 import { buildSheet, importSheet } from './services/sheet.js';
+import { buildLabelsPdf } from './services/labels-pdf.js';
 
 const router = Router();
 
@@ -175,6 +177,7 @@ router.get('/lookups', async (req, res) => {
 		statuses: STATUSES,
 		ticketTypes: TICKET_TYPES,
 		ticketStatuses: TICKET_STATUSES,
+		ticketTargets: TICKET_TARGETS,
 		manualStatuses: MANUAL_STATUSES,
 		criticality: CRITICALITY,
 		kinds: KINDS,
@@ -232,6 +235,16 @@ router.get('/labels', async (req, res) => {
 	res.json({ machines: await machinesForLabels(req.mt.user, ids) });
 });
 
+// The same label sheets as a PDF to download (vector QR codes, A4).
+router.get('/labels.pdf', async (req, res) => {
+	const { ids } = parse(labelsQuery, req.query);
+	const size = req.query.size === 'large' ? 'large' : 'small';
+	const pdf = await buildLabelsPdf(await machinesForLabels(req.mt.user, ids), size);
+	const day = new Date().toISOString().slice(0, 10);
+	res.set('Content-Disposition', `attachment; filename="qr-labels-${size}-${day}.pdf"`);
+	res.type('application/pdf').send(pdf);
+});
+
 router.get('/erp/machines', requireCan('editMachines'), async (req, res) => {
 	const { plant } = parse(erpMachinesQuery, req.query);
 	if (!req.mt.user.visiblePlants.includes(plant)) throw new ApiError(403, 'NOT_YOUR_PLANT', 'Not your plant.');
@@ -287,9 +300,7 @@ const ticketAction = (permission, schema, fn) => [requireCan(permission), async 
 	res.json(out?.ticketNo ? { ticket: out } : out);
 }];
 
-router.post('/tickets/:ticketNo/assign', ...ticketAction('manageTickets', assignBody, (u, no, b) => assignTicket(u, no, b.userId)));
-router.post('/tickets/:ticketNo/estimate', ...ticketAction('workTickets', estimateBody, (u, no, b) => estimateTicket(u, no, b.minutes)));
-router.post('/tickets/:ticketNo/estimate/approve', ...ticketAction('manageTickets', approveEstimateBody, (u, no, b) => approveEstimate(u, no, b.minutes)));
+router.post('/tickets/:ticketNo/assign', ...ticketAction('manageTickets', assignBody, (u, no, b) => assignTicket(u, no, b)));
 router.post('/tickets/:ticketNo/close', ...ticketAction('workTickets', closeBody, (u, no, b) => closeTicket(u, no, b)));
 router.post('/tickets/:ticketNo/cancel', ...ticketAction('manageTickets', cancelBody, (u, no, b) => cancelTicket(u, no, b.reason)));
 router.post('/tickets/:ticketNo/note', ...ticketAction('workTickets', noteBody, (u, no, b) => noteTicket(u, no, b.text)));
