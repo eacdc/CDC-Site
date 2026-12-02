@@ -79,6 +79,7 @@ Every response is JSON; errors are `{ "error": "message", "code": "CODE" }`.
 | POST | `/machines/:assetId/retire` | admin, coordinator | `{ reason }` |
 | POST | `/machines/:assetId/restore` | admin, coordinator | |
 | GET | `/labels?ids=A,B,…` | signed in | machines for the label sheet |
+| GET | `/labels.pdf?ids=A,B,…&size=small\|large` | signed in | the label sheets as an A4 PDF to download: small = 21 a page on the standard 63.5 × 38.1 mm label grid, large = 6 a page; vector QR codes, English text |
 | GET | `/erp/machines?plant=PAN` | admin, coordinator | ERP machine master with `usedBy` asset IDs |
 | GET | `/sheet` | admin, coordinator | register + unloaded ERP machines as `.xlsx` |
 | POST | `/sheet` | admin, coordinator, management | `{ fileBase64, apply }`: preview, then apply the same file |

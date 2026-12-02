@@ -21,6 +21,7 @@
  *   POST /machines/:assetId/retire       retire (never deleted; the ID is not reused)
  *   POST /machines/:assetId/restore
  *   GET  /labels?ids=PAN-PRT-001,…       machines for the QR label sheet
+ *   GET  /labels.pdf?ids=…&size=small|large  the label sheets as a PDF to download
  *
  *   GET  /erp/machines?plant=PAN         ERP machine master, with which register machines use each
  *   GET  /sheet                          register + unloaded ERP machines as .xlsx
@@ -74,6 +75,7 @@ import {
 import { listUsers, createUser, updateUser, changeOwnPin, setOwnLanguage } from './services/users.js';
 import { erpMachines } from './services/erp.js';
 import { buildSheet, importSheet } from './services/sheet.js';
+import { buildLabelsPdf } from './services/labels-pdf.js';
 
 const router = Router();
 
@@ -231,6 +233,16 @@ router.post('/machines/:assetId/restore', requireCan('editMachines'), async (req
 router.get('/labels', async (req, res) => {
 	const { ids } = parse(labelsQuery, req.query);
 	res.json({ machines: await machinesForLabels(req.mt.user, ids) });
+});
+
+// The same label sheets as a PDF to download (vector QR codes, A4).
+router.get('/labels.pdf', async (req, res) => {
+	const { ids } = parse(labelsQuery, req.query);
+	const size = req.query.size === 'large' ? 'large' : 'small';
+	const pdf = await buildLabelsPdf(await machinesForLabels(req.mt.user, ids), size);
+	const day = new Date().toISOString().slice(0, 10);
+	res.set('Content-Disposition', `attachment; filename="qr-labels-${size}-${day}.pdf"`);
+	res.type('application/pdf').send(pdf);
 });
 
 router.get('/erp/machines', requireCan('editMachines'), async (req, res) => {

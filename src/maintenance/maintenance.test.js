@@ -311,3 +311,36 @@ test('assigning needs a person and a target; closing needs no note', () => {
 	assert.deepEqual(closeBody.parse({ note: ' Belt changed ' }), { note: 'Belt changed' });
 	assert.equal(fmtMinutes(90), '1 h 30 min');
 });
+
+// ── QR labels as a PDF ──
+
+import { buildLabelsPdf, LAYOUTS, latin1, qrPath } from './services/labels-pdf.js';
+
+test('label layouts fit on A4', () => {
+	for (const [name, L] of Object.entries(LAYOUTS)) {
+		const right = L.left + L.cols * L.w + (L.cols - 1) * L.gapX;
+		const bottom = L.top + L.rows * L.h + (L.rows - 1) * L.gapY;
+		assert.ok(right <= 210 - 5, `${name} too wide: ${right}`);
+		assert.ok(bottom <= 297 - 5, `${name} too tall: ${bottom}`);
+	}
+	assert.equal(LAYOUTS.small.cols * LAYOUTS.small.rows, 21);
+	assert.equal(LAYOUTS.large.cols * LAYOUTS.large.rows, 6);
+});
+
+test('label text keeps to what the PDF fonts can draw; the QR is a square of modules', () => {
+	assert.equal(latin1('PAN–BND “1” ✓ সমস্যা'), 'PAN-BND "1"  ');
+	const { d, modules } = qrPath('https://cdcapi.onrender.com/m/PAN-PRT-001');
+	assert.ok(modules >= 23 && modules <= 35);
+	assert.match(d, /^M\d+ \d+h1v1h-1z/);
+});
+
+test('the label PDF has one A4 page per 21 small or 6 large labels', async () => {
+	const ms = Array.from({ length: 23 }, (_, i) => ({ assetId: `PAN-BND-${String(i + 1).padStart(3, '0')}`, name: `Machine ${i + 1}`, plantName: 'Panchla', departmentName: 'Binding' }));
+	const { PDFDocument } = await import('pdf-lib');
+	const small = await PDFDocument.load(await buildLabelsPdf(ms, 'small'));
+	assert.equal(small.getPageCount(), 2);
+	const [w, h] = [small.getPage(0).getWidth(), small.getPage(0).getHeight()];
+	assert.ok(Math.abs(w - 595.28) < 0.5 && Math.abs(h - 841.89) < 0.5, `${w}×${h}`);
+	const large = await PDFDocument.load(await buildLabelsPdf(ms, 'large'));
+	assert.equal(large.getPageCount(), 4);
+});
