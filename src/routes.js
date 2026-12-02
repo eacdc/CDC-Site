@@ -4525,6 +4525,60 @@ router.get('/inventory-summary/clientwise', async (req, res) => {
     }
 });
 
+// Inventory Summary Tool: client-supplied (client-owned) paper stock movement.
+// Reads ClientTransactionMain/Detail via dbo.GetClientSuppliedStockMovement_Manu — paper the client sent us,
+// as opposed to /clientwise which is CDC-bought stock tagged to a client.
+router.get('/inventory-summary/client-supplied', async (req, res) => {
+    try {
+        const { database, fromDate, toDate, companyId } = req.query || {};
+        const selectedDatabase = String(database || '').trim().toUpperCase();
+        if (selectedDatabase !== 'KOL' && selectedDatabase !== 'AHM') {
+            return res.status(400).json({ status: false, error: 'Invalid or missing database (must be KOL or AHM)' });
+        }
+
+        const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+        const safeFromDate = String(fromDate || '').trim();
+        const safeToDate = String(toDate || '').trim();
+        if (!dateRegex.test(safeFromDate) || !dateRegex.test(safeToDate)) {
+            return res.status(400).json({ status: false, error: 'Invalid fromDate/toDate. Expected YYYY-MM-DD.' });
+        }
+        if (safeFromDate > safeToDate) {
+            return res.status(400).json({ status: false, error: 'fromDate cannot be after toDate' });
+        }
+
+        const companyIdNum = Number(companyId || 2);
+        if (!Number.isInteger(companyIdNum) || companyIdNum <= 0) {
+            return res.status(400).json({ status: false, error: 'Invalid companyId' });
+        }
+
+        const pool = await getPool(selectedDatabase);
+        const result = await pool.request()
+            .input('StartDate', sql.Date, safeFromDate)
+            .input('EndDate', sql.Date, safeToDate)
+            .input('CompanyID', sql.Int, companyIdNum)
+            .execute('dbo.GetClientSuppliedStockMovement_Manu');
+
+        const records = (result.recordset || []).map((row) => ({
+            clientName: row.ClientName ?? '',
+            clientId: row.ClientID ?? null,
+            itemGroupId: row.ItemGroupID ?? null,
+            itemId: row.ItemID ?? null,
+            itemName: row.ItemName ?? '',
+            openingStockKg: row.OpeningStockKG ?? 0,
+            receivedKg: row.ReceivedKG ?? 0,
+            issuedKg: row.IssuedKG ?? 0,
+            returnedKg: row.ReturnedKG ?? 0,
+            adjustmentKg: row.AdjustmentKG ?? 0,
+            closingStockKg: row.ClosingStockKG ?? 0
+        }));
+
+        return res.json({ status: true, records });
+    } catch (err) {
+        console.error('Inventory summary client-supplied error:', err);
+        return res.status(500).json({ status: false, error: 'Failed to fetch client-supplied stock movement' });
+    }
+});
+
 // Inventory Summary Tool: Top 200 PO records where ClientID is null/0
 router.get('/inventory-summary/po-no-client-top200', async (req, res) => {
     try {
