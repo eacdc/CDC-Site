@@ -26,7 +26,8 @@
  *   GET  /sheet                          register + unloaded ERP machines as .xlsx
  *   POST /sheet                          upload .xlsx: preview, or apply
  *
- *   GET  /public/machines/:assetId       what a QR scan shows, with the WhatsApp report texts (no sign-in)
+ *   GET  /public/machines/:assetId       what a QR scan shows (no sign-in)
+ *   POST /public/machines/:assetId/report  the QR report form: saves a ticket, posts it to the WhatsApp group (no sign-in)
  *
  *   GET  /tickets                        open (default), closed or all tickets, with counts
  *   POST /tickets                        open a ticket from the screens (or add to the machine's open one)
@@ -47,6 +48,7 @@
 
 import { Router } from 'express';
 import qr from 'qr-image';
+import multer from 'multer';
 import { login, authenticate, requireCan } from './auth.js';
 import { errorHandler, ApiError } from './errors.js';
 import { ready, Department, MachineType, Machine, audit } from './db.js';
@@ -58,11 +60,11 @@ import {
 	parse, loginBody, machinesQuery, machineCreateBody, machineUpdateBody, assetIdParam, statusBody, criticalityBody,
 	retireBody, userCreateBody, userUpdateBody, userIdParam, myPinBody, myLanguageBody, departmentBody, departmentUpdateBody, machineTypeBody,
 	erpMachinesQuery, sheetBody, labelsQuery,
-	ticketsQuery, ticketNoParam, raiseTicketBody, assignBody, closeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
+	ticketsQuery, ticketNoParam, raiseTicketBody, publicReportBody, assignBody, closeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
 } from './schemas.js';
 import {
 	listTickets, getTicket, raiseTicket, assignTicket, startTicket, closeTicket, cancelTicket, noteTicket, setTicketType,
-	assignees, machineTickets, publicMachine,
+	assignees, machineTickets, publicMachine, reportFromForm,
 } from './services/tickets.js';
 import { whatsappHealth } from './services/wa-ingest.js';
 import {
@@ -100,6 +102,42 @@ router.get('/qr/:file', (req, res) => {
 router.get('/public/machines/:assetId', async (req, res) => {
 	const { assetId } = parse(assetIdParam, req.params);
 	res.json(await publicMachine(assetId));
+});
+
+// The QR report form. Multipart, because a photo can come with it.
+const reportUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 6 * 1024 * 1024, files: 1, fields: 10 } }).single('photo');
+function acceptPhoto(req, res, next) {
+	reportUpload(req, res, (err) => {
+		if (!err) return next();
+		if (err.code === 'LIMIT_FILE_SIZE') return next(new ApiError(413, 'PHOTO_TOO_LARGE', 'The photo is too large (6 MB at most).'));
+		return next(new ApiError(400, 'BAD_FORM', 'The report could not be read. Try again.'));
+	});
+}
+
+// No sign-in means anyone with the link can send; keep it to a sane pace per
+// phone and per network so a stuck button or a prank cannot flood the group.
+const recent = new Map();
+function tooMany(key, max, windowMs) {
+	const now = Date.now();
+	const hits = (recent.get(key) || []).filter((t) => now - t < windowMs);
+	if (hits.length >= max) return true;
+	hits.push(now);
+	recent.set(key, hits);
+	if (recent.size > 5000) recent.clear();
+	return false;
+}
+function clientIp(req) {
+	return String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket?.remoteAddress || '';
+}
+
+router.post('/public/machines/:assetId/report', acceptPhoto, async (req, res) => {
+	const { assetId } = parse(assetIdParam, req.params);
+	const body = parse(publicReportBody, req.body || {});
+	if (tooMany(`m:${body.mobile}`, 5, 10 * 60 * 1000) || tooMany(`ip:${clientIp(req)}`, 15, 10 * 60 * 1000)) {
+		throw new ApiError(429, 'TOO_MANY', 'Too many reports from this phone. Wait a few minutes, or call the maintenance coordinator.');
+	}
+	const out = await reportFromForm({ assetId, ...body, photo: req.file?.buffer || null });
+	res.status(out.merged ? 200 : 201).json(out);
 });
 
 router.use(authenticate);

@@ -15,27 +15,38 @@ Code: `src/maintenance/`. Mounted at `/api/maintenance` in `src/server.js`. Scre
 - **Sub-assemblies** come from the machine type's standard list and can be edited per machine. Each part keeps a stable code (`SA3`) when renamed; removed parts are switched off, not dropped, so tickets that point at them still read.
 - **QR codes** encode `MAINT_QR_BASE_URL/<asset ID>` (default `https://cdcapi.onrender.com/m/PAN-PRT-001`). The backend's `/m/:assetId` forwards to `MAINT_APP_URL/?m=<asset ID>`, so the screens can move without reprinting labels. **Decide this URL before printing the first labels.**
 
-## Tickets from a QR scan (Manu, 1 Dec 2026)
+## Tickets from a QR scan (Manu, 1–2 Dec 2026)
 
-1. Scanning a machine's QR opens the scan card (`?m=PAN-PRT-001`), which needs **no sign-in**. It shows the machine and any open ticket, and two buttons: **Machine stopped** and **Running, but a problem**.
-2. A button opens WhatsApp (`https://wa.me/?text=…`) with the report typed:
+1. Scanning a machine's QR opens the scan card (`?m=PAN-PRT-001`), which needs **no sign-in**. It shows the machine, any open ticket, and the report form:
+   - **Machine stopped** or **Running, but a problem**
+   - what the problem is
+   - an optional photo (the phone shrinks it to a JPEG first)
+   - name and mobile, asked once and then remembered on that phone (filled in for a signed-in user)
+2. Sending it (`POST /public/machines/:assetId/report`, multipart) saves the ticket straight away, or adds the report to the machine's open ticket (an Issue reported again as stopped becomes a Breakdown). The photo goes to the private R2 bucket under `maintenance-tickets/<plant>/`.
+3. The report is then posted into the plant's WhatsApp group from the WhatsApp monitor's number (Maytapi), with the photo when there is one:
    ```
-   🔴 BREAKDOWN · PAN-PRT-001
+   🔴 *BREAKDOWN* · PAN-PRT-001
    Heidelberg CD102 (Printing, Panchla)
-   Problem: 
+   *Problem:* Feeder jam
+   *Reported by:* Ramesh · 98300 12345
+   *Ticket:* TK-PAN-0007
+   _Reply to this message to add a photo or an update._
    ```
-   WhatsApp cannot open a particular group with text in it, so the person picks the CDC Maintenance group from WhatsApp's list, writes the problem and sends.
-3. The WhatsApp monitor stores the group's messages; `services/wa-ingest.js` reads them every minute (`jobs.js`), and also fetches the maintenance group itself every minute so a report does not wait for the monitor's 5-minute round. Nothing is ever posted to WhatsApp.
-   - A message whose line carries a machine ID with BREAKDOWN / ISSUE (or 🔴 / 🟡) is a report. It opens a ticket, or, if the machine already has an open ticket, is added to it (an Issue reported again as stopped becomes a Breakdown).
-   - A reply to a ticket's message (photo, voice note, text) is added to that ticket.
-   - Anything else is left to the monitor's own alerts. The coordinator can open a ticket from the screens for those.
-   - The reporter is matched to a module user by their WhatsApp number; otherwise their WhatsApp name and number are kept.
-4. Open tickets set the machine status: a **Breakdown** makes it **Down** (the downtime clock runs from the report), an **Issue** makes it **Running with issue**. Closing the last open ticket puts it back to Running.
-5. The coordinator gives the ticket to an engineer; the engineer starts it and closes it with what was done and, for a breakdown, when the machine ran again (downtime = running again − stopped).
+   Each post is written to `mt_wa_outbox` first. If Maytapi fails, the ticket still stands and the background job tries again every minute (5 tries, for up to 6 hours). If Maytapi refuses the photo, the words go out alone. The ticket screen shows whether the post went out.
+4. The WhatsApp monitor stores the group's messages; `services/wa-ingest.js` reads them every minute (`jobs.js`), and also fetches the maintenance group itself every minute.
+   - A reply to a ticket's message (the posted report, or a reply to it: photo, voice note, text) is added to that ticket. Message ids are matched on their stable key (`msgKey`), so a quoted id in another form still matches.
+   - The module's own post, read back, is linked to its ticket by the `*Ticket:*` line, so replies work even when Maytapi's send answer gives no id.
+   - A report typed into the group in the old shape (`🔴 BREAKDOWN · PAN-PRT-001` / `Problem: …`) still opens a ticket.
+   - Anything else is left to the monitor's own alerts.
+   - The reporter is matched to a module user by mobile (form) or WhatsApp number; otherwise the given name and number are kept.
+5. Open tickets set the machine status: a **Breakdown** makes it **Down** (the downtime clock runs from the report), an **Issue** makes it **Running with issue**. Closing the last open ticket puts it back to Running.
+6. The coordinator gives the ticket to an engineer; the engineer starts it and closes it with what was done and, for a breakdown, when the machine ran again (downtime = running again − stopped).
 
 Ticket numbers are `TK-PAN-0001`, per plant. Statuses: Open → Assigned → In progress → Closed (or Cancelled).
 
-Groups are set by `MAINT_WA_GROUPS` (`PAN=<group id>;AHM=<group id>`; default the CDC Maintenance group for Panchla). It only works on a server where the WhatsApp monitor runs (`WHATSAPP_MONITOR_ENABLED=true`), and only while its Maytapi session is healthy: `GET /whatsapp/health` shows when the group was last read, and the tickets screen shows it.
+Groups are set by `MAINT_WA_GROUPS` (`PAN=<group id>;AHM=<group id>`; default the CDC Maintenance group for Panchla). A plant without a group still gets the ticket from the form, just no WhatsApp post. Posting needs the Maytapi settings; reading replies and the retries need the WhatsApp monitor to run on the server (`WHATSAPP_MONITOR_ENABLED=true`). `GET /whatsapp/health` shows when the group was last read.
+
+The form is limited to 5 reports per mobile and 15 per network every 10 minutes.
 
 ## Endpoints
 
@@ -61,7 +72,8 @@ Every response is JSON; errors are `{ "error": "message", "code": "CODE" }`.
 | GET | `/erp/machines?plant=PAN` | admin, coordinator | ERP machine master with `usedBy` asset IDs |
 | GET | `/sheet` | admin, coordinator | register + unloaded ERP machines as `.xlsx` |
 | POST | `/sheet` | admin, coordinator, management | `{ fileBase64, apply }`: preview, then apply the same file |
-| GET | `/public/machines/:assetId` | anyone | scan card: machine, open ticket, WhatsApp report texts per type and language |
+| GET | `/public/machines/:assetId` | anyone | scan card: machine, open ticket, whether the plant has a WhatsApp group |
+| POST | `/public/machines/:assetId/report` | anyone | multipart `type, problem, name, mobile, photo?` → `{ ticketNo, type, merged, posted: sent \| pending \| no-group }` |
 | GET | `/tickets` | signed in | `?view=open\|closed\|all&plant&type&assetId&mine&search` → `{ tickets, summary }` |
 | POST | `/tickets` | admin, coordinator, plant head, engineer | `{ assetId, type, problem }`; adds to the machine's open ticket if it has one |
 | GET | `/tickets/:ticketNo` | signed in | `{ ticket (with timeline), machine, canManage, canWork }` |
@@ -92,7 +104,7 @@ Users see only their own plants, except admin, management, coordinator and purch
 
 ## Mongo collections (database `MAINT_DB_NAME`)
 
-`mt_machines`, `mt_departments`, `mt_machine_types`, `mt_users`, `mt_counters` (asset ID and ticket sequences, and the WhatsApp read cursor), `mt_audit` (every change, with field-by-field before/after), `mt_tickets`, `mt_wa_seen` (WhatsApp messages already looked at, kept 90 days).
+`mt_machines`, `mt_departments`, `mt_machine_types`, `mt_users`, `mt_counters` (asset ID and ticket sequences, and the WhatsApp read cursor), `mt_audit` (every change, with field-by-field before/after), `mt_tickets`, `mt_wa_seen` (WhatsApp messages already looked at, kept 90 days), `mt_wa_outbox` (report posts to the WhatsApp groups and whether they went out).
 
 ## Running it locally
 

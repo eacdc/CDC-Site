@@ -270,3 +270,44 @@ test('WhatsApp groups come from MAINT_WA_GROUPS, defaulting to CDC Maintenance f
 		if (before === undefined) delete process.env.MAINT_WA_GROUPS; else process.env.MAINT_WA_GROUPS = before;
 	}
 });
+
+// ── the QR report form and its WhatsApp post ──
+
+import { msgKey, msgIdForms, sentMsgId, reportPost, ticketNoInPost, isJpeg } from './services/wa-post.js';
+import { publicReportBody } from './schemas.js';
+
+test('a WhatsApp message id matches however it is written', () => {
+	const stored = 'true_919830312721-1551352436@g.us_3EB046205B1796BF29CD7B_162371339292867@lid';
+	assert.equal(msgKey(stored), '3EB046205B1796BF29CD7B');
+	assert.equal(msgKey('false_919830312721-1551352436@g.us_3EB046205B1796BF29CD7B'), '3EB046205B1796BF29CD7B');
+	assert.equal(msgKey('3EB046205B1796BF29CD7B'), '3EB046205B1796BF29CD7B');
+	assert.deepEqual(msgIdForms([stored, '', null]), [stored, '3EB046205B1796BF29CD7B']);
+	assert.equal(sentMsgId({ success: true, data: { chatId: 'x@g.us', msgId: 'ABC' } }), 'ABC');
+	assert.equal(sentMsgId({ success: true, data: [{ msg_id: 'DEF' }] }), 'DEF');
+	assert.equal(sentMsgId({ success: true }), '');
+});
+
+test('the group post names the machine, problem, reporter and ticket, and reads back its ticket', () => {
+	const text = reportPost({
+		machine: sampleMachine, departmentName: 'Printing', plantName: 'Panchla', type: 'Breakdown',
+		problem: 'Feeder jam', reporter: { name: 'Ramesh', phone: '9830012345' }, ticketNo: 'TK-PAN-0007', merged: false,
+	});
+	assert.match(text, /^🔴 \*BREAKDOWN\* · PAN-PRT-001\nHeidelberg CD102 \(Printing, Panchla\)\n\*Problem:\* Feeder jam\n\*Reported by:\* Ramesh · 98300 12345\n\*Ticket:\* TK-PAN-0007\n/);
+	assert.equal(ticketNoInPost(text), 'TK-PAN-0007');
+	// Our own post is not a new report (it is fromMe), but it is linked to its ticket.
+	assert.deepEqual(planMessage({ msgId: 'z', text, fromMe: true }), { kind: 'own-post', ticketNo: 'TK-PAN-0007' });
+	assert.equal(planMessage({ msgId: 'y', text: 'hello', fromMe: true }).kind, 'ignore');
+	const again = reportPost({ machine: sampleMachine, type: 'Issue', problem: 'Noise', reporter: { name: 'A', phone: '' }, ticketNo: 'TK-PAN-0007', merged: true });
+	assert.match(again, /🟡 \*ISSUE\*/);
+	assert.match(again, /already open/);
+});
+
+test('the report form needs a type, a problem, a name and a valid mobile', () => {
+	const ok = publicReportBody.parse({ type: 'Issue', problem: ' Belt slipping ', name: 'Ramesh', mobile: '+91 98300-12345' });
+	assert.deepEqual(ok, { type: 'Issue', problem: 'Belt slipping', name: 'Ramesh', mobile: '9830012345' });
+	assert.equal(publicReportBody.safeParse({ type: 'Issue', problem: 'Belt', name: 'R', mobile: '9830012345' }).success, false);
+	assert.equal(publicReportBody.safeParse({ type: 'Issue', problem: 'Belt', name: 'Ramesh', mobile: '12345' }).success, false);
+	assert.equal(publicReportBody.safeParse({ type: 'Other', problem: 'Belt', name: 'Ramesh', mobile: '9830012345' }).success, false);
+	assert.equal(isJpeg(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0])), true);
+	assert.equal(isJpeg(Buffer.from('GIF89a')), false);
+});

@@ -10,6 +10,9 @@
  *     PAN-PRT-001") opens a ticket, or is added to the machine's open one.
  *   - A reply to a ticket's message (a photo, a voice note, "done") is added
  *     to that ticket.
+ *   - A report this module posted itself (from the QR form) is linked to its
+ *     ticket, so replies to it land there even if Maytapi did not say which
+ *     message id it sent.
  *   - Everything else is left alone; the monitor's own alerts still cover it.
  *
  * Each message is looked at once (mt_wa_seen), so reading the same window
@@ -23,6 +26,7 @@
 import { ready, Machine, Ticket, User, WaSeen, Counter } from '../db.js';
 import { waGroups } from '../config.js';
 import { parseReport, jidToMobile, openOrMerge, addReply } from './tickets.js';
+import { msgIdForms, ticketNoInPost } from './wa-post.js';
 
 const CURSOR_ID = 'wa-ingest-cursor';
 /** Re-read this far behind the cursor: messages from two servers can land out of order. */
@@ -34,7 +38,11 @@ const BATCH = 2000;
  * a report, a possible reply (with the message ids it points at), or nothing.
  */
 export function planMessage(msg) {
-	if (!msg || msg.fromMe) return { kind: 'ignore' };
+	if (!msg) return { kind: 'ignore' };
+	if (msg.fromMe) {
+		const ticketNo = ticketNoInPost(msg.text);
+		return ticketNo ? { kind: 'own-post', ticketNo } : { kind: 'ignore' };
+	}
 	const report = parseReport(msg.text || '');
 	if (report) return { kind: 'report', report };
 	const refs = [msg.quotedMsgId, msg.threadRootId].filter((id) => id && id !== msg.msgId);
@@ -60,6 +68,10 @@ async function reporterFor(msg) {
 async function handle(msg) {
 	const plan = planMessage(msg);
 	if (plan.kind === 'ignore') return 'ignored';
+	if (plan.kind === 'own-post') {
+		const r = await Ticket.updateOne({ ticketNo: plan.ticketNo }, { $addToSet: { waMsgIds: { $each: msgIdForms([msg.msgId]) } } });
+		return r.matchedCount ? 'linked' : 'ignored';
+	}
 	const at = msg.ts ? new Date(msg.ts) : new Date();
 
 	if (plan.kind === 'report') {
@@ -76,7 +88,7 @@ async function handle(msg) {
 		return merged ? 'merged' : 'opened';
 	}
 
-	const ticket = await Ticket.findOne({ waMsgIds: { $in: plan.refs } }).sort({ reportedAt: -1 });
+	const ticket = await Ticket.findOne({ waMsgIds: { $in: msgIdForms(plan.refs) } }).sort({ reportedAt: -1 });
 	if (!ticket) return 'ignored';
 	await addReply(ticket, {
 		reporter: await reporterFor(msg), at, text: messageText(msg), msgId: msg.msgId,
@@ -91,7 +103,7 @@ async function handle(msg) {
  */
 export async function ingestMessages(msgs, { groupPlant = waGroups() } = {}) {
 	await ready();
-	const out = { looked: 0, opened: 0, merged: 0, reply: 0, ignored: 0, 'unknown machine': 0, errors: 0 };
+	const out = { looked: 0, opened: 0, merged: 0, reply: 0, linked: 0, ignored: 0, 'unknown machine': 0, errors: 0 };
 	const mine = msgs.filter((m) => m?.msgId && groupPlant.has(m.groupId));
 	if (!mine.length) return out;
 	const seen = new Set((await WaSeen.find({ _id: { $in: mine.map((m) => m.msgId) } }, { _id: 1 }).lean()).map((s) => s._id));
