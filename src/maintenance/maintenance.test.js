@@ -182,10 +182,10 @@ test('parseSheet reads a sheet by its headers, in any column order', () => {
 
 // ── tickets ──
 
-import { deriveMachineStatus, minutesBetween, formatTicketNo, expectedReadyAt } from './services/tickets.js';
+import { deriveMachineStatus, minutesBetween, formatTicketNo, dueAtFor, targetLabel } from './services/tickets.js';
 import { waGroups, waSendEnabled } from './config.js';
-import { reportPost, closedPost, assignedMessage, dmTo, fmtMinutes, isJpeg } from './services/wa-post.js';
-import { publicReportBody, estimateBody, approveEstimateBody, closeBody } from './schemas.js';
+import { reportPost, closedPost, assignedMessage, dmTo, fmtMinutes, targetText, isJpeg } from './services/wa-post.js';
+import { publicReportBody, assignBody, closeBody } from './schemas.js';
 
 const sampleMachine = { assetId: 'PAN-PRT-001', name: 'Heidelberg CD102', departmentName: 'Printing', plantName: 'Panchla' };
 
@@ -203,14 +203,12 @@ test('open tickets set the machine status; closing the last one sets it running'
 	assert.equal(deriveMachineStatus('Under planned maintenance', []), 'Under planned maintenance');
 });
 
-test('downtime minutes, ticket numbers and the expected ready time', () => {
+test('downtime minutes and ticket numbers', () => {
 	assert.equal(minutesBetween('2026-12-01T10:00:00Z', '2026-12-01T11:30:20Z'), 90);
 	assert.equal(minutesBetween('2026-12-01T10:00:00Z', '2026-12-01T09:00:00Z'), 0);
 	assert.equal(minutesBetween(null, new Date()), null);
 	assert.equal(formatTicketNo('PAN', 7), 'TK-PAN-0007');
 	assert.equal(formatTicketNo('AHM', 12345), 'TK-AHM-12345');
-	assert.equal(expectedReadyAt('2026-12-01T10:00:00Z', 150).toISOString(), '2026-12-01T12:30:00.000Z');
-	assert.equal(expectedReadyAt(null, 150), null);
 	assert.equal(fmtMinutes(150), '2 h 30 min');
 	assert.equal(fmtMinutes(45), '45 min');
 	assert.equal(fmtMinutes(120), '2 h');
@@ -267,9 +265,9 @@ test('the closed post carries the work done and, for a breakdown, the downtime',
 	assert.doesNotMatch(issue, /Work done|Downtime/);
 });
 
-test('the engineer gets the ticket, who assigned it, and a link to it', () => {
-	const text = assignedMessage({ ticket: sampleTicket, departmentName: 'Printing', plantName: 'Panchla', assignedBy: 'Manu' });
-	assert.match(text, /^🔧 \*Ticket assigned to you\* · TK-PAN-0007\nHeidelberg CD102 \(PAN-PRT-001, Printing, Panchla\)\n🔴 Breakdown: Feeder jam\n\*Reported:\* Ramesh · 98300 12345, 02 Dec, 1:11 pm\n\*Assigned by:\* Manu\n/);
+test('the engineer gets the ticket, when it is due, who assigned it, and a link to it', () => {
+	const text = assignedMessage({ ticket: sampleTicket, departmentName: 'Printing', plantName: 'Panchla', assignedBy: 'Manu', target: 'Within 3 days (by 05 Dec)' });
+	assert.match(text, /^🔧 \*Ticket assigned to you\* · TK-PAN-0007\nHeidelberg CD102 \(PAN-PRT-001, Printing, Panchla\)\n🔴 Breakdown: Feeder jam\n\*Reported:\* Ramesh · 98300 12345, 02 Dec, 1:11 pm\n\*To be done:\* Within 3 days \(by 05 Dec\)\n\*Assigned by:\* Manu\nOpen it: /);
 	assert.match(text, /#\/ticket\/TK-PAN-0007$/);
 	assert.equal(dmTo('9830012345'), '919830012345');
 	assert.equal(dmTo(''), '');
@@ -286,13 +284,30 @@ test('the report form needs a type, a problem, a name and a valid mobile', () =>
 	assert.equal(isJpeg(Buffer.from('GIF89a')), false);
 });
 
-test('estimates are whole minutes from 5 minutes to 30 days; closing needs no note', () => {
-	assert.deepEqual(estimateBody.parse({ minutes: '150' }), { minutes: 150 });
-	assert.equal(estimateBody.safeParse({ minutes: 2 }).success, false);
-	assert.equal(estimateBody.safeParse({ minutes: 30 * 24 * 60 + 1 }).success, false);
-	assert.equal(estimateBody.safeParse({}).success, false);
-	assert.deepEqual(approveEstimateBody.parse({}), {});
-	assert.deepEqual(approveEstimateBody.parse({ minutes: 90 }), { minutes: 90 });
+test('targets: due at the end of the day in India, N days after assigning', () => {
+	// 2 Dec 2026, 1:13 pm IST.
+	const at = new Date('2026-12-02T07:43:00Z');
+	assert.equal(dueAtFor('same-day', at).toISOString(), '2026-12-02T18:29:59.999Z');
+	assert.equal(dueAtFor('3-days', at).toISOString(), '2026-12-05T18:29:59.999Z');
+	assert.equal(dueAtFor('7-days', at).toISOString(), '2026-12-09T18:29:59.999Z');
+	assert.equal(dueAtFor('over-7-days', at), null);
+	assert.equal(dueAtFor('nonsense', at), null);
+	// 11:50 pm IST is still the same day; 12:10 am is the next.
+	assert.equal(dueAtFor('same-day', new Date('2026-12-02T18:20:00Z')).toISOString(), '2026-12-02T18:29:59.999Z');
+	assert.equal(dueAtFor('same-day', new Date('2026-12-02T18:40:00Z')).toISOString(), '2026-12-03T18:29:59.999Z');
+	assert.equal(targetLabel('3-days'), 'Within 3 days');
+	assert.equal(targetText('Within 3 days', dueAtFor('3-days', at)), 'Within 3 days (by 05 Dec)');
+	assert.equal(targetText('Same day', dueAtFor('same-day', at), { sameDay: true }), 'Same day (today, 02 Dec)');
+	assert.equal(targetText('More than 7 days', null), 'More than 7 days');
+});
+
+test('assigning needs a person and a target; closing needs no note', () => {
+	const id = '0123456789abcdef01234567';
+	assert.deepEqual(assignBody.parse({ userId: id, target: '3-days' }), { userId: id, target: '3-days' });
+	assert.equal(assignBody.safeParse({ userId: id }).success, false);
+	assert.equal(assignBody.safeParse({ userId: id, target: '2-days' }).success, false);
+	assert.equal(assignBody.safeParse({ target: 'same-day' }).success, false);
 	assert.deepEqual(closeBody.parse({}), { note: '' });
 	assert.deepEqual(closeBody.parse({ note: ' Belt changed ' }), { note: 'Belt changed' });
+	assert.equal(fmtMinutes(90), '1 h 30 min');
 });

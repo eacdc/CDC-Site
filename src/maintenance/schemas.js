@@ -6,7 +6,7 @@
 import { z } from 'zod';
 import { ApiError } from './errors.js';
 import { normaliseMobile, isValidMobile } from './auth.js';
-import { PLANT_CODES, ROLE_CODES, CRITICALITY, KINDS, LANGUAGES, MANUAL_STATUSES, ASSET_ID_PATTERN, TICKET_TYPES } from './config.js';
+import { PLANT_CODES, ROLE_CODES, CRITICALITY, KINDS, LANGUAGES, MANUAL_STATUSES, ASSET_ID_PATTERN, TICKET_TYPES, TICKET_TARGET_CODES } from './config.js';
 
 const text = (max = 200) => z.string().trim().max(max);
 const optText = (max = 200) => text(max).optional();
@@ -144,7 +144,7 @@ export const ticketsQuery = z.object({
 	type: z.enum(TICKET_TYPES).optional(),
 	assetId: z.string().trim().toUpperCase().regex(ASSET_ID_PATTERN).optional(),
 	mine: flag,
-	toApprove: flag,
+	overdue: flag,
 	search: optText(100),
 });
 
@@ -166,11 +166,10 @@ export const publicReportBody = z.object({
 	mobile: z.string().transform((v) => normaliseMobile(v)).refine((v) => isValidMobile(v), 'Enter your 10-digit mobile number.'),
 });
 
-export const assignBody = z.object({ userId: z.string().regex(/^[a-f0-9]{24}$/i, 'Choose who to give it to.') });
-/** Estimated time to finish, in minutes: 5 minutes to 30 days. */
-const estimateMinutes = z.coerce.number({ message: 'Enter the estimated time.' }).int().min(5, 'The estimate must be at least 5 minutes.').max(30 * 24 * 60, 'The estimate cannot be more than 30 days.');
-export const estimateBody = z.object({ minutes: estimateMinutes });
-export const approveEstimateBody = z.object({ minutes: estimateMinutes.optional() });
+export const assignBody = z.object({
+	userId: z.string().regex(/^[a-f0-9]{24}$/i, 'Choose who to assign it to.'),
+	target: z.enum(TICKET_TARGET_CODES, { message: 'Choose when it should be done.' }),
+});
 export const closeBody = z.object({
 	note: optText(2000).default(''),
 	runningAt: z.iso.datetime({ offset: true }).optional(),

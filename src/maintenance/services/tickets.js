@@ -7,15 +7,16 @@
  * report is its own ticket, so a machine can have several open at once, and
  * each is closed separately.
  *
- *   Open → Assigned (admin / coordinator / plant head gives it to an engineer)
- *        → In progress (the engineer enters an estimated time and starts;
- *          a manager approves the estimate or changes it)
+ *   Open → Assigned (admin / coordinator / plant head assigns it to an
+ *          engineer and chooses when it should be done: same day, within 3
+ *          days, within 7 days, more than 7 days)
  *        → Closed (by the engineer or a manager, from the app or the QR scan),
  *   or Cancelled.
  *
  * WhatsApp (wa-post.js), sending only: a new ticket and a closed ticket are
  * posted into the plant's maintenance group; an assigned ticket is sent to the
- * engineer one to one. Nothing is read back from WhatsApp.
+ * engineer one to one, with when it should be done. Nothing is read back
+ * from WhatsApp.
  *
  * Open tickets decide the machine's status: a Breakdown makes it Down, an
  * Issue makes it Running with issue, and closing the last one puts it back to
@@ -25,14 +26,14 @@
 import { ready, Machine, Ticket, User, Department, nextSeq, audit } from '../db.js';
 import { ApiError } from '../errors.js';
 import {
-	reportPost, closedPost, assignedMessage, storeTicketPhoto, photoUrl, send, postsFor, groupFor, dmTo, fmtMinutes,
+	reportPost, closedPost, assignedMessage, storeTicketPhoto, photoUrl, send, postsFor, groupFor, dmTo, targetText,
 } from './wa-post.js';
-import { can, PLANTS, CAN, ROLES, OPEN_TICKET_STATUSES } from '../config.js';
+import { can, PLANTS, CAN, ROLES, OPEN_TICKET_STATUSES, TICKET_TARGETS } from '../config.js';
 import { assertPlant } from '../auth.js';
 
 export { groupFor };
 
-// ── machine status, downtime, estimates ─────────────────────────────────
+// ── machine status, downtime, targets ─────────────────────────────────
 
 /**
  * The machine status its open tickets call for. A Breakdown means Down; an
@@ -56,10 +57,22 @@ export function formatTicketNo(plant, seq) {
 	return `TK-${plant}-${String(seq).padStart(4, '0')}`;
 }
 
-/** When the work should be done: the start plus the estimate. */
-export function expectedReadyAt(startedAt, minutes) {
-	if (!startedAt || minutes == null) return null;
-	return new Date(new Date(startedAt).getTime() + minutes * 60000);
+const IST_MS = (5 * 60 + 30) * 60000;
+
+/**
+ * The due time for a target chosen at `from`: the end of the day (India
+ * time) `days` days later; null for a target without a due date.
+ */
+export function dueAtFor(code, from = new Date()) {
+	const target = TICKET_TARGETS.find((x) => x.code === code);
+	if (!target || target.days == null) return null;
+	const ist = new Date(new Date(from).getTime() + IST_MS);
+	const endOfDayIst = Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate() + target.days, 23, 59, 59, 999);
+	return new Date(endOfDayIst - IST_MS);
+}
+
+export function targetLabel(code) {
+	return TICKET_TARGETS.find((x) => x.code === code)?.label || '';
 }
 
 const SYSTEM = { id: 'system', name: 'System' };
@@ -90,23 +103,14 @@ export async function refreshMachineStatus(assetId, { by = SYSTEM, at = new Date
 
 // ── presenting ──────────────────────────────────────────────────────────
 
-function presentEstimate(e) {
-	if (!e || e.minutes == null) return null;
-	return {
-		minutes: e.minutes,
-		state: e.state,
-		proposedMinutes: e.proposedMinutes ?? null,
-		proposedBy: e.proposedBy?.name || '',
-		proposedAt: e.proposedAt,
-		approvedBy: e.approvedBy?.name || '',
-		approvedAt: e.approvedAt,
-	};
+function presentTarget(x) {
+	if (!x?.code) return null;
+	return { code: x.code, label: targetLabel(x.code), dueAt: x.dueAt || null, setBy: x.setBy?.name || '', setAt: x.setAt || null };
 }
 
 function present(t, { full = false } = {}) {
 	const open = OPEN_TICKET_STATUSES.includes(t.status);
-	const estimate = presentEstimate(t.estimate);
-	const readyAt = estimate ? expectedReadyAt(t.startedAt, estimate.minutes) : null;
+	const target = presentTarget(t.target);
 	const out = {
 		ticketNo: t.ticketNo,
 		plant: t.plant,
@@ -125,9 +129,9 @@ function present(t, { full = false } = {}) {
 		assignedTo: t.assignedTo?.name ? t.assignedTo : null,
 		assignedAt: t.assignedAt,
 		startedAt: t.startedAt,
-		estimate,
-		expectedReadyAt: readyAt,
-		overdue: Boolean(open && readyAt && readyAt < new Date()),
+		target,
+		dueAt: target?.dueAt || null,
+		overdue: Boolean(open && target?.dueAt && new Date(target.dueAt) < new Date()),
 		closedAt: t.closedAt,
 		closedBy: t.closedBy?.name || '',
 		closeNote: t.closeNote,
@@ -249,9 +253,9 @@ export async function listTickets(user, q = {}) {
 	if (q.type) filter.type = q.type;
 	if (q.assetId) filter.assetId = q.assetId;
 	if (q.mine) filter['assignedTo.id'] = String(user.id);
-	if (q.toApprove) {
+	if (q.overdue) {
 		filter.status = { $in: OPEN_TICKET_STATUSES };
-		filter['estimate.state'] = 'proposed';
+		filter['target.dueAt'] = { $lt: new Date() };
 	}
 	if (q.search) {
 		const re = new RegExp(escapeRegex(q.search), 'i');
@@ -260,7 +264,8 @@ export async function listTickets(user, q = {}) {
 	const rows = await Ticket.find(filter, LIST_FIELDS).sort({ reportedAt: -1 }).limit(view === 'open' ? 1000 : 300).lean();
 	const tickets = rows.map((t) => present(t)).sort(sortTickets);
 
-	const openRows = await Ticket.find({ plant: filter.plant, status: { $in: OPEN_TICKET_STATUSES } }, { type: 1, status: 1, assignedTo: 1, estimate: 1 }).lean();
+	const openRows = await Ticket.find({ plant: filter.plant, status: { $in: OPEN_TICKET_STATUSES } }, { type: 1, status: 1, assignedTo: 1, target: 1 }).lean();
+	const now = new Date();
 	const summary = {
 		open: openRows.length,
 		breakdowns: openRows.filter((t) => t.type === 'Breakdown').length,
@@ -268,7 +273,7 @@ export async function listTickets(user, q = {}) {
 		unassigned: openRows.filter((t) => t.status === 'Open').length,
 		inProgress: openRows.filter((t) => t.status === 'In progress').length,
 		mine: openRows.filter((t) => t.assignedTo?.id === String(user.id)).length,
-		toApprove: openRows.filter((t) => t.estimate?.state === 'proposed').length,
+		overdue: openRows.filter((t) => t.target?.dueAt && t.target.dueAt < now).length,
 	};
 	return { tickets, summary };
 }
@@ -369,87 +374,38 @@ async function saveWith(user, t, action, note = '') {
 	await audit({ user, entity: 'ticket', entityId: t.ticketNo, action, note: String(note).slice(0, 300) });
 }
 
-/** Assigns the ticket to an engineer and sends them the ticket on WhatsApp. */
-export async function assignTicket(user, ticketNo, userId) {
+/**
+ * Assigns the ticket to an engineer, with when it should be done (a
+ * TICKET_TARGETS code), and sends them the ticket on WhatsApp. Assigning again
+ * changes the engineer and/or the target and messages the engineer again.
+ */
+export async function assignTicket(user, ticketNo, { userId, target }) {
 	const t = await findTicket(user, ticketNo);
 	assertOpen(t);
-	const target = await User.findById(userId).lean();
-	if (!target || !target.active) throw new ApiError(400, 'UNKNOWN_USER', 'That person is not an active user.');
-	if (!CAN.workTickets.includes(target.role)) throw new ApiError(400, 'CANNOT_WORK_TICKETS', `A ${ROLES[target.role]?.label || target.role} cannot be assigned tickets.`);
-	if (!ROLES[target.role]?.allPlants && !(target.plants || []).includes(t.plant)) {
-		throw new ApiError(400, 'NOT_THEIR_PLANT', `${target.name} does not work at ${PLANTS[t.plant].name}.`);
+	const person = await User.findById(userId).lean();
+	if (!person || !person.active) throw new ApiError(400, 'UNKNOWN_USER', 'That person is not an active user.');
+	if (!CAN.workTickets.includes(person.role)) throw new ApiError(400, 'CANNOT_WORK_TICKETS', `A ${ROLES[person.role]?.label || person.role} cannot be assigned tickets.`);
+	if (!ROLES[person.role]?.allPlants && !(person.plants || []).includes(t.plant)) {
+		throw new ApiError(400, 'NOT_THEIR_PLANT', `${person.name} does not work at ${PLANTS[t.plant].name}.`);
 	}
-	t.assignedTo = { id: String(target._id), name: target.name };
-	t.assignedAt = new Date();
+	const now = new Date();
+	const dueAt = dueAtFor(target, now);
+	t.assignedTo = { id: String(person._id), name: person.name };
+	t.assignedAt = now;
+	t.target = { code: target, dueAt, setBy: actorOf(user), setAt: now };
 	if (t.status === 'Open') t.status = 'Assigned';
-	t.updates.push({ kind: 'assigned', by: personOf(user), text: `Assigned to ${target.name}` });
-	await saveWith(user, t, 'assigned', target.name);
+	const when = targetText(targetLabel(target), dueAt, { sameDay: target === 'same-day' });
+	t.updates.push({ at: now, kind: 'assigned', by: personOf(user), text: `Assigned to ${person.name}, to be done: ${when}` });
+	await saveWith(user, t, 'assigned', `${person.name}; ${when}`);
 
 	let messaged = 'no-mobile';
-	const to = dmTo(target.mobile);
+	const to = dmTo(person.mobile);
 	if (to) {
 		const m = await Machine.findOne({ assetId: t.assetId }, { departmentCode: 1, plant: 1 }).lean();
-		const text = assignedMessage({ ticket: t.toObject(), ...(await placeOf(m || t)), assignedBy: user.name });
-		messaged = await send({ ticketNo: t.ticketNo, kind: 'assigned', to, toName: target.name, text });
+		const text = assignedMessage({ ticket: t.toObject(), ...(await placeOf(m || t)), assignedBy: user.name, target: when });
+		messaged = await send({ ticketNo: t.ticketNo, kind: 'assigned', to, toName: person.name, text });
 	}
 	return { ticket: present(t.toObject(), { full: true }), messaged };
-}
-
-/**
- * The engineer's estimate of how long the work takes. The first one starts the
- * work (In progress). From an engineer it waits for approval; from admin,
- * coordinator or plant head it is approved at once. Entering it again replaces
- * it (and needs approving again).
- */
-export async function estimateTicket(user, ticketNo, minutes) {
-	const t = await findTicket(user, ticketNo);
-	assertOpen(t);
-	const now = new Date();
-	const manager = can(user.role, 'manageTickets');
-	const first = !t.estimate || t.estimate.minutes == null;
-	const startsNow = t.status !== 'In progress';
-	if (!t.assignedTo?.id) {
-		t.assignedTo = actorOf(user);
-		t.assignedAt = now;
-	}
-	if (startsNow) {
-		t.status = 'In progress';
-		t.startedAt = t.startedAt || now;
-	}
-	t.estimate = {
-		minutes,
-		state: manager ? 'approved' : 'proposed',
-		proposedMinutes: minutes,
-		proposedBy: actorOf(user),
-		proposedAt: now,
-		approvedBy: manager ? actorOf(user) : null,
-		approvedAt: manager ? now : null,
-	};
-	const what = `${first ? 'Estimated' : 'Estimate changed to'} ${fmtMinutes(minutes)}${manager ? '' : ' (waiting for approval)'}`;
-	t.updates.push({ at: now, kind: 'estimate', by: personOf(user), text: startsNow ? `Work started. ${what}` : what });
-	await saveWith(user, t, startsNow ? 'started' : 'estimate', fmtMinutes(minutes));
-	return present(t.toObject(), { full: true });
-}
-
-/** Admin, coordinator or plant head: approve the estimate, or change it and approve. */
-export async function approveEstimate(user, ticketNo, minutes) {
-	const t = await findTicket(user, ticketNo);
-	assertOpen(t);
-	if (!t.estimate || t.estimate.minutes == null) throw new ApiError(409, 'NO_ESTIMATE', 'There is no estimate to approve yet.');
-	const now = new Date();
-	const from = t.estimate.minutes;
-	const changed = minutes != null && minutes !== from;
-	t.estimate = {
-		...t.estimate.toObject(),
-		minutes: changed ? minutes : from,
-		state: 'approved',
-		approvedBy: actorOf(user),
-		approvedAt: now,
-	};
-	const text = changed ? `Estimate changed from ${fmtMinutes(from)} to ${fmtMinutes(minutes)} and approved` : `Estimate of ${fmtMinutes(from)} approved`;
-	t.updates.push({ at: now, kind: 'estimate', by: personOf(user), text });
-	await saveWith(user, t, 'estimate approved', text);
-	return present(t.toObject(), { full: true });
 }
 
 /**

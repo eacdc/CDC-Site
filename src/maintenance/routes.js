@@ -54,16 +54,16 @@ import { errorHandler, ApiError } from './errors.js';
 import { ready, Department, MachineType, Machine, audit } from './db.js';
 import {
 	PLANTS, ROLES, STATUSES, MANUAL_STATUSES, CRITICALITY, KINDS, LANGUAGES, CAN, can, ASSET_ID_PATTERN,
-	TICKET_TYPES, TICKET_STATUSES,
+	TICKET_TYPES, TICKET_STATUSES, TICKET_TARGETS,
 } from './config.js';
 import {
 	parse, loginBody, machinesQuery, machineCreateBody, machineUpdateBody, assetIdParam, statusBody, criticalityBody,
 	retireBody, userCreateBody, userUpdateBody, userIdParam, myPinBody, myLanguageBody, departmentBody, departmentUpdateBody, machineTypeBody,
 	erpMachinesQuery, sheetBody, labelsQuery,
-	ticketsQuery, ticketNoParam, raiseTicketBody, publicReportBody, assignBody, estimateBody, approveEstimateBody, closeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
+	ticketsQuery, ticketNoParam, raiseTicketBody, publicReportBody, assignBody, closeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
 } from './schemas.js';
 import {
-	listTickets, getTicket, raiseTicket, assignTicket, estimateTicket, approveEstimate, closeTicket, cancelTicket, noteTicket, setTicketType,
+	listTickets, getTicket, raiseTicket, assignTicket, closeTicket, cancelTicket, noteTicket, setTicketType,
 	assignees, machineTickets, publicMachine, reportFromForm,
 } from './services/tickets.js';
 import { whatsappStatus } from './services/wa-post.js';
@@ -175,6 +175,7 @@ router.get('/lookups', async (req, res) => {
 		statuses: STATUSES,
 		ticketTypes: TICKET_TYPES,
 		ticketStatuses: TICKET_STATUSES,
+		ticketTargets: TICKET_TARGETS,
 		manualStatuses: MANUAL_STATUSES,
 		criticality: CRITICALITY,
 		kinds: KINDS,
@@ -287,9 +288,7 @@ const ticketAction = (permission, schema, fn) => [requireCan(permission), async 
 	res.json(out?.ticketNo ? { ticket: out } : out);
 }];
 
-router.post('/tickets/:ticketNo/assign', ...ticketAction('manageTickets', assignBody, (u, no, b) => assignTicket(u, no, b.userId)));
-router.post('/tickets/:ticketNo/estimate', ...ticketAction('workTickets', estimateBody, (u, no, b) => estimateTicket(u, no, b.minutes)));
-router.post('/tickets/:ticketNo/estimate/approve', ...ticketAction('manageTickets', approveEstimateBody, (u, no, b) => approveEstimate(u, no, b.minutes)));
+router.post('/tickets/:ticketNo/assign', ...ticketAction('manageTickets', assignBody, (u, no, b) => assignTicket(u, no, b)));
 router.post('/tickets/:ticketNo/close', ...ticketAction('workTickets', closeBody, (u, no, b) => closeTicket(u, no, b)));
 router.post('/tickets/:ticketNo/cancel', ...ticketAction('manageTickets', cancelBody, (u, no, b) => cancelTicket(u, no, b.reason)));
 router.post('/tickets/:ticketNo/note', ...ticketAction('workTickets', noteBody, (u, no, b) => noteTicket(u, no, b.text)));

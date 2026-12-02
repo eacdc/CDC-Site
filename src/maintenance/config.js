@@ -115,6 +115,19 @@ export const TICKET_TYPES = ['Breakdown', 'Issue'];
 export const TICKET_STATUSES = ['Open', 'Assigned', 'In progress', 'Closed', 'Cancelled'];
 export const OPEN_TICKET_STATUSES = ['Open', 'Assigned', 'In progress'];
 
+/**
+ * When a ticket should be done, chosen by admin / coordinator / plant head
+ * when they assign it. `days` counts from the day it is assigned, to the end
+ * of that day (India time); "More than 7 days" has no due date.
+ */
+export const TICKET_TARGETS = [
+	{ code: 'same-day', label: 'Same day', days: 0 },
+	{ code: '3-days', label: 'Within 3 days', days: 3 },
+	{ code: '7-days', label: 'Within 7 days', days: 7 },
+	{ code: 'over-7-days', label: 'More than 7 days', days: null },
+];
+export const TICKET_TARGET_CODES = TICKET_TARGETS.map((x) => x.code);
+
 /** The CDC Maintenance WhatsApp group, read through the WhatsApp monitor. */
 const DEFAULT_WA_GROUPS = 'PAN=919830312721-1551352436@g.us';
 

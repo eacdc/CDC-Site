@@ -6,7 +6,8 @@
  *   - A new ticket (QR form or the screens) is posted into the plant's
  *     maintenance group, with the photo when there is one.
  *   - A closed ticket is posted into the same group.
- *   - An assigned ticket is sent to the engineer it was given to, one to one.
+ *   - An assigned ticket is sent to the engineer, one to one, with when it
+ *     should be done.
  *
  * Messages go out from the WhatsApp monitor's number through Maytapi. Each is
  * written to mt_wa_outbox before the send, so when Maytapi fails nothing is
@@ -95,8 +96,20 @@ export function closedPost({ ticket, departmentName, plantName, closedBy, note }
 	].filter(Boolean).join('\n');
 }
 
-/** The one-to-one message to the engineer a ticket is given to. */
-export function assignedMessage({ ticket, departmentName, plantName, assignedBy }) {
+/** "05 Dec" in India time. */
+export function fmtDay(at) {
+	return at ? new Date(at).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short' }) : '';
+}
+
+/** "Within 3 days (by 05 Dec)", "Same day (today, 02 Dec)", "More than 7 days". */
+export function targetText(label, dueAt, { sameDay = false } = {}) {
+	if (!label) return '';
+	if (!dueAt) return label;
+	return `${label} (${sameDay ? 'today, ' : 'by '}${fmtDay(dueAt)})`;
+}
+
+/** The one-to-one message to the engineer a ticket is assigned to. */
+export function assignedMessage({ ticket, departmentName, plantName, assignedBy, target = '' }) {
 	const where = whereOf({ departmentName, plantName });
 	const reported = [ticket.reportedBy?.name, spacedMobile(ticket.reportedBy?.phone)].filter(Boolean).join(' · ');
 	return [
@@ -104,9 +117,10 @@ export function assignedMessage({ ticket, departmentName, plantName, assignedBy 
 		`${ticket.machineName} (${ticket.assetId}${where ? `, ${where}` : ''})`,
 		`${ticket.type === 'Breakdown' ? '🔴 Breakdown' : '🟡 Issue'}: ${ticket.problem}`,
 		`*Reported:* ${[reported, fmtWhen(ticket.reportedAt)].filter(Boolean).join(', ')}`,
+		target ? `*To be done:* ${target}` : '',
 		`*Assigned by:* ${assignedBy}`,
-		`Open it, enter your estimated time and start work: ${ticketLink(ticket.ticketNo)}`,
-	].join('\n');
+		`Open it: ${ticketLink(ticket.ticketNo)}`,
+	].filter(Boolean).join('\n');
 }
 
 // ── photos ──────────────────────────────────────────────────────────────

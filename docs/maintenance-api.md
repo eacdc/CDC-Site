@@ -27,10 +27,9 @@ Code: `src/maintenance/`. Mounted at `/api/maintenance` in `src/server.js`. Scre
    Sending it (`POST /public/machines/:assetId/report`, multipart) saves a new ticket. **Every report is its own ticket**, so a machine can have several open at once. The photo goes to the private R2 bucket under `maintenance-tickets/<plant>/`.
 3. **Close a ticket** needs a login (mobile + PIN; engineer, coordinator, plant head or admin). It lists that machine's open tickets; pick one, add what was done (optional) and, for a breakdown, when the machine ran again (default now).
 4. **Working a ticket:**
-   - Admin, coordinator or plant head **assigns** it to an engineer.
-   - The engineer enters an **estimated time** (hours and minutes) and starts work: the ticket goes In progress and the estimate waits for approval.
-   - Admin, coordinator or plant head **approves** the estimate, or changes it and approves. An estimate they enter themselves is approved at once. Entering it again replaces it and it needs approving again.
-   - The ticket shows when the work should be done (start + estimate) and is marked overdue after that.
+   - Admin, coordinator or plant head **assigns** it to an engineer and chooses when it should be done: **Same day**, **Within 3 days**, **Within 7 days** or **More than 7 days**. The due time is the end of that day (India time), counted from the day it is assigned; "More than 7 days" has none. Engineers do not set it.
+   - Assigning again changes the engineer and/or the target, and messages the engineer again.
+   - The ticket shows when it is due and is marked overdue after that; the list counts overdue tickets (`?overdue=1`, `summary.overdue`).
 5. Open tickets set the machine status: any open **Breakdown** makes it **Down** (the downtime clock runs from the report), an **Issue** makes it **Running with issue**. Closing the last open ticket puts it back to Running. Downtime = running again − stopped.
 
 Ticket numbers are `TK-PAN-0001`, per plant. Statuses: Open → Assigned → In progress → Closed (or Cancelled).
@@ -42,7 +41,7 @@ The module sends from the WhatsApp monitor's number through Maytapi (`services/w
 | When | To | What |
 |---|---|---|
 | A ticket is raised (QR form or the screens) | the plant's group | machine, Breakdown/Issue, problem, who reported, ticket number; with the photo |
-| A ticket is assigned | the engineer, one to one | the ticket, who assigned it, a link to open it |
+| A ticket is assigned | the engineer, one to one | the ticket, when it is to be done, who assigned it, a link to open it |
 | A ticket is closed (app or QR scan) | the plant's group | machine, ticket, who closed it, work done, downtime for a breakdown |
 
 ```
@@ -70,7 +69,7 @@ Every response is JSON; errors are `{ "error": "message", "code": "CODE" }`.
 | GET | `/session` | signed in | user and permissions |
 | POST | `/me/pin` | signed in | `{ currentPin, newPin }` → fresh token |
 | POST | `/me/language` | signed in | `{ language: en \| hi \| bn \| gu }` |
-| GET | `/lookups` | signed in | plants, departments, machine types, roles, statuses, kinds |
+| GET | `/lookups` | signed in | plants, departments, machine types, roles, statuses, kinds, ticket types, statuses and targets |
 | GET | `/machines` | signed in | `?plant&department&status&criticality(A\|B\|C\|none)&kind&search&includeRetired` → `{ machines, summary }` |
 | POST | `/machines` | admin, coordinator | add; the asset ID is given by the server |
 | GET | `/machines/:assetId` | signed in | `{ machine, history, canEdit, canRate }` |
@@ -85,12 +84,10 @@ Every response is JSON; errors are `{ "error": "message", "code": "CODE" }`.
 | POST | `/sheet` | admin, coordinator, management | `{ fileBase64, apply }`: preview, then apply the same file |
 | GET | `/public/machines/:assetId` | anyone | scan card: machine, its open tickets, whether the plant has a WhatsApp group |
 | POST | `/public/machines/:assetId/report` | anyone | multipart `type, problem, name, mobile, photo?` → `{ ticketNo, type, posted: sent \| pending \| skipped \| no-group }` |
-| GET | `/tickets` | signed in | `?view=open\|closed\|all&plant&type&assetId&mine&toApprove&search` → `{ tickets, summary }` |
+| GET | `/tickets` | signed in | `?view=open\|closed\|all&plant&type&assetId&mine&overdue&search` → `{ tickets, summary }` |
 | POST | `/tickets` | admin, coordinator, plant head, engineer | `{ assetId, type, problem }` → `{ ticket, posted }`; posted to the group |
-| GET | `/tickets/:ticketNo` | signed in | `{ ticket (with timeline and estimate), waPosts, machine, canManage, canWork }` |
-| POST | `/tickets/:ticketNo/assign` | admin, coordinator, plant head | `{ userId }` → `{ ticket, messaged }`; WhatsApp to the engineer |
-| POST | `/tickets/:ticketNo/estimate` | + engineer | `{ minutes }` (5 min to 30 days); starts the work; waits for approval unless a manager entered it |
-| POST | `/tickets/:ticketNo/estimate/approve` | admin, coordinator, plant head | `{ minutes? }`: approve, or change and approve |
+| GET | `/tickets/:ticketNo` | signed in | `{ ticket (with timeline, target and dueAt), waPosts, machine, canManage, canWork }` |
+| POST | `/tickets/:ticketNo/assign` | admin, coordinator, plant head | `{ userId, target: same-day \| 3-days \| 7-days \| over-7-days }` → `{ ticket, messaged }`; WhatsApp to the engineer |
 | POST | `/tickets/:ticketNo/close` | + engineer | `{ note?, runningAt? }` → `{ ticket, posted }`; posted to the group |
 | POST | `/tickets/:ticketNo/cancel` | admin, coordinator, plant head | `{ reason }` |
 | POST | `/tickets/:ticketNo/note` | + engineer | `{ text }` |

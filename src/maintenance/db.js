@@ -153,19 +153,16 @@ export const ticketSchema = new Schema({
 	assignedAt: { type: Date, default: null },
 	startedAt: { type: Date, default: null },
 	/**
-	 * How long the work should take, from when it started. The engineer enters
-	 * it (proposed); admin, coordinator or plant head approve it, or change it
-	 * and approve. An estimate entered by one of them is approved at once.
+	 * When the work should be done: one of TICKET_TARGETS, chosen by admin,
+	 * coordinator or plant head when they assign the ticket. dueAt is the end of
+	 * the target day (India time); null for "More than 7 days".
 	 */
-	estimate: {
+	target: {
 		type: new Schema({
-			minutes: { type: Number, required: true },
-			state: { type: String, enum: ['proposed', 'approved'], required: true },
-			proposedMinutes: { type: Number, default: null },
-			proposedBy: actor,
-			proposedAt: { type: Date, default: null },
-			approvedBy: actor,
-			approvedAt: { type: Date, default: null },
+			code: { type: String, default: '' },
+			dueAt: { type: Date, default: null },
+			setBy: actor,
+			setAt: { type: Date, default: null },
 		}, { _id: false }),
 		default: null,
 	},
@@ -182,7 +179,7 @@ export const ticketSchema = new Schema({
 }, { timestamps: true, collection: 'mt_tickets' });
 ticketSchema.index({ assetId: 1, status: 1 });
 ticketSchema.index({ plant: 1, status: 1, reportedAt: -1 });
-ticketSchema.index({ plant: 1, 'estimate.state': 1 });
+ticketSchema.index({ plant: 1, status: 1, 'target.dueAt': 1 });
 
 /**
  * The module's WhatsApp messages: a new or closed ticket posted to the plant
