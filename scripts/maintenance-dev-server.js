@@ -14,6 +14,8 @@ import { dirname, join } from 'path';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: join(__dirname, '..', '.env') });
 if (!process.env.MAINT_DB_NAME) process.env.MAINT_DB_NAME = 'cdc-maintenance-dev';
+// A copy of the data must not message real people: WhatsApp stays off unless asked for.
+if (!process.env.MAINT_WA_SEND) process.env.MAINT_WA_SEND = 'off';
 
 const { default: routes } = await import('../src/maintenance/routes.js');
 const { appUrl } = await import('../src/maintenance/config.js');

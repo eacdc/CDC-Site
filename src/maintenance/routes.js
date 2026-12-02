@@ -60,13 +60,13 @@ import {
 	parse, loginBody, machinesQuery, machineCreateBody, machineUpdateBody, assetIdParam, statusBody, criticalityBody,
 	retireBody, userCreateBody, userUpdateBody, userIdParam, myPinBody, myLanguageBody, departmentBody, departmentUpdateBody, machineTypeBody,
 	erpMachinesQuery, sheetBody, labelsQuery,
-	ticketsQuery, ticketNoParam, raiseTicketBody, publicReportBody, assignBody, closeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
+	ticketsQuery, ticketNoParam, raiseTicketBody, publicReportBody, assignBody, estimateBody, approveEstimateBody, closeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
 } from './schemas.js';
 import {
-	listTickets, getTicket, raiseTicket, assignTicket, startTicket, closeTicket, cancelTicket, noteTicket, setTicketType,
+	listTickets, getTicket, raiseTicket, assignTicket, estimateTicket, approveEstimate, closeTicket, cancelTicket, noteTicket, setTicketType,
 	assignees, machineTickets, publicMachine, reportFromForm,
 } from './services/tickets.js';
-import { whatsappHealth } from './services/wa-ingest.js';
+import { whatsappStatus } from './services/wa-post.js';
 import {
 	listMachines, getMachine, createMachine, updateMachine, setStatus, setCriticality, retireMachine, restoreMachine,
 	machinesForLabels, qrUrl,
@@ -137,7 +137,7 @@ router.post('/public/machines/:assetId/report', acceptPhoto, async (req, res) =>
 		throw new ApiError(429, 'TOO_MANY', 'Too many reports from this phone. Wait a few minutes, or call the maintenance coordinator.');
 	}
 	const out = await reportFromForm({ assetId, ...body, photo: req.file?.buffer || null });
-	res.status(out.merged ? 200 : 201).json(out);
+	res.status(201).json(out);
 });
 
 router.use(authenticate);
@@ -271,8 +271,7 @@ router.get('/tickets', async (req, res) => {
 });
 
 router.post('/tickets', requireCan('raiseTickets'), async (req, res) => {
-	const out = await raiseTicket(req.mt.user, parse(raiseTicketBody, req.body));
-	res.status(out.merged ? 200 : 201).json(out);
+	res.status(201).json(await raiseTicket(req.mt.user, parse(raiseTicketBody, req.body)));
 });
 
 router.get('/tickets/:ticketNo', async (req, res) => {
@@ -283,11 +282,14 @@ router.get('/tickets/:ticketNo', async (req, res) => {
 const ticketAction = (permission, schema, fn) => [requireCan(permission), async (req, res) => {
 	const { ticketNo } = parse(ticketNoParam, req.params);
 	const body = schema ? parse(schema, req.body) : {};
-	res.json({ ticket: await fn(req.mt.user, ticketNo, body) });
+	const out = await fn(req.mt.user, ticketNo, body);
+	// A ticket on its own, or { ticket, posted / messaged } when WhatsApp was involved.
+	res.json(out?.ticketNo ? { ticket: out } : out);
 }];
 
 router.post('/tickets/:ticketNo/assign', ...ticketAction('manageTickets', assignBody, (u, no, b) => assignTicket(u, no, b.userId)));
-router.post('/tickets/:ticketNo/start', ...ticketAction('workTickets', null, (u, no) => startTicket(u, no)));
+router.post('/tickets/:ticketNo/estimate', ...ticketAction('workTickets', estimateBody, (u, no, b) => estimateTicket(u, no, b.minutes)));
+router.post('/tickets/:ticketNo/estimate/approve', ...ticketAction('manageTickets', approveEstimateBody, (u, no, b) => approveEstimate(u, no, b.minutes)));
 router.post('/tickets/:ticketNo/close', ...ticketAction('workTickets', closeBody, (u, no, b) => closeTicket(u, no, b)));
 router.post('/tickets/:ticketNo/cancel', ...ticketAction('manageTickets', cancelBody, (u, no, b) => cancelTicket(u, no, b.reason)));
 router.post('/tickets/:ticketNo/note', ...ticketAction('workTickets', noteBody, (u, no, b) => noteTicket(u, no, b.text)));
@@ -299,7 +301,7 @@ router.get('/assignees', requireCan('manageTickets'), async (req, res) => {
 });
 
 router.get('/whatsapp/health', async (req, res) => {
-	res.json(await whatsappHealth());
+	res.json(await whatsappStatus());
 });
 
 router.get('/users', requireCan('manageUsers'), async (req, res) => {

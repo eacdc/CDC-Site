@@ -182,50 +182,12 @@ test('parseSheet reads a sheet by its headers, in any column order', () => {
 
 // ── tickets ──
 
-import { reportTemplate, parseReport, jidToMobile, deriveMachineStatus, minutesBetween, formatTicketNo, PROBLEM_LABELS } from './services/tickets.js';
-import { planMessage } from './services/wa-ingest.js';
-import { waGroups } from './config.js';
+import { deriveMachineStatus, minutesBetween, formatTicketNo, expectedReadyAt } from './services/tickets.js';
+import { waGroups, waSendEnabled } from './config.js';
+import { reportPost, closedPost, assignedMessage, dmTo, fmtMinutes, isJpeg } from './services/wa-post.js';
+import { publicReportBody, estimateBody, approveEstimateBody, closeBody } from './schemas.js';
 
 const sampleMachine = { assetId: 'PAN-PRT-001', name: 'Heidelberg CD102', departmentName: 'Printing', plantName: 'Panchla' };
-
-test('the QR report reads back as the same machine and type, in every language', () => {
-	for (const type of ['Breakdown', 'Issue']) {
-		for (const lang of Object.keys(PROBLEM_LABELS)) {
-			const typed = reportTemplate(sampleMachine, type, lang) + 'Feeder jam, sheets double';
-			assert.deepEqual(parseReport(typed), { assetId: 'PAN-PRT-001', type, problem: 'Feeder jam, sheets double' }, `${type} ${lang}`);
-		}
-	}
-	assert.equal(reportTemplate(sampleMachine, 'Breakdown', 'bn').split('\n')[2], 'Problem / সমস্যা: ');
-});
-
-test('a report with nothing written still opens, with an empty problem', () => {
-	assert.deepEqual(parseReport(reportTemplate(sampleMachine, 'Breakdown')), { assetId: 'PAN-PRT-001', type: 'Breakdown', problem: '' });
-});
-
-test('the problem can run over several lines, or sit above the template', () => {
-	const below = reportTemplate(sampleMachine, 'Issue') + 'Noise from gear\nsince morning';
-	assert.equal(parseReport(below).problem, 'Noise from gear\nsince morning');
-	const above = 'Urgent please\n' + reportTemplate(sampleMachine, 'Issue');
-	assert.equal(parseReport(above).problem, 'Urgent please');
-	// "Problem:" line deleted: everything after the machine name line.
-	assert.equal(parseReport('🔴 BREAKDOWN · pan-prt-001\nHeidelberg CD102\nmotor burnt').problem, 'motor burnt');
-	assert.equal(parseReport('🔴 BREAKDOWN · pan-prt-001\nx').assetId, 'PAN-PRT-001');
-});
-
-test('a message that only mentions a machine ID is not a report', () => {
-	assert.equal(parseReport('PAN-PRT-001 is running fine now'), null);
-	assert.equal(parseReport('BREAKDOWN on the folder'), null);
-	assert.equal(parseReport(''), null);
-	assert.equal(parseReport(undefined), null);
-	assert.equal(parseReport('🟡 ISSUE · KOL-PRT-001'), null);
-});
-
-test('a WhatsApp sender id becomes a 10-digit mobile', () => {
-	assert.equal(jidToMobile('919830012345@c.us'), '9830012345');
-	assert.equal(jidToMobile('9830012345@c.us'), '9830012345');
-	assert.equal(jidToMobile('18425543938231@lid'), null);
-	assert.equal(jidToMobile(null), null);
-});
 
 test('open tickets set the machine status; closing the last one sets it running', () => {
 	assert.equal(deriveMachineStatus('Running', [{ type: 'Breakdown' }]), 'Down');
@@ -233,28 +195,26 @@ test('open tickets set the machine status; closing the last one sets it running'
 	assert.equal(deriveMachineStatus('Running', [{ type: 'Issue' }]), 'Running with issue');
 	assert.equal(deriveMachineStatus('Idle', [{ type: 'Issue' }]), 'Idle');
 	assert.equal(deriveMachineStatus('Down', [{ type: 'Issue' }]), 'Running with issue');
+	// Several open tickets on one machine: any Breakdown keeps it Down.
+	assert.equal(deriveMachineStatus('Running', [{ type: 'Issue' }, { type: 'Breakdown' }]), 'Down');
 	assert.equal(deriveMachineStatus('Down', []), 'Running');
 	assert.equal(deriveMachineStatus('Running with issue', []), 'Running');
 	assert.equal(deriveMachineStatus('Idle', []), 'Idle');
 	assert.equal(deriveMachineStatus('Under planned maintenance', []), 'Under planned maintenance');
 });
 
-test('downtime minutes and ticket numbers', () => {
+test('downtime minutes, ticket numbers and the expected ready time', () => {
 	assert.equal(minutesBetween('2026-12-01T10:00:00Z', '2026-12-01T11:30:20Z'), 90);
 	assert.equal(minutesBetween('2026-12-01T10:00:00Z', '2026-12-01T09:00:00Z'), 0);
 	assert.equal(minutesBetween(null, new Date()), null);
 	assert.equal(formatTicketNo('PAN', 7), 'TK-PAN-0007');
 	assert.equal(formatTicketNo('AHM', 12345), 'TK-AHM-12345');
-});
-
-test('a WhatsApp message is a report, a reply to something, or nothing', () => {
-	const report = { msgId: 'a', text: reportTemplate(sampleMachine, 'Breakdown') + 'stopped', threadRootId: 'a' };
-	assert.equal(planMessage(report).kind, 'report');
-	assert.equal(planMessage({ ...report, fromMe: true }).kind, 'ignore');
-	// A root message's thread is itself: not a reply.
-	assert.equal(planMessage({ msgId: 'b', text: 'hello', threadRootId: 'b' }).kind, 'ignore');
-	assert.deepEqual(planMessage({ msgId: 'c', text: '[image]', quotedMsgId: 'a', threadRootId: 'a' }), { kind: 'reply', refs: ['a'] });
-	assert.deepEqual(planMessage({ msgId: 'd', text: 'ok', quotedMsgId: 'c', threadRootId: 'a' }).refs, ['c', 'a']);
+	assert.equal(expectedReadyAt('2026-12-01T10:00:00Z', 150).toISOString(), '2026-12-01T12:30:00.000Z');
+	assert.equal(expectedReadyAt(null, 150), null);
+	assert.equal(fmtMinutes(150), '2 h 30 min');
+	assert.equal(fmtMinutes(45), '45 min');
+	assert.equal(fmtMinutes(120), '2 h');
+	assert.equal(fmtMinutes(1500), '1 day 1 h');
 });
 
 test('WhatsApp groups come from MAINT_WA_GROUPS, defaulting to CDC Maintenance for Panchla', () => {
@@ -271,35 +231,49 @@ test('WhatsApp groups come from MAINT_WA_GROUPS, defaulting to CDC Maintenance f
 	}
 });
 
-// ── the QR report form and its WhatsApp post ──
-
-import { msgKey, msgIdForms, sentMsgId, reportPost, ticketNoInPost, isJpeg } from './services/wa-post.js';
-import { publicReportBody } from './schemas.js';
-
-test('a WhatsApp message id matches however it is written', () => {
-	const stored = 'true_919830312721-1551352436@g.us_3EB046205B1796BF29CD7B_162371339292867@lid';
-	assert.equal(msgKey(stored), '3EB046205B1796BF29CD7B');
-	assert.equal(msgKey('false_919830312721-1551352436@g.us_3EB046205B1796BF29CD7B'), '3EB046205B1796BF29CD7B');
-	assert.equal(msgKey('3EB046205B1796BF29CD7B'), '3EB046205B1796BF29CD7B');
-	assert.deepEqual(msgIdForms([stored, '', null]), [stored, '3EB046205B1796BF29CD7B']);
-	assert.equal(sentMsgId({ success: true, data: { chatId: 'x@g.us', msgId: 'ABC' } }), 'ABC');
-	assert.equal(sentMsgId({ success: true, data: [{ msg_id: 'DEF' }] }), 'DEF');
-	assert.equal(sentMsgId({ success: true }), '');
+test('MAINT_WA_SEND=off switches WhatsApp sending off; anything else leaves it on', () => {
+	const before = process.env.MAINT_WA_SEND;
+	try {
+		delete process.env.MAINT_WA_SEND;
+		assert.equal(waSendEnabled(), true);
+		for (const v of ['off', 'OFF', 'false', '0', 'no']) { process.env.MAINT_WA_SEND = v; assert.equal(waSendEnabled(), false, v); }
+		process.env.MAINT_WA_SEND = 'on';
+		assert.equal(waSendEnabled(), true);
+	} finally {
+		if (before === undefined) delete process.env.MAINT_WA_SEND; else process.env.MAINT_WA_SEND = before;
+	}
 });
 
-test('the group post names the machine, problem, reporter and ticket, and reads back its ticket', () => {
+// ── WhatsApp messages ──
+
+const sampleTicket = {
+	ticketNo: 'TK-PAN-0007', assetId: 'PAN-PRT-001', machineName: 'Heidelberg CD102', type: 'Breakdown', problem: 'Feeder jam',
+	reportedBy: { name: 'Ramesh', phone: '9830012345' }, reportedAt: new Date('2026-12-02T07:41:00Z'), downtimeMinutes: 80,
+};
+
+test('the new-ticket post names the machine, problem, reporter and ticket', () => {
 	const text = reportPost({
 		machine: sampleMachine, departmentName: 'Printing', plantName: 'Panchla', type: 'Breakdown',
-		problem: 'Feeder jam', reporter: { name: 'Ramesh', phone: '9830012345' }, ticketNo: 'TK-PAN-0007', merged: false,
+		problem: 'Feeder jam', reporter: { name: 'Ramesh', phone: '9830012345' }, ticketNo: 'TK-PAN-0007',
 	});
-	assert.match(text, /^🔴 \*BREAKDOWN\* · PAN-PRT-001\nHeidelberg CD102 \(Printing, Panchla\)\n\*Problem:\* Feeder jam\n\*Reported by:\* Ramesh · 98300 12345\n\*Ticket:\* TK-PAN-0007\n/);
-	assert.equal(ticketNoInPost(text), 'TK-PAN-0007');
-	// Our own post is not a new report (it is fromMe), but it is linked to its ticket.
-	assert.deepEqual(planMessage({ msgId: 'z', text, fromMe: true }), { kind: 'own-post', ticketNo: 'TK-PAN-0007' });
-	assert.equal(planMessage({ msgId: 'y', text: 'hello', fromMe: true }).kind, 'ignore');
-	const again = reportPost({ machine: sampleMachine, type: 'Issue', problem: 'Noise', reporter: { name: 'A', phone: '' }, ticketNo: 'TK-PAN-0007', merged: true });
-	assert.match(again, /🟡 \*ISSUE\*/);
-	assert.match(again, /already open/);
+	assert.equal(text, '🔴 *BREAKDOWN* · PAN-PRT-001\nHeidelberg CD102 (Printing, Panchla)\n*Problem:* Feeder jam\n*Reported by:* Ramesh · 98300 12345\n*Ticket:* TK-PAN-0007');
+	assert.match(reportPost({ machine: sampleMachine, type: 'Issue', problem: 'Noise', reporter: { name: 'A' }, ticketNo: 'TK-PAN-0008' }), /^🟡 \*ISSUE\*/);
+});
+
+test('the closed post carries the work done and, for a breakdown, the downtime', () => {
+	const text = closedPost({ ticket: sampleTicket, departmentName: 'Printing', plantName: 'Panchla', closedBy: 'Sanjib Maity', note: 'Replaced feeder belt' });
+	assert.equal(text, '✅ *CLOSED* · PAN-PRT-001\nHeidelberg CD102 (Printing, Panchla)\n*Ticket:* TK-PAN-0007 (Breakdown: Feeder jam)\n*Closed by:* Sanjib Maity\n*Work done:* Replaced feeder belt\n*Downtime:* 1 h 20 min');
+	const issue = closedPost({ ticket: { ...sampleTicket, type: 'Issue', downtimeMinutes: null }, closedBy: 'X', note: '' });
+	assert.doesNotMatch(issue, /Work done|Downtime/);
+});
+
+test('the engineer gets the ticket, who assigned it, and a link to it', () => {
+	const text = assignedMessage({ ticket: sampleTicket, departmentName: 'Printing', plantName: 'Panchla', assignedBy: 'Manu' });
+	assert.match(text, /^🔧 \*Ticket assigned to you\* · TK-PAN-0007\nHeidelberg CD102 \(PAN-PRT-001, Printing, Panchla\)\n🔴 Breakdown: Feeder jam\n\*Reported:\* Ramesh · 98300 12345, 02 Dec, 1:11 pm\n\*Assigned by:\* Manu\n/);
+	assert.match(text, /#\/ticket\/TK-PAN-0007$/);
+	assert.equal(dmTo('9830012345'), '919830012345');
+	assert.equal(dmTo(''), '');
+	assert.equal(dmTo('12345'), '');
 });
 
 test('the report form needs a type, a problem, a name and a valid mobile', () => {
@@ -310,4 +284,15 @@ test('the report form needs a type, a problem, a name and a valid mobile', () =>
 	assert.equal(publicReportBody.safeParse({ type: 'Other', problem: 'Belt', name: 'Ramesh', mobile: '9830012345' }).success, false);
 	assert.equal(isJpeg(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0])), true);
 	assert.equal(isJpeg(Buffer.from('GIF89a')), false);
+});
+
+test('estimates are whole minutes from 5 minutes to 30 days; closing needs no note', () => {
+	assert.deepEqual(estimateBody.parse({ minutes: '150' }), { minutes: 150 });
+	assert.equal(estimateBody.safeParse({ minutes: 2 }).success, false);
+	assert.equal(estimateBody.safeParse({ minutes: 30 * 24 * 60 + 1 }).success, false);
+	assert.equal(estimateBody.safeParse({}).success, false);
+	assert.deepEqual(approveEstimateBody.parse({}), {});
+	assert.deepEqual(approveEstimateBody.parse({ minutes: 90 }), { minutes: 90 });
+	assert.deepEqual(closeBody.parse({}), { note: '' });
+	assert.deepEqual(closeBody.parse({ note: ' Belt changed ' }), { note: 'Belt changed' });
 });

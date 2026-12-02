@@ -15,38 +15,49 @@ Code: `src/maintenance/`. Mounted at `/api/maintenance` in `src/server.js`. Scre
 - **Sub-assemblies** come from the machine type's standard list and can be edited per machine. Each part keeps a stable code (`SA3`) when renamed; removed parts are switched off, not dropped, so tickets that point at them still read.
 - **QR codes** encode `MAINT_QR_BASE_URL/<asset ID>` (default `https://cdcapi.onrender.com/m/PAN-PRT-001`). The backend's `/m/:assetId` forwards to `MAINT_APP_URL/?m=<asset ID>`, so the screens can move without reprinting labels. **Decide this URL before printing the first labels.**
 
-## Tickets from a QR scan (Manu, 1–2 Dec 2026)
+## Tickets (Manu, 1–2 Dec 2026)
 
-1. Scanning a machine's QR opens the scan card (`?m=PAN-PRT-001`), which needs **no sign-in**. It shows the machine, any open ticket, and the report form:
+1. Scanning a machine's QR opens the scan card (`?m=PAN-PRT-001`), which needs **no sign-in**. It shows the machine, its open tickets, and two choices: **Raise a ticket** and **Close a ticket**.
+2. **Raise a ticket** is the report form:
    - **Machine stopped** or **Running, but a problem**
    - what the problem is
    - an optional photo (the phone shrinks it to a JPEG first)
    - name and mobile, asked once and then remembered on that phone (filled in for a signed-in user)
-2. Sending it (`POST /public/machines/:assetId/report`, multipart) saves the ticket straight away, or adds the report to the machine's open ticket (an Issue reported again as stopped becomes a Breakdown). The photo goes to the private R2 bucket under `maintenance-tickets/<plant>/`.
-3. The report is then posted into the plant's WhatsApp group from the WhatsApp monitor's number (Maytapi), with the photo when there is one:
-   ```
-   🔴 *BREAKDOWN* · PAN-PRT-001
-   Heidelberg CD102 (Printing, Panchla)
-   *Problem:* Feeder jam
-   *Reported by:* Ramesh · 98300 12345
-   *Ticket:* TK-PAN-0007
-   _Reply to this message to add a photo or an update._
-   ```
-   Each post is written to `mt_wa_outbox` first. If Maytapi fails, the ticket still stands and the background job tries again every minute (5 tries, for up to 6 hours). If Maytapi refuses the photo, the words go out alone. The ticket screen shows whether the post went out.
-4. The WhatsApp monitor stores the group's messages; `services/wa-ingest.js` reads them every minute (`jobs.js`), and also fetches the maintenance group itself every minute.
-   - A reply to a ticket's message (the posted report, or a reply to it: photo, voice note, text) is added to that ticket. Message ids are matched on their stable key (`msgKey`), so a quoted id in another form still matches.
-   - The module's own post, read back, is linked to its ticket by the `*Ticket:*` line, so replies work even when Maytapi's send answer gives no id.
-   - A report typed into the group in the old shape (`🔴 BREAKDOWN · PAN-PRT-001` / `Problem: …`) still opens a ticket.
-   - Anything else is left to the monitor's own alerts.
-   - The reporter is matched to a module user by mobile (form) or WhatsApp number; otherwise the given name and number are kept.
-5. Open tickets set the machine status: a **Breakdown** makes it **Down** (the downtime clock runs from the report), an **Issue** makes it **Running with issue**. Closing the last open ticket puts it back to Running.
-6. The coordinator gives the ticket to an engineer; the engineer starts it and closes it with what was done and, for a breakdown, when the machine ran again (downtime = running again − stopped).
+
+   Sending it (`POST /public/machines/:assetId/report`, multipart) saves a new ticket. **Every report is its own ticket**, so a machine can have several open at once. The photo goes to the private R2 bucket under `maintenance-tickets/<plant>/`.
+3. **Close a ticket** needs a login (mobile + PIN; engineer, coordinator, plant head or admin). It lists that machine's open tickets; pick one, add what was done (optional) and, for a breakdown, when the machine ran again (default now).
+4. **Working a ticket:**
+   - Admin, coordinator or plant head **assigns** it to an engineer.
+   - The engineer enters an **estimated time** (hours and minutes) and starts work: the ticket goes In progress and the estimate waits for approval.
+   - Admin, coordinator or plant head **approves** the estimate, or changes it and approves. An estimate they enter themselves is approved at once. Entering it again replaces it and it needs approving again.
+   - The ticket shows when the work should be done (start + estimate) and is marked overdue after that.
+5. Open tickets set the machine status: any open **Breakdown** makes it **Down** (the downtime clock runs from the report), an **Issue** makes it **Running with issue**. Closing the last open ticket puts it back to Running. Downtime = running again − stopped.
 
 Ticket numbers are `TK-PAN-0001`, per plant. Statuses: Open → Assigned → In progress → Closed (or Cancelled).
 
-Groups are set by `MAINT_WA_GROUPS` (`PAN=<group id>;AHM=<group id>`; default the CDC Maintenance group for Panchla). A plant without a group still gets the ticket from the form, just no WhatsApp post. Posting needs the Maytapi settings; reading replies and the retries need the WhatsApp monitor to run on the server (`WHATSAPP_MONITOR_ENABLED=true`). `GET /whatsapp/health` shows when the group was last read.
+### WhatsApp (sending only)
 
-The form is limited to 5 reports per mobile and 15 per network every 10 minutes.
+The module sends from the WhatsApp monitor's number through Maytapi (`services/wa-post.js`). It does **not** read the groups or act on replies; the WhatsApp monitor's own reading of groups is separate.
+
+| When | To | What |
+|---|---|---|
+| A ticket is raised (QR form or the screens) | the plant's group | machine, Breakdown/Issue, problem, who reported, ticket number; with the photo |
+| A ticket is assigned | the engineer, one to one | the ticket, who assigned it, a link to open it |
+| A ticket is closed (app or QR scan) | the plant's group | machine, ticket, who closed it, work done, downtime for a breakdown |
+
+```
+🔴 *BREAKDOWN* · PAN-PRT-001
+Heidelberg CD102 (Printing, Panchla)
+*Problem:* Feeder jam
+*Reported by:* Ramesh · 98300 12345
+*Ticket:* TK-PAN-0007
+```
+
+- Every message is written to `mt_wa_outbox` first. If Maytapi fails, the ticket action still stands and the minute job (`jobs.js`) tries again (5 tries, for up to 6 hours). If Maytapi refuses the photo, the words go out alone. The ticket screen shows what was sent to whom.
+- Groups are set by `MAINT_WA_GROUPS` (`PAN=<group id>;AHM=<group id>`; default the CDC Maintenance group for Panchla). A plant without a group gets no group messages; assignment messages still go.
+- `MAINT_WA_SEND=off` keeps messages unsent (marked skipped). The local dev server sets it unless told otherwise, so a copy of the data cannot message real people.
+
+The report form is limited to 5 reports per mobile and 15 per network every 10 minutes.
 
 ## Endpoints
 
@@ -72,19 +83,20 @@ Every response is JSON; errors are `{ "error": "message", "code": "CODE" }`.
 | GET | `/erp/machines?plant=PAN` | admin, coordinator | ERP machine master with `usedBy` asset IDs |
 | GET | `/sheet` | admin, coordinator | register + unloaded ERP machines as `.xlsx` |
 | POST | `/sheet` | admin, coordinator, management | `{ fileBase64, apply }`: preview, then apply the same file |
-| GET | `/public/machines/:assetId` | anyone | scan card: machine, open ticket, whether the plant has a WhatsApp group |
-| POST | `/public/machines/:assetId/report` | anyone | multipart `type, problem, name, mobile, photo?` → `{ ticketNo, type, merged, posted: sent \| pending \| no-group }` |
-| GET | `/tickets` | signed in | `?view=open\|closed\|all&plant&type&assetId&mine&search` → `{ tickets, summary }` |
-| POST | `/tickets` | admin, coordinator, plant head, engineer | `{ assetId, type, problem }`; adds to the machine's open ticket if it has one |
-| GET | `/tickets/:ticketNo` | signed in | `{ ticket (with timeline), machine, canManage, canWork }` |
-| POST | `/tickets/:ticketNo/assign` | admin, coordinator, plant head | `{ userId }` |
-| POST | `/tickets/:ticketNo/start` | + engineer | |
-| POST | `/tickets/:ticketNo/close` | + engineer | `{ note, runningAt? }` |
+| GET | `/public/machines/:assetId` | anyone | scan card: machine, its open tickets, whether the plant has a WhatsApp group |
+| POST | `/public/machines/:assetId/report` | anyone | multipart `type, problem, name, mobile, photo?` → `{ ticketNo, type, posted: sent \| pending \| skipped \| no-group }` |
+| GET | `/tickets` | signed in | `?view=open\|closed\|all&plant&type&assetId&mine&toApprove&search` → `{ tickets, summary }` |
+| POST | `/tickets` | admin, coordinator, plant head, engineer | `{ assetId, type, problem }` → `{ ticket, posted }`; posted to the group |
+| GET | `/tickets/:ticketNo` | signed in | `{ ticket (with timeline and estimate), waPosts, machine, canManage, canWork }` |
+| POST | `/tickets/:ticketNo/assign` | admin, coordinator, plant head | `{ userId }` → `{ ticket, messaged }`; WhatsApp to the engineer |
+| POST | `/tickets/:ticketNo/estimate` | + engineer | `{ minutes }` (5 min to 30 days); starts the work; waits for approval unless a manager entered it |
+| POST | `/tickets/:ticketNo/estimate/approve` | admin, coordinator, plant head | `{ minutes? }`: approve, or change and approve |
+| POST | `/tickets/:ticketNo/close` | + engineer | `{ note?, runningAt? }` → `{ ticket, posted }`; posted to the group |
 | POST | `/tickets/:ticketNo/cancel` | admin, coordinator, plant head | `{ reason }` |
 | POST | `/tickets/:ticketNo/note` | + engineer | `{ text }` |
 | POST | `/tickets/:ticketNo/type` | admin, coordinator, plant head | `{ type: Breakdown \| Issue }` |
-| GET | `/assignees?plant=PAN` | admin, coordinator, plant head | people a ticket can be given to |
-| GET | `/whatsapp/health` | signed in | when each maintenance group was last read, and whether it worked |
+| GET | `/assignees?plant=PAN` | admin, coordinator, plant head | people a ticket can be assigned to |
+| GET | `/whatsapp/health` | signed in | WhatsApp sending: set up or not, messages waiting, failed in the last 24 h, last sent |
 | GET/POST | `/users` | admin, coordinator | list / add |
 | PUT | `/users/:id` | admin, coordinator | edit, reset PIN, switch off |
 | POST | `/departments`, PUT `/departments/:code` | admin, coordinator | department codes are fixed once made |
@@ -104,7 +116,7 @@ Users see only their own plants, except admin, management, coordinator and purch
 
 ## Mongo collections (database `MAINT_DB_NAME`)
 
-`mt_machines`, `mt_departments`, `mt_machine_types`, `mt_users`, `mt_counters` (asset ID and ticket sequences, and the WhatsApp read cursor), `mt_audit` (every change, with field-by-field before/after), `mt_tickets`, `mt_wa_seen` (WhatsApp messages already looked at, kept 90 days), `mt_wa_outbox` (report posts to the WhatsApp groups and whether they went out).
+`mt_machines`, `mt_departments`, `mt_machine_types`, `mt_users`, `mt_counters` (asset ID and ticket sequences), `mt_audit` (every change, with field-by-field before/after), `mt_tickets`, `mt_wa_outbox` (the WhatsApp messages: new and closed tickets to the groups, assignments to engineers, and whether each went out).
 
 ## Running it locally
 

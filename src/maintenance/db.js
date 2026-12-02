@@ -133,7 +133,6 @@ const ticketUpdateSchema = new Schema({
 	mediaType: { type: String, default: '' },
 	/** A photo sent with the report form, in the private R2 bucket; shown through a short-lived link. */
 	mediaKey: { type: String, default: '' },
-	msgId: { type: String, default: '' },
 }, { _id: false });
 
 export const ticketSchema = new Schema({
@@ -150,12 +149,26 @@ export const ticketSchema = new Schema({
 	reportedAt: { type: Date, required: true },
 	/** When the machine stopped: the report of a Breakdown, or the moment an Issue became one. */
 	downSince: { type: Date, default: null },
-	/** The WhatsApp messages that belong to this ticket: the report(s) and replies to them. */
-	waGroupId: { type: String, default: '' },
-	waMsgIds: { type: [String], default: [] },
 	assignedTo: actor,
 	assignedAt: { type: Date, default: null },
 	startedAt: { type: Date, default: null },
+	/**
+	 * How long the work should take, from when it started. The engineer enters
+	 * it (proposed); admin, coordinator or plant head approve it, or change it
+	 * and approve. An estimate entered by one of them is approved at once.
+	 */
+	estimate: {
+		type: new Schema({
+			minutes: { type: Number, required: true },
+			state: { type: String, enum: ['proposed', 'approved'], required: true },
+			proposedMinutes: { type: Number, default: null },
+			proposedBy: actor,
+			proposedAt: { type: Date, default: null },
+			approvedBy: actor,
+			approvedAt: { type: Date, default: null },
+		}, { _id: false }),
+		default: null,
+	},
 	closedAt: { type: Date, default: null },
 	closedBy: actor,
 	closeNote: { type: String, default: '' },
@@ -169,38 +182,33 @@ export const ticketSchema = new Schema({
 }, { timestamps: true, collection: 'mt_tickets' });
 ticketSchema.index({ assetId: 1, status: 1 });
 ticketSchema.index({ plant: 1, status: 1, reportedAt: -1 });
-ticketSchema.index({ waMsgIds: 1 });
-
-/** WhatsApp messages already looked at, so a message is turned into a ticket once. */
-const waSeenSchema = new Schema({
-	_id: String,
-	at: { type: Date, default: Date.now, expires: 60 * 60 * 24 * 90 },
-	result: { type: String, default: '' },
-}, { collection: 'mt_wa_seen' });
+ticketSchema.index({ plant: 1, 'estimate.state': 1 });
 
 /**
- * Messages the module posts into a WhatsApp group (a report sent from the QR
- * form). Written before the send, so a failed or interrupted send is retried
- * by the background job instead of being lost.
+ * The module's WhatsApp messages: a new or closed ticket posted to the plant
+ * group, an assigned ticket sent to the engineer. Written before the send, so
+ * a failed or interrupted send is retried by the background job.
  */
 const waOutboxSchema = new Schema({
 	ticketNo: { type: String, required: true },
-	groupId: { type: String, required: true },
+	/** report | closed (to the group) | assigned (to the engineer). */
+	kind: { type: String, default: 'report' },
+	/** A group id (…@g.us) or a mobile with country code (91…). */
+	to: { type: String, required: true },
+	toName: { type: String, default: '' },
 	text: { type: String, required: true },
 	mediaKey: { type: String, default: '' },
-	/** pending → sending → sent, or failed after the last try. */
+	/** pending → sending → sent; failed after the last try; skipped where sending is off. */
 	state: { type: String, default: 'pending' },
 	tries: { type: Number, default: 0 },
 	lastTryAt: { type: Date, default: null },
 	lastError: { type: String, default: '' },
 	sentAt: { type: Date, default: null },
-	msgId: { type: String, default: '' },
 }, { timestamps: true, collection: 'mt_wa_outbox' });
 waOutboxSchema.index({ state: 1, createdAt: 1 });
 
 export let Machine = null;
 export let Ticket = null;
-export let WaSeen = null;
 export let WaOutbox = null;
 export let Department = null;
 export let MachineType = null;
@@ -238,9 +246,8 @@ export async function ready() {
 		Counter = connection.model('MtCounter', counterSchema);
 		Audit = connection.model('MtAudit', auditSchema);
 		Ticket = connection.model('MtTicket', ticketSchema);
-		WaSeen = connection.model('MtWaSeen', waSeenSchema);
 		WaOutbox = connection.model('MtWaOutbox', waOutboxSchema);
-		await Promise.all([Machine, Department, MachineType, User, Counter, Audit, Ticket, WaSeen, WaOutbox].map((m) => m.init()));
+		await Promise.all([Machine, Department, MachineType, User, Counter, Audit, Ticket, WaOutbox].map((m) => m.init()));
 		await seedDefaults();
 	})();
 	try {
