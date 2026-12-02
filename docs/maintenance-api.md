@@ -36,7 +36,7 @@ Ticket numbers are `TK-PAN-0001`, per plant. Statuses: Open → Assigned → In 
 
 ### WhatsApp (sending only)
 
-The module sends from the WhatsApp monitor's number through Maytapi (`services/wa-post.js`). It does **not** read the groups or act on replies; the WhatsApp monitor's own reading of groups is separate.
+The module sends through Maytapi (`services/wa-post.js`) from its own number, `MAINT_MAYTAPI_PHONE_ID` (a second phone on the same Maytapi product; 47493 = +91 81590 28388 from 2 Dec 2026), or from the WhatsApp monitor's number when that is not set. That number must be a member of each maintenance group. It does **not** read the groups or act on replies; the WhatsApp monitor's own reading of groups is separate.
 
 | When | To | What |
 |---|---|---|

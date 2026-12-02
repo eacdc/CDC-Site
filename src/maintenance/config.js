@@ -154,6 +154,14 @@ export function waSendEnabled() {
 	return !/^(off|false|0|no)$/i.test(String(process.env.MAINT_WA_SEND || '').trim());
 }
 
+/**
+ * The Maytapi phone the module sends from (MAINT_MAYTAPI_PHONE_ID, on the same
+ * Maytapi product as the WhatsApp monitor). '' sends from the monitor's phone.
+ */
+export function waPhoneId() {
+	return String(process.env.MAINT_MAYTAPI_PHONE_ID || '').trim();
+}
+
 /** PIN tries before the account is locked, and for how long. */
 export const PIN_MAX_TRIES = 5;
 export const PIN_LOCK_MINUTES = 15;
