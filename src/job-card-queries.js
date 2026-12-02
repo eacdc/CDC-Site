@@ -495,6 +495,12 @@ SELECT TOP 1000
     -- Binding Production Qty
     ISNULL(BA.BindingQty, 0)                           AS BindingProdQty,
 
+    -- GPN as % of Binding Production Qty (NULL when nothing produced)
+    CASE
+        WHEN ISNULL(BA.BindingQty, 0) = 0 THEN NULL
+        ELSE CAST(ROUND(100.0 * ISNULL(GPN.GpnUnits, 0) / BA.BindingQty, 1) AS DECIMAL(9,1))
+    END                                                 AS GpnPct,
+
     -- Print Completion % (same as portal_order_processes Printing row)
     CASE
         WHEN ISNULL(PBJ.JobPrintPlanQty, 0) = 0 THEN NULL
@@ -633,6 +639,9 @@ WHERE ( @JobBookingNo IS NULL OR JB.JobBookingNo LIKE '%' + @JobBookingNo + '%' 
   AND ( @BookSize IS NULL OR @BookSize = '' OR BD.BookSize = @BookSize )
   AND ( @MinForms IS NULL OR BD.NoOfForms >= @MinForms )
   AND ( @MaxForms IS NULL OR BD.NoOfForms <= @MaxForms )
+  AND ( @GpnBelowPct IS NULL
+        OR ( ISNULL(BA.BindingQty, 0) > 0
+             AND ISNULL(GPN.GpnUnits, 0) < BA.BindingQty * @GpnBelowPct / 100.0 ) )
   AND ( @ClientName IS NULL OR @ClientName = ''
         OR ISNULL(JB.ClientName, LM_CLIENT.LedgerName) LIKE '%' + @ClientName + '%' )
   AND ( @SalesPersonID IS NULL OR JB.SalesEmployeeID = @SalesPersonID )

@@ -630,19 +630,31 @@ function toCountOrNull(v) {
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
 }
 
-/** Bind the search query's optional book filters (pages, size, forms); null = not filtered. */
-function bindBookFilters(request, { minPages, maxPages, bookSize, minForms, maxForms } = {}) {
+/** Percentage > 0 from a query value (decimals allowed), or null when blank / invalid. */
+function toPctOrNull(v) {
+  const s = str(v);
+  if (!s) return null;
+  const n = Number(s);
+  return Number.isFinite(n) && n > 0 && n <= 100000 ? Math.round(n * 100) / 100 : null;
+}
+
+/** Bind the search query's optional filters: book (pages, size, forms) and
+ *  gpnBelowPct (GPN Qty below this % of Binding Production Qty); null = not filtered. */
+function bindBookFilters(request, { minPages, maxPages, bookSize, minForms, maxForms, gpnBelowPct } = {}) {
   request.input('MinPages', sql.Int, toCountOrNull(minPages));
   request.input('MaxPages', sql.Int, toCountOrNull(maxPages));
   request.input('BookSize', sql.VarChar(50), str(bookSize) || null);
   request.input('MinForms', sql.Int, toCountOrNull(minForms));
   request.input('MaxForms', sql.Int, toCountOrNull(maxForms));
+  request.input('GpnBelowPct', sql.Decimal(9, 2), toPctOrNull(gpnBelowPct));
 }
 
 /** GET /api/job-card/search?jobBookingNo=&clientName=&salesPersonID=&fromJobDate=&toJobDate=&jobStatus=
- *    &minPages=&maxPages=&bookSize=&minForms=&maxForms=&database=KOL
+ *    &minPages=&maxPages=&bookSize=&minForms=&maxForms=&gpnBelowPct=&database=KOL
  *  jobStatus filter: pending | completed | cancelled — matches SQL status Pending | Closed | Cancelled
- *  Pages / book size / forms are those of the job's main text component (most pages). */
+ *  Pages / book size / forms are those of the job's main text component (most pages).
+ *  gpnBelowPct=90 keeps jobs whose GPN Qty is below 90% of Binding Production Qty
+ *  (jobs with no binding production are left out). */
 router.get('/job-card/search', async (req, res) => {
   const { jobBookingNo, clientName, salesPersonID, fromJobDate, toJobDate, jobStatus, database } = req.query || {};
   const db = (str(database) || 'KOL').toUpperCase();
@@ -695,6 +707,7 @@ router.get('/job-card/search', async (req, res) => {
         gpnQty: get(r, 'GpnQty'),
         deliveredQty: get(r, 'DeliveredQty'),
         bindingProdQty: get(r, 'BindingProdQty'),
+        gpnPct: get(r, 'GpnPct'),
         printCompletionPct: get(r, 'PrintCompletion%') ?? get(r, 'PrintCompletionPct'),
         printByComponent: get(r, 'PrintCompletion_ComponentWise') ?? get(r, 'PrintByComponent'),
         printStatus: get(r, 'PrintStatus'),
