@@ -215,11 +215,11 @@ test('downtime minutes and ticket numbers', () => {
 	assert.equal(fmtMinutes(1500), '1 day 1 h');
 });
 
-test('WhatsApp groups come from MAINT_WA_GROUPS, defaulting to CDC Maintenance for Panchla', () => {
+test('WhatsApp groups come from MAINT_WA_GROUPS, defaulting to the Panchla and Ahmedabad maintenance groups', () => {
 	const before = process.env.MAINT_WA_GROUPS;
 	try {
 		delete process.env.MAINT_WA_GROUPS;
-		assert.deepEqual([...waGroups()], [['919830312721-1551352436@g.us', 'PAN']]);
+		assert.deepEqual([...waGroups()], [['919830312721-1551352436@g.us', 'PAN'], ['120363407187142375@g.us', 'AHM']]);
 		process.env.MAINT_WA_GROUPS = 'PAN=1@g.us; ahm=2@g.us, junk';
 		assert.deepEqual([...waGroups()], [['1@g.us', 'PAN'], ['2@g.us', 'AHM']]);
 		process.env.MAINT_WA_GROUPS = '';

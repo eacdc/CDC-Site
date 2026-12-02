@@ -129,7 +129,8 @@ export const TICKET_TARGETS = [
 export const TICKET_TARGET_CODES = TICKET_TARGETS.map((x) => x.code);
 
 /** The CDC Maintenance WhatsApp group, read through the WhatsApp monitor. */
-const DEFAULT_WA_GROUPS = 'PAN=919830312721-1551352436@g.us';
+/** CDC Maintenance (Panchla) and CDC maintenance Ahmedabad (Manu, 2 Dec 2026). */
+const DEFAULT_WA_GROUPS = 'PAN=919830312721-1551352436@g.us;AHM=120363407187142375@g.us';
 
 /**
  * WhatsApp groups that new and closed tickets are posted to, as group id → plant.

@@ -54,7 +54,7 @@ Heidelberg CD102 (Printing, Panchla)
 ```
 
 - Every message is written to `mt_wa_outbox` first. If Maytapi fails, the ticket action still stands and the minute job (`jobs.js`) tries again (5 tries, for up to 6 hours). If Maytapi refuses the photo, the words go out alone. The ticket screen shows what was sent to whom.
-- Groups are set by `MAINT_WA_GROUPS` (`PAN=<group id>;AHM=<group id>`; default the CDC Maintenance group for Panchla). A plant without a group gets no group messages; assignment messages still go.
+- Groups are set by `MAINT_WA_GROUPS` (`PAN=<group id>;AHM=<group id>`; default CDC Maintenance for Panchla and CDC maintenance Ahmedabad, `120363407187142375@g.us`). A plant without a group gets no group messages; assignment messages still go.
 - `MAINT_WA_SEND=off` keeps messages unsent (marked skipped). The local dev server sets it unless told otherwise, so a copy of the data cannot message real people.
 
 The report form is limited to 5 reports per mobile and 15 per network every 10 minutes.
