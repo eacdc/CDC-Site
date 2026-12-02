@@ -26,7 +26,7 @@
 import { ready, Machine, Ticket, User, Department, nextSeq, audit } from '../db.js';
 import { ApiError } from '../errors.js';
 import {
-	reportPost, closedPost, assignedMessage, storeTicketPhoto, photoUrl, send, postsFor, groupFor, dmTo, targetText,
+	reportPost, closedPost, assignedMessage, stoppedMessage, storeTicketPhoto, photoUrl, send, postsFor, groupFor, dmTo, targetText,
 } from './wa-post.js';
 import { can, PLANTS, CAN, ROLES, OPEN_TICKET_STATUSES, TICKET_TARGETS } from '../config.js';
 import { assertPlant } from '../auth.js';
@@ -409,9 +409,26 @@ export async function assignTicket(user, ticketNo, { userId, target }) {
 }
 
 /**
+ * Tells the assigned engineer, one to one, that someone else closed or
+ * cancelled their ticket. 'sent' | 'pending' | 'skipped' | 'no-mobile' |
+ * 'not-needed' (nobody assigned, or they did it themselves).
+ */
+async function tellAssignee(t, user, kind, note) {
+	const assignee = t.assignedTo?.id;
+	if (!assignee || assignee === String(user.id) || !/^[a-f0-9]{24}$/i.test(assignee)) return 'not-needed';
+	const person = await User.findById(assignee, { name: 1, mobile: 1 }).lean();
+	const to = dmTo(person?.mobile);
+	if (!to) return 'no-mobile';
+	const m = await Machine.findOne({ assetId: t.assetId }, { departmentCode: 1, plant: 1 }).lean();
+	const text = stoppedMessage({ ticket: t.toObject(), ...(await placeOf(m || t)), kind, by: user.name, note });
+	return send({ ticketNo: t.ticketNo, kind: `${kind}-dm`, to, toName: person.name, text });
+}
+
+/**
  * Closes with what was done (optional). For a Breakdown, `runningAt` is when
  * the machine ran again (default now); downtime is counted from downSince to
- * then. The closing is posted into the plant's WhatsApp group.
+ * then. The closing is posted into the plant's WhatsApp group, and when
+ * someone else closes an engineer's ticket, the engineer is told.
  */
 export async function closeTicket(user, ticketNo, { note = '', runningAt } = {}) {
 	const t = await findTicket(user, ticketNo);
@@ -429,7 +446,9 @@ export async function closeTicket(user, ticketNo, { note = '', runningAt } = {})
 	t.closedAt = now;
 	t.closedBy = actorOf(user);
 	t.closeNote = note || '';
-	if (!t.assignedTo?.id) t.assignedTo = actorOf(user);
+	// Whose ticket it was, before a close by someone unassigned makes it theirs.
+	const wasAssigned = Boolean(t.assignedTo?.id);
+	if (!wasAssigned) t.assignedTo = actorOf(user);
 	t.updates.push({ kind: 'status', by: personOf(user), text: note ? `Closed: ${note}` : 'Closed' });
 	await saveWith(user, t, 'closed', note);
 	await refreshMachineStatus(t.assetId, { by: actorOf(user), at: t.runningAt || now, note: t.ticketNo });
@@ -441,7 +460,8 @@ export async function closeTicket(user, ticketNo, { note = '', runningAt } = {})
 		const text = closedPost({ ticket: t.toObject(), ...(await placeOf(m || t)), closedBy: user.name, note });
 		posted = await send({ ticketNo: t.ticketNo, kind: 'closed', to, toName: 'maintenance group', text });
 	}
-	return { ticket: present(t.toObject(), { full: true }), posted };
+	const messaged = wasAssigned ? await tellAssignee(t, user, 'closed', note) : 'not-needed';
+	return { ticket: present(t.toObject(), { full: true }), posted, messaged };
 }
 
 export async function cancelTicket(user, ticketNo, reason) {
@@ -455,7 +475,8 @@ export async function cancelTicket(user, ticketNo, reason) {
 	t.updates.push({ kind: 'status', by: personOf(user), text: `Cancelled: ${reason}` });
 	await saveWith(user, t, 'cancelled', reason);
 	await refreshMachineStatus(t.assetId, { by: actorOf(user), note: t.ticketNo });
-	return present(t.toObject(), { full: true });
+	const messaged = await tellAssignee(t, user, 'cancelled', reason);
+	return { ticket: present(t.toObject(), { full: true }), messaged };
 }
 
 export async function noteTicket(user, ticketNo, text) {

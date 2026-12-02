@@ -144,6 +144,44 @@ export async function storeMessages(group, keep, now) {
   }
 }
 
+/**
+ * Ids of the chats with activity in the last `days` days, from one cheap call
+ * (~1.5s for every chat, against ~1-16s per group for getMessages). Null when
+ * the call fails or the answer is not understood: then every group is polled.
+ */
+export async function recentlyActiveChatIds(days = config.maytapi.activeDays, list = maytapi.getConversations) {
+  if (!days) return null;
+  try {
+    const res = await list({ days });
+    const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res?.data?.conversations) ? res.data.conversations : null;
+    if (!rows) return null;
+    const ids = new Set();
+    for (const r of rows) {
+      const id = r?._serialized ?? r?.id?._serialized ?? (typeof r?.id === 'string' ? r.id : null);
+      if (id) ids.add(id);
+    }
+    // An empty answer is more likely a hiccup than a silent day across every chat.
+    return ids.size ? ids : null;
+  } catch (err) {
+    logger.warn({ err: String(err) }, 'getConversations failed; polling every group');
+    return null;
+  }
+}
+
+/**
+ * Whether a group is fetched this cycle: always when activity is unknown or it
+ * had activity recently; otherwise only when it has not been fetched for
+ * idlePollMs (a safety net in case the activity list misses it). A quiet group
+ * that failed last time waits for that too: with no activity there is nothing
+ * new to fetch, and retrying it every cycle is what made cycles overrun.
+ */
+export function shouldPoll(group, active, now = Date.now()) {
+  if (!active) return true;
+  if (active.has(group._id)) return true;
+  if (!group.lastRunAt) return true;
+  return now - new Date(group.lastRunAt).getTime() >= config.maytapi.idlePollMs;
+}
+
 /** Poll one group. Never throws — errors are recorded on the group doc. */
 export async function pollGroup(group) {
   const now = new Date();
@@ -238,6 +276,7 @@ async function runPollCycle() {
     // the Runs tab rather than by reading the shape of the message.
     host: WHO,
     groupsPolled: 0,
+    groupsSkipped: 0,
     messagesIngested: 0,
     concernsRaised: 0,
     voiceTranscribed: 0,
@@ -255,11 +294,18 @@ async function runPollCycle() {
   }
 
   const monitored = await groups().find({ monitored: true }).toArray();
+  // Most groups are quiet most of the time: fetch only those with activity,
+  // so a cycle fits inside its five minutes even when Maytapi is slow.
+  const active = await recentlyActiveChatIds();
   for (const group of monitored) {
-    const { ingested, error } = await pollGroup(group);
-    run.groupsPolled += 1;
-    run.messagesIngested += ingested;
-    if (error) run.errors.push({ groupId: group._id, scope: 'poll', message: error });
+    if (shouldPoll(group, active)) {
+      const { ingested, error } = await pollGroup(group);
+      run.groupsPolled += 1;
+      run.messagesIngested += ingested;
+      if (error) run.errors.push({ groupId: group._id, scope: 'poll', message: error });
+    } else {
+      run.groupsSkipped += 1;
+    }
 
     // Before the detector, so a voice note reported this cycle is classified in
     // the same cycle rather than the next one.
@@ -297,6 +343,7 @@ async function runPollCycle() {
     {
       host: WHO,
       groups: run.groupsPolled,
+      skipped: run.groupsSkipped,
       ingested: run.messagesIngested,
       concerns: run.concernsRaised,
       acknowledged: run.concernsAcknowledged,

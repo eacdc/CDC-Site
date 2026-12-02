@@ -54,10 +54,24 @@ export const config = {
      */
     timeoutMs: num('MAYTAPI_TIMEOUT_MS', 45000),
     retries: num('MAYTAPI_RETRIES', 3),
-    /** Most recent messages to fetch per page. Keeps the response bounded. */
-    messageCount: num('MAYTAPI_MESSAGE_COUNT', 100),
+    /**
+     * Most recent messages to fetch per page. Keeps the response bounded.
+     * Measured 2 Dec 2026: count=100 failed ("Connection to Api is failed",
+     * ~16s) on groups where count=30 took 13s and count=5 under 1s, so pages
+     * are small and the poller walks back more of them when a group is busy.
+     */
+    messageCount: num('MAYTAPI_MESSAGE_COUNT', 25),
     /** Extra pages to walk back when a page holds nothing older than the cursor. */
-    maxPages: num('MAYTAPI_MAX_PAGES', 5),
+    maxPages: num('MAYTAPI_MAX_PAGES', 8),
+    /** Tries per getMessages call while polling (other calls use `retries`). */
+    pollRetries: num('MAYTAPI_POLL_RETRIES', 2),
+    /**
+     * Groups with no activity in this many days (per getConversations) are not
+     * fetched this cycle; 0 fetches every group every cycle.
+     */
+    activeDays: num('MAYTAPI_ACTIVE_DAYS', 1),
+    /** A skipped group is still fetched when its last fetch is older than this. */
+    idlePollMs: num('MAYTAPI_IDLE_POLL_MS', 60 * 60 * 1000),
     /**
      * The most wall-clock time one group may consume in a cycle. Without it,
      * retries across maxPages can occupy the whole poll interval, and the
