@@ -62,6 +62,7 @@
  * Bills (admin): upload → Claude reads and matches → review → submit.
  *   POST /bills (multipart: plant, files)  upload a bill (PDF or photos); reading starts
  *   GET  /bills?plant&poNo&assetId · GET /bills/:id
+ *   GET  /bills/:id/pdf                  the bill and where its lines went, with the bill's own pages, as one PDF
  *   PUT  /bills/:id                      corrections and line matches (in review)
  *   POST /bills/:id/supplier             add the supplier read on it as a new supplier
  *   POST /bills/:id/read                 read it again · POST /bills/:id/discard
@@ -125,7 +126,7 @@ import {
 import { buildPoPdf } from './services/po-pdf.js';
 import { importRegister } from './services/po-import.js';
 import {
-	createBill, listBills, getBill, saveBill, supplierFromBill, rereadBill, submitBill, cancelBill, discardBill, reopenBill, enterByHand,
+	createBill, listBills, getBill, saveBill, supplierFromBill, rereadBill, submitBill, cancelBill, discardBill, reopenBill, enterByHand, billPdf,
 } from './services/bills.js';
 import {
 	stockRegister, partLedger, inStock, receivable, receiveGoods, cancelReceipt, poReceipts, issueStock, ticketParts,
@@ -543,6 +544,13 @@ router.get('/bills', buying, async (req, res) => {
 router.get('/bills/:id', buying, async (req, res) => {
 	const { id } = parse(billIdParam, req.params);
 	res.json(await getBill(req.mt.user, id));
+});
+
+router.get('/bills/:id/pdf', buying, async (req, res) => {
+	const { id } = parse(billIdParam, req.params);
+	const { pdf, filename } = await billPdf(req.mt.user, id);
+	res.set('Content-Disposition', `attachment; filename="${filename}"`);
+	res.type('application/pdf').send(pdf);
 });
 
 router.put('/bills/:id', buying, async (req, res) => {

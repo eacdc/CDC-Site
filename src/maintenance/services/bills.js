@@ -281,6 +281,29 @@ export async function getBill(user, billId) {
 	return { bill };
 }
 
+/**
+ * The bill as one PDF: the mapping page(s), then the supplier's bill as
+ * uploaded. Returns { pdf, filename }.
+ */
+export async function billPdf(user, billId) {
+	const b = await findBill(user, billId);
+	if (['reading', 'discarded'].includes(b.status)) throw new ApiError(409, 'NOT_READY', `${billId} is ${b.status}.`);
+	const { viewUrl } = await import('../../lib/r2-storage.js');
+	const files = await Promise.all(b.files.map(async (f) => {
+		try {
+			const res = await fetch(await viewUrl(f.key, 300));
+			if (!res.ok) throw new Error(String(res.status));
+			return { name: f.name, type: f.type, buffer: Buffer.from(await res.arrayBuffer()) };
+		} catch {
+			return { name: f.name, type: 'missing', buffer: Buffer.alloc(0) };
+		}
+	}));
+	const { buildBillPdf } = await import('./bill-pdf.js');
+	const pdf = await buildBillPdf(presentBill(b.toObject(), { full: true }), files);
+	const safe = (s) => String(s || '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+	return { pdf, filename: [b.billId, safe(b.supplier?.name).slice(0, 40), safe(b.billNo)].filter(Boolean).join('_') + '.pdf' };
+}
+
 export async function listBills(user, q = {}) {
 	await ready();
 	const plants = q.plant ? (assertPlant(user, q.plant), [q.plant]) : user.visiblePlants;
