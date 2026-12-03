@@ -522,11 +522,11 @@ test('amounts in words are Indian style, as on the printed PO', () => {
 	assert.equal(rupeesInWords(100), 'Rupees One Hundred Only');
 });
 
-test('a PO is Open, Part billed, Billed or Closed', () => {
+test('a PO is Open, Part billed or Closed (by hand, or fully billed)', () => {
 	const po = (billed, closed = false) => ({ closed, lines: [{ qty: 2, billedQty: billed[0] }, { qty: 1, billedQty: billed[1] }] });
 	assert.equal(poStatus(po([0, 0])), 'Open');
 	assert.equal(poStatus(po([1, 0])), 'Part billed');
-	assert.equal(poStatus(po([2, 1])), 'Billed');
+	assert.equal(poStatus(po([2, 1])), 'Closed', 'fully billed closes it');
 	assert.equal(poStatus(po([1, 0], true)), 'Closed');
 });
 

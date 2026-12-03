@@ -239,7 +239,7 @@ export const poKeyParam = z.object({
 
 export const poListQuery = z.object({
 	plant: z.enum(PLANT_CODES).optional(),
-	status: z.enum(['pending', 'Open', 'Part billed', 'Billed', 'Closed']).optional(),
+	status: z.enum(['pending', 'Open', 'Part billed', 'Closed']).optional(),
 	supplierId: z.string().regex(/^[a-f0-9]{24}$/i).optional(),
 	assetId: z.string().trim().toUpperCase().regex(ASSET_ID_PATTERN).optional(),
 	type: z.enum(PO_TYPE_CODES).optional(),

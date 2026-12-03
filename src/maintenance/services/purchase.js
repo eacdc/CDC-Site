@@ -17,7 +17,7 @@ import { ApiError } from '../errors.js';
 import { PLANTS, PO_PLANTS, PO_TYPES, poTypeKeepsStock } from '../config.js';
 
 import { assertPlant } from '../auth.js';
-import { fyOf, formatPoNo, poTotals, poStatus, gstSplit, nameKey } from './po-money.js';
+import { fyOf, formatPoNo, poTotals, poStatus, poFullyBilled, gstSplit, nameKey } from './po-money.js';
 
 const actorOf = (user) => ({ id: String(user.id), name: user.name });
 
@@ -101,6 +101,8 @@ export function presentPo(po, { full = false } = {}) {
 		machines: [...new Set((po.lines || []).map((l) => l.assetId).filter(Boolean))],
 		firstLine: po.lines?.[0]?.description || '',
 		closeReason: po.closeReason || '',
+		/** manual: closed by hand; billed: every line billed in full (closed by itself). */
+		closedHow: po.closed ? 'manual' : poFullyBilled(po) ? 'billed' : '',
 	};
 	if (full) {
 		Object.assign(out, {
@@ -139,7 +141,7 @@ export async function listPos(user, q = {}) {
 	}
 	const docs = await PurchaseOrder.find(filter).sort({ date: -1, seq: -1 }).limit(2000).lean();
 	let pos = docs.map((d) => presentPo(d));
-	const counts = Object.fromEntries(['Open', 'Part billed', 'Billed', 'Closed'].map((s) => [s, pos.filter((p) => p.status === s).length]));
+	const counts = Object.fromEntries(['Open', 'Part billed', 'Closed'].map((s) => [s, pos.filter((p) => p.status === s).length]));
 	if (q.status === 'pending') pos = pos.filter((p) => p.status === 'Open' || p.status === 'Part billed');
 	else if (q.status) pos = pos.filter((p) => p.status === q.status);
 	return { pos, counts, total: docs.length };
@@ -269,6 +271,7 @@ export async function updatePo(user, poNo, body) {
 export async function closePo(user, poNo, reason) {
 	const po = await findPo(user, poNo);
 	if (po.closed) throw new ApiError(409, 'ALREADY_CLOSED', `${poNo} is already closed.`);
+	if (poFullyBilled(po)) throw new ApiError(409, 'ALREADY_CLOSED', `${poNo} is fully billed, so it is closed already.`);
 	po.closed = true;
 	po.closedAt = new Date();
 	po.closedBy = actorOf(user);
