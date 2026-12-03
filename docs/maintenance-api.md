@@ -138,6 +138,8 @@ The admin uploads a supplier's bill (PDF, or photos of its pages: up to 10 files
 3. **Match** (`matchLines`): each line against the supplier's pending PO lines in the plant (and POs printed on the bill), then the plant's machines; the model gives a confidence 0–100. For a PO line with no machine it may also name the machine.
 4. **Decide** (`decideMatches`, no model): applied only at **95 or more and** when the checks agree: the PO line is one of the candidates and still has the quantity pending; the machine is in the plant. Otherwise the answer is kept as a suggestion (Use button). Flags: more than pending, rate above the PO's.
 5. **Review** (`PUT /bills/:id`): every field and match can be corrected; warnings for a bill addressed to the other plant's GSTIN, the same bill no. from the supplier already submitted, totals that do not add up.
+The reading and matching only save typing (Manu): on the review page the admin can change anything: supplier (changing it drops matches to the old supplier's POs, with a note), bill details, every line and its match, add and remove lines, charges and taxes. A bill that could not be read can be **entered by hand** (`POST /bills/:id/manual`); a submitted bill can be **reopened** to change it (`POST /bills/:id/reopen`: its quantities come off the POs until it is submitted again).
+
 6. **Submit**: every line on a PO line or a machine (bills only for machines in the tool); a PO line with no machine needs one chosen unless its PO is a stock PO. Adds each line's qty to its PO line's billed qty (PO → Part billed / Billed) and the bill no. to its invoice numbers; duplicate bill no. from the same supplier refused. **Cancel** takes the quantities back off; **Discard** drops an unsubmitted upload.
 
 ## The register sheet

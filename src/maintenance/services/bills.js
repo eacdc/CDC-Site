@@ -11,6 +11,10 @@
  * (the part goes to stock). Submitting adds each line's quantity to its PO
  * line's billed quantity, which moves the PO to Part billed / Billed; what
  * is not billed stays pending. Cancelling a submitted bill takes it back.
+ *
+ * The reading and matching only save typing (Manu): the admin can change
+ * anything on the review page, add or remove lines, enter a bill by hand
+ * when it could not be read, and reopen a submitted bill to change it.
  */
 
 import { ready, Bill, Supplier, PurchaseOrder, Machine, Department, nextSeq, audit } from '../db.js';
@@ -296,6 +300,7 @@ export async function listBills(user, q = {}) {
 export async function saveBill(user, billId, body) {
 	const b = await findBill(user, billId);
 	if (b.status !== 'review') throw new ApiError(409, 'NOT_EDITABLE', `${billId} is ${b.status}; only a bill in review can be changed.`);
+	const supplierBefore = b.supplierId;
 	if (body.supplierId !== undefined) {
 		if (body.supplierId) {
 			const s = await Supplier.findById(body.supplierId).lean().catch(() => null);
@@ -327,6 +332,11 @@ export async function saveBill(user, billId, body) {
 			const m = l.map;
 			if (m?.kind === 'po') {
 				const c = cand.get(`${m.poNo}#${m.poLine}`);
+				if (!c && b.supplierId !== supplierBefore) {
+					// The supplier was changed: a match to the old supplier's PO no longer fits.
+					line.flags.push(`Match to ${m.poNo} line ${m.poLine} removed: it is not this supplier's pending PO line`);
+					return line;
+				}
 				if (!c) throw new ApiError(400, 'UNKNOWN_PO_LINE', `Line ${i + 1}: ${m.poNo} line ${m.poLine} is not a pending line of this supplier's POs.`);
 				const assetId = c.assetId || m.assetId || '';
 				if (assetId && !c.assetId && !machines.has(assetId)) throw new ApiError(400, 'UNKNOWN_MACHINE', `Line ${i + 1}: no machine ${assetId} in ${PLANTS[b.plant].name}.`);
@@ -409,10 +419,8 @@ export async function submitBill(user, billId) {
 	return getBill(user, billId);
 }
 
-/** Undoes a submitted bill: its quantities come off the PO lines again. */
-export async function cancelBill(user, billId, reason) {
-	const b = await findBill(user, billId);
-	if (b.status !== 'submitted') throw new ApiError(409, 'NOT_SUBMITTED', `${billId} is ${b.status}.`);
+/** Takes a submitted bill's quantities and bill no. off its PO lines again. */
+async function unbill(b) {
 	const poNos = [...new Set(b.lines.map((l) => l.map?.poNo).filter(Boolean))];
 	for (const po of await PurchaseOrder.find({ poNo: { $in: poNos } })) {
 		for (const l of b.lines.filter((x) => x.map?.poNo === po.poNo)) {
@@ -425,12 +433,45 @@ export async function cancelBill(user, billId, reason) {
 		po.markModified('lines');
 		await po.save();
 	}
+}
+
+/** Undoes a submitted bill: its quantities come off the PO lines again. */
+export async function cancelBill(user, billId, reason) {
+	const b = await findBill(user, billId);
+	if (b.status !== 'submitted') throw new ApiError(409, 'NOT_SUBMITTED', `${billId} is ${b.status}.`);
+	await unbill(b);
 	b.status = 'cancelled';
 	b.cancelledAt = new Date();
 	b.cancelledBy = actorOf(user);
 	b.cancelReason = reason;
 	await b.save();
 	await audit({ user, entity: 'bill', entityId: billId, action: 'cancelled', note: reason });
+	return getBill(user, billId);
+}
+
+/** Reopens a submitted bill for changes: its quantities come off the PO lines until it is submitted again. */
+export async function reopenBill(user, billId) {
+	const b = await findBill(user, billId);
+	if (b.status !== 'submitted') throw new ApiError(409, 'NOT_SUBMITTED', `${billId} is ${b.status}.`);
+	await unbill(b);
+	b.status = 'review';
+	b.submittedAt = null;
+	b.submittedBy = null;
+	b.updatedBy = actorOf(user);
+	await b.save();
+	await audit({ user, entity: 'bill', entityId: billId, action: 'reopened' });
+	return getBill(user, billId);
+}
+
+/** A bill that could not be read, filled in by hand: to review with no lines yet. */
+export async function enterByHand(user, billId) {
+	const b = await findBill(user, billId);
+	if (b.status !== 'failed') throw new ApiError(409, 'NOT_FAILED', `${billId} is ${b.status}.`);
+	b.status = 'review';
+	b.error = '';
+	b.updatedBy = actorOf(user);
+	await b.save();
+	await audit({ user, entity: 'bill', entityId: billId, action: 'by-hand' });
 	return getBill(user, billId);
 }
 

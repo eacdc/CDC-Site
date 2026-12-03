@@ -66,6 +66,8 @@
  *   POST /bills/:id/supplier             add the supplier read on it as a new supplier
  *   POST /bills/:id/read                 read it again · POST /bills/:id/discard
  *   POST /bills/:id/submit               bill the PO lines · POST /bills/:id/cancel { reason }
+ *   POST /bills/:id/reopen               a submitted bill back to review (quantities off the POs)
+ *   POST /bills/:id/manual               a bill that could not be read, to fill in by hand
  *   GET  /whatsapp/health                when the maintenance group was last read
  *
  *   GET  /users  POST /users  PUT /users/:id         (admin, coordinator)
@@ -111,7 +113,7 @@ import {
 import { buildPoPdf } from './services/po-pdf.js';
 import { importRegister } from './services/po-import.js';
 import {
-	createBill, listBills, getBill, saveBill, supplierFromBill, rereadBill, submitBill, cancelBill, discardBill,
+	createBill, listBills, getBill, saveBill, supplierFromBill, rereadBill, submitBill, cancelBill, discardBill, reopenBill, enterByHand,
 } from './services/bills.js';
 
 const router = Router();
@@ -550,6 +552,16 @@ router.post('/bills/:id/submit', buying, async (req, res) => {
 router.post('/bills/:id/cancel', buying, async (req, res) => {
 	const { id } = parse(billIdParam, req.params);
 	res.json(await cancelBill(req.mt.user, id, parse(cancelBillBody, req.body).reason));
+});
+
+router.post('/bills/:id/reopen', buying, async (req, res) => {
+	const { id } = parse(billIdParam, req.params);
+	res.json(await reopenBill(req.mt.user, id));
+});
+
+router.post('/bills/:id/manual', buying, async (req, res) => {
+	const { id } = parse(billIdParam, req.params);
+	res.json(await enterByHand(req.mt.user, id));
 });
 
 router.post('/bills/:id/discard', buying, async (req, res) => {
