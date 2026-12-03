@@ -72,6 +72,12 @@ export const CAN = {
 	editTicketTimes: ['admin'],
 	/** Suppliers, the parts list and purchase orders (Manu, 3 Dec 2026: admin only for now, no approval). */
 	purchaseOrders: ['admin'],
+	/** See the stock register and a part's ledger. */
+	viewStock: ['admin', 'management', 'coordinator', 'plant_head', 'engineer', 'stores'],
+	/** Issue a part from stock against a ticket (and undo it): the people who work tickets, and stores. */
+	issueStock: ['admin', 'coordinator', 'plant_head', 'engineer', 'stores'],
+	/** Receive goods against a PO, opening stock, adjustments (admin only for now, like purchase). */
+	manageStock: ['admin'],
 };
 export const PRIVILEGED_ROLES = ['admin', 'management'];
 

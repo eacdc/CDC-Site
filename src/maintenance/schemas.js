@@ -316,6 +316,59 @@ export const billSaveBody = z.object({
 });
 export const cancelBillBody = z.object({ reason: text(300).min(3, 'Say why the bill is cancelled.') });
 
+// ── stock ───────────────────────────────────────────────────────────────
+
+const itemCode = z.string().trim().toUpperCase().regex(/^IT-\d{4,}$/, 'Not a part code.');
+const stockQty = z.coerce.number().positive('Enter a quantity above zero.').max(1e8);
+const reason = (what) => text(300).min(3, `Say why ${what}.`);
+export const itemCodeParam = z.object({ code: itemCode });
+export const stockQuery = z.object({
+	plant: z.enum(PLANT_CODES).optional(),
+	from: z.iso.date().optional(),
+	to: z.iso.date().optional(),
+	all: z.enum(['1', 'true']).optional(),
+}).refine((q) => (!q.from && !q.to) || (q.from && q.to && q.from <= q.to), { message: 'Give both from and to, from first.' });
+export const plantQuery = z.object({ plant: z.enum(PLANT_CODES, { message: 'Choose a plant.' }) });
+export const receivableQuery = z.object({
+	plant: z.enum(PLANT_CODES).optional(),
+	poNo: z.string().trim().toUpperCase().refine((k) => parsePoNo(k), 'Not a PO number.').optional(),
+});
+export const receiveBody = z.object({
+	poNo: z.string().trim().toUpperCase().refine((k) => parsePoNo(k), 'Not a PO number.'),
+	date: z.iso.date({ message: 'Enter the date the goods came.' }),
+	challanNo: optText(60).default(''),
+	note: optText(300).default(''),
+	lines: z.array(z.object({ poLine: z.coerce.number().int().positive(), qty: z.coerce.number().min(0).max(1e8) })).min(1).max(80),
+});
+export const grnNoParam = z.object({ grnNo: z.string().trim().toUpperCase().regex(/^GR-(PAN|AHM)-\d{4,}$/, 'Not a goods receipt number.') });
+export const issueBody = z.object({
+	ticketNo: z.string().trim().toUpperCase().regex(/^TK-[A-Z]+-\d+$/, 'Not a ticket number.'),
+	itemCode,
+	qty: stockQty,
+	date: z.iso.date().optional(),
+	note: optText(300).default(''),
+});
+export const openingBody = z.object({
+	plant: z.enum(PLANT_CODES, { message: 'Choose a plant.' }),
+	date: z.iso.date({ message: 'Enter the count date.' }),
+	lines: z.array(z.object({
+		itemCode: itemCode.optional(),
+		name: optText(200),
+		unit: optText(20),
+		qty: stockQty,
+		note: optText(200),
+	}).refine((l) => l.itemCode || l.name, { message: 'Every line needs a part.' })).min(1, 'Add at least one part.').max(500),
+});
+export const adjustBody = z.object({
+	plant: z.enum(PLANT_CODES),
+	itemCode,
+	qty: z.coerce.number().refine((n) => n !== 0, 'Enter + or − quantity.').refine((n) => Math.abs(n) <= 1e8),
+	date: z.iso.date().optional(),
+	reason: reason('the stock is corrected'),
+});
+export const moveIdParam = z.object({ id: z.string().regex(/^[a-f0-9]{24}$/i, 'Not a stock entry.') });
+export const undoBody = z.object({ reason: reason('it is undone') });
+
 export function parse(schema, value) {
 	const result = schema.safeParse(value ?? {});
 	if (!result.success) {

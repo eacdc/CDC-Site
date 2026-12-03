@@ -68,6 +68,16 @@
  *   POST /bills/:id/submit               bill the PO lines · POST /bills/:id/cancel { reason }
  *   POST /bills/:id/reopen               a submitted bill back to review (quantities off the POs)
  *   POST /bills/:id/manual               a bill that could not be read, to fill in by hand
+ *
+ * Stock (parts of stock POs, per plant):
+ *   GET  /stock?plant&from&to&all        register: opening / in / out / adjust / closing per part
+ *   GET  /stock.xlsx?plant&from&to       the register as Excel
+ *   GET  /stock/items/:code?plant        one part's ledger · GET /stock/in-stock?plant  parts to issue
+ *   GET  /stock/receivable?plant&poNo    stock PO lines still to receive
+ *   POST /stock/receipts                 goods receipt against a PO (admin) · POST /stock/receipts/:grnNo/cancel
+ *   GET  /stock/receipts?poNo
+ *   POST /stock/issues                   a part against a ticket · GET /stock/issues?ticketNo
+ *   POST /stock/opening · POST /stock/adjust (admin) · POST /stock/moves/:id/undo { reason }
  *   GET  /whatsapp/health                when the maintenance group was last read
  *
  *   GET  /users  POST /users  PUT /users/:id         (admin, coordinator)
@@ -91,6 +101,7 @@ import {
 	erpMachinesQuery, sheetBody, labelsQuery, pmPlanBody, pmDoneBody, pmDueParam, pmQuery,
 	supplierBody, supplierIdParam, poKeyParam, poListQuery, poBody, poUpdateBody, closePoBody,
 	billIdParam, billUploadBody, billsQuery, billSaveBody, cancelBillBody,
+	itemCodeParam, stockQuery, plantQuery, receivableQuery, receiveBody, grnNoParam, issueBody, openingBody, adjustBody, moveIdParam, undoBody,
 	ticketsQuery, ticketNoParam, raiseTicketBody, publicReportBody, assignBody, closeBody, closeTimeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
 } from './schemas.js';
 import {
@@ -115,6 +126,10 @@ import { importRegister } from './services/po-import.js';
 import {
 	createBill, listBills, getBill, saveBill, supplierFromBill, rereadBill, submitBill, cancelBill, discardBill, reopenBill, enterByHand,
 } from './services/bills.js';
+import {
+	stockRegister, partLedger, inStock, receivable, receiveGoods, cancelReceipt, poReceipts, issueToTicket, ticketParts,
+	addOpening, adjustStock, undoMove, registerWorkbook,
+} from './services/stock.js';
 
 const router = Router();
 
@@ -567,6 +582,74 @@ router.post('/bills/:id/manual', buying, async (req, res) => {
 router.post('/bills/:id/discard', buying, async (req, res) => {
 	const { id } = parse(billIdParam, req.params);
 	res.json(await discardBill(req.mt.user, id));
+});
+
+// ── stock ───────────────────────────────────────────────────────────────
+
+const stockView = requireCan('viewStock');
+const stockManage = requireCan('manageStock');
+
+router.get('/stock', stockView, async (req, res) => {
+	const q = parse(stockQuery, req.query);
+	res.json(await stockRegister(req.mt.user, { ...q, all: Boolean(q.all) }));
+});
+
+router.get('/stock.xlsx', stockView, async (req, res) => {
+	const q = parse(stockQuery, req.query);
+	const { buffer, from, to } = await registerWorkbook(req.mt.user, q);
+	res.set('Content-Disposition', `attachment; filename="stock-register-${q.plant || 'all'}-${from}-to-${to}.xlsx"`);
+	res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').send(buffer);
+});
+
+router.get('/stock/in-stock', requireCan('issueStock'), async (req, res) => {
+	res.json({ parts: await inStock(req.mt.user, parse(plantQuery, req.query).plant) });
+});
+
+router.get('/stock/items/:code', stockView, async (req, res) => {
+	const { code } = parse(itemCodeParam, req.params);
+	res.json(await partLedger(req.mt.user, parse(plantQuery, req.query).plant, code));
+});
+
+router.get('/stock/receivable', stockManage, async (req, res) => {
+	res.json(await receivable(req.mt.user, parse(receivableQuery, req.query)));
+});
+
+router.get('/stock/receipts', stockView, async (req, res) => {
+	const { poNo } = parse(receivableQuery, req.query);
+	if (!poNo) throw new ApiError(400, 'VALIDATION_FAILED', 'Give the PO number.');
+	res.json({ receipts: await poReceipts(req.mt.user, poNo) });
+});
+
+router.post('/stock/receipts', stockManage, async (req, res) => {
+	res.status(201).json(await receiveGoods(req.mt.user, parse(receiveBody, req.body)));
+});
+
+router.post('/stock/receipts/:grnNo/cancel', stockManage, async (req, res) => {
+	const { grnNo } = parse(grnNoParam, req.params);
+	res.json(await cancelReceipt(req.mt.user, grnNo, parse(undoBody, req.body).reason));
+});
+
+router.get('/stock/issues', async (req, res) => {
+	const ticketNo = String(req.query.ticketNo || '').toUpperCase();
+	if (!/^TK-[A-Z]+-\d+$/.test(ticketNo)) throw new ApiError(400, 'VALIDATION_FAILED', 'Give the ticket number.');
+	res.json(await ticketParts(req.mt.user, ticketNo));
+});
+
+router.post('/stock/issues', requireCan('issueStock'), async (req, res) => {
+	res.status(201).json(await issueToTicket(req.mt.user, parse(issueBody, req.body)));
+});
+
+router.post('/stock/opening', stockManage, async (req, res) => {
+	res.status(201).json(await addOpening(req.mt.user, parse(openingBody, req.body)));
+});
+
+router.post('/stock/adjust', stockManage, async (req, res) => {
+	res.status(201).json(await adjustStock(req.mt.user, parse(adjustBody, req.body)));
+});
+
+router.post('/stock/moves/:id/undo', requireCan('issueStock'), async (req, res) => {
+	const { id } = parse(moveIdParam, req.params);
+	res.json(await undoMove(req.mt.user, id, parse(undoBody, req.body).reason, { canManage: can(req.mt.user.role, 'manageStock') }));
 });
 
 router.use(errorHandler);

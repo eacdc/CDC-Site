@@ -142,6 +142,16 @@ The reading and matching only save typing (Manu): on the review page the admin c
 
 6. **Submit**: every line on a PO line or a machine (bills only for machines in the tool); a PO line with no machine needs one chosen unless its PO is a stock PO. Adds each line's qty to its PO line's billed qty (PO → Part billed / Billed) and the bill no. to its invoice numbers; duplicate bill no. from the same supplier refused. **Cancel** takes the quantities back off; **Discard** drops an unsubmitted upload.
 
+## Stock (Manu, 3 Dec 2026)
+
+Parts only: lines of Spare Part and Electronics POs, and of Chemical / General Goods POs with "Add to stock" ticked. Per plant. Code: `services/stock.js`; collections `mt_stock_moves` (signed qty) and `mt_grns`.
+
+- **In: goods receipt** (`POST /stock/receipts`, admin): against a stock PO, line by line, never more than still to come; makes `GR-PAN-0001`, puts the parts in stock (rate = the PO line's), raises the PO line's received qty. Cancelling a receipt is refused while its parts are issued.
+- **Out: issue against a ticket** (`POST /stock/issues`; admin, coordinator, plant head, engineer, stores): from stock in the ticket's plant, never more than in stock; records the ticket's machine and notes it on the ticket's timeline (`parts`). "Back to stock" undoes it.
+- **Opening count** (`POST /stock/opening`, admin): from 3 Dec 2026; a name not on the parts list adds a part. **Correction** (`POST /stock/adjust`, admin): + or − with a reason. A balance never goes below zero.
+- **Register** (`GET /stock`, `GET /stock.xlsx`): per part for the period: opening (balance before it, plus opening counts in it), in, out, adjust, closing. **Ledger** (`GET /stock/items/:code?plant`): every move with the balance after it.
+- Permissions: `viewStock` (admin, management, coordinator, plant head, engineer, stores), `issueStock`, `manageStock` (admin).
+
 ## The register sheet
 
 `GET /sheet` gives every register machine (with its asset ID) plus every ERP machine not yet in the register (no ID; department and type guessed; old Tangra machines and "Outsource" with Load = N). On upload:
@@ -154,7 +164,7 @@ The reading and matching only save typing (Manu): on the review page the admin c
 
 ## Mongo collections (database `MAINT_DB_NAME`)
 
-Purchase orders add `mt_suppliers`, `mt_items` (parts list), `mt_pos` and `mt_bills`.
+Purchase orders add `mt_suppliers`, `mt_items` (parts list), `mt_pos`, `mt_bills`, `mt_stock_moves` and `mt_grns`.
 
 
 `mt_machines`, `mt_departments`, `mt_machine_types`, `mt_users`, `mt_counters` (asset ID and ticket sequences), `mt_audit` (every change, with field-by-field before/after), `mt_tickets`, `mt_wa_outbox` (the WhatsApp messages: new and closed tickets to the groups, assignments to engineers, and whether each went out).
