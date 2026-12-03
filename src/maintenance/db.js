@@ -399,6 +399,60 @@ billSchema.index({ supplierId: 1, billKey: 1 });
 billSchema.index({ 'lines.map.poNo': 1 });
 billSchema.index({ 'lines.map.assetId': 1 });
 
+// ── stock ───────────────────────────────────────────────────────────────
+
+/**
+ * One movement of a part in a plant's store. qty is signed: opening and in
+ * add, out takes away, adjust either way. A part's balance is the sum of its
+ * moves not cancelled.
+ */
+const stockMoveSchema = new Schema({
+	plant: { type: String, enum: PLANT_CODES, required: true },
+	itemCode: { type: String, required: true },
+	itemName: { type: String, default: '' },
+	unit: { type: String, default: '' },
+	date: { type: String, required: true },
+	kind: { type: String, enum: ['opening', 'in', 'out', 'adjust'], required: true },
+	qty: { type: Number, required: true },
+	/** in: the goods receipt and PO line it came on. */
+	grnNo: { type: String, default: '' },
+	poNo: { type: String, default: '' },
+	poLine: { type: Number, default: null },
+	supplierName: { type: String, default: '' },
+	rate: { type: Number, default: null },
+	/** out: the ticket and machine it was used on. */
+	ticketNo: { type: String, default: '' },
+	assetId: { type: String, default: '' },
+	machineName: { type: String, default: '' },
+	note: { type: String, default: '' },
+	by: actor,
+	cancelled: { type: Boolean, default: false },
+	cancelledAt: { type: Date, default: null },
+	cancelledBy: actor,
+	cancelReason: { type: String, default: '' },
+}, { timestamps: true, collection: 'mt_stock_moves' });
+stockMoveSchema.index({ plant: 1, itemCode: 1, date: 1 });
+stockMoveSchema.index({ ticketNo: 1 });
+stockMoveSchema.index({ grnNo: 1 });
+
+/** A goods receipt: what arrived against a stock PO, line by line. */
+const grnSchema = new Schema({
+	grnNo: { type: String, required: true, unique: true },
+	plant: { type: String, enum: PLANT_CODES, required: true },
+	date: { type: String, required: true },
+	poNo: { type: String, required: true },
+	supplierName: { type: String, default: '' },
+	challanNo: { type: String, default: '' },
+	note: { type: String, default: '' },
+	lines: { type: [new Schema({ poLine: Number, itemCode: String, itemName: String, qty: Number, unit: String }, { _id: false })], default: [] },
+	by: actor,
+	cancelled: { type: Boolean, default: false },
+	cancelledAt: { type: Date, default: null },
+	cancelledBy: actor,
+	cancelReason: { type: String, default: '' },
+}, { timestamps: true, collection: 'mt_grns' });
+grnSchema.index({ poNo: 1 });
+
 export let Machine = null;
 export let Ticket = null;
 export let WaOutbox = null;
@@ -411,6 +465,8 @@ export let Supplier = null;
 export let Item = null;
 export let PurchaseOrder = null;
 export let Bill = null;
+export let StockMove = null;
+export let Grn = null;
 
 let connection = null;
 let connecting = null;
@@ -447,7 +503,9 @@ export async function ready() {
 		Item = connection.model('MtItem', itemSchema);
 		PurchaseOrder = connection.model('MtPurchaseOrder', poSchema);
 		Bill = connection.model('MtBill', billSchema);
-		await Promise.all([Machine, Department, MachineType, User, Counter, Audit, Ticket, WaOutbox, Supplier, Item, PurchaseOrder, Bill].map((m) => m.init()));
+		StockMove = connection.model('MtStockMove', stockMoveSchema);
+		Grn = connection.model('MtGrn', grnSchema);
+		await Promise.all([Machine, Department, MachineType, User, Counter, Audit, Ticket, WaOutbox, Supplier, Item, PurchaseOrder, Bill, StockMove, Grn].map((m) => m.init()));
 		await seedDefaults();
 	})();
 	try {

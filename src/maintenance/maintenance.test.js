@@ -14,6 +14,7 @@ import { buildPoPdf, poDate } from './services/po-pdf.js';
 import { PDFDocument, PDFName } from 'pdf-lib';
 import { decideMatches, billChecks } from './services/bill-ai.js';
 import { billKeyOf } from './services/bills.js';
+import { registerRows, monthOf } from './services/stock.js';
 
 test('asset IDs are PLANT-DEPT-NNN and match the pattern', () => {
 	assert.equal(formatAssetId('PAN', 'PRT', 1), 'PAN-PRT-001');
@@ -631,4 +632,26 @@ test('bill sums: lines, charges and taxes against the total', () => {
 	assert.equal(off.totalOk, false);
 	assert.equal(off.badLines, 1);
 	assert.equal(billKeyOf(' al/26-27 / 0120 '), 'AL26270120');
+});
+
+// ── stock ───────────────────────────────────────────────────────────────
+
+test('stock register: opening, in, out, adjust, closing per part for a period', () => {
+	const m = (itemCode, date, kind, qty, cancelled = false) => ({ itemCode, itemName: itemCode, unit: 'Nos', date, kind, qty, cancelled });
+	const rows = registerRows([
+		m('IT-0001', '2026-12-03', 'opening', 10),
+		m('IT-0001', '2026-12-05', 'in', 5),
+		m('IT-0001', '2026-12-06', 'out', -3),
+		m('IT-0001', '2026-12-07', 'out', -1, true),
+		m('IT-0001', '2027-01-02', 'out', -2),
+		m('IT-0002', '2026-11-20', 'in', 4),
+		m('IT-0002', '2026-12-10', 'adjust', -1),
+	], '2026-12-01', '2026-12-31');
+	const a = rows.find((r) => r.itemCode === 'IT-0001');
+	const b = rows.find((r) => r.itemCode === 'IT-0002');
+	assert.deepEqual([a.opening, a.in, a.out, a.adjust, a.closing], [10, 5, 3, 0, 12], 'cancelled and later moves left out');
+	assert.deepEqual([b.opening, b.in, b.out, b.adjust, b.closing], [4, 0, 0, -1, 3], 'November stock is December\'s opening');
+	const jan = registerRows([m('IT-0001', '2026-12-03', 'opening', 10), m('IT-0001', '2026-12-06', 'out', -3), m('IT-0001', '2027-01-02', 'out', -2)], '2027-01-01', '2027-01-31')[0];
+	assert.deepEqual([jan.opening, jan.out, jan.closing], [7, 2, 5]);
+	assert.deepEqual(monthOf('2027-02-14'), { from: '2027-02-01', to: '2027-02-28' });
 });
