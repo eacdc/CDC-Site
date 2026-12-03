@@ -177,8 +177,11 @@
    * on the floor and on open POs, counted separately. Any client's tag counts.
    * Approval is needed when the free stock physically on the floor covers what
    * is being ordered; stock still on order is shown but never triggers it
-   * (Manu, 23 Nov 2026).
+   * (Manu, 23 Nov 2026). A line of APPROVAL_MIN_KG or less never needs it
+   * (Manu, 3 Dec 2026: "only if ordering qty is more than 500 kg").
    */
+  var APPROVAL_MIN_KG = 500;
+
   function bufferCheck(orderKg, stockRows) {
     var floorFree = 0;
     var onOrderFree = 0;
@@ -194,7 +197,7 @@
     return {
       floorFree: floorFree,
       onOrderFree: onOrderFree,
-      needsApproval: kg > 0 && floorFree >= kg,
+      needsApproval: kg > APPROVAL_MIN_KG && floorFree >= kg,
     };
   }
 
@@ -299,6 +302,7 @@
     convertRate: convertRate,
     rateChecks: rateChecks,
     bufferCheck: bufferCheck,
+    APPROVAL_MIN_KG: APPROVAL_MIN_KG,
     topFloorStock: topFloorStock,
     totals: totals,
     amountInWords: amountInWords,

@@ -278,21 +278,24 @@ export async function poSuppliers(site, { today = new Date() } = {}) {
 }
 
 /**
- * Items for the "Add item" search. Without search text: those bought - from
- * `supplierLedgerId` when given - within LAST_PAID_CAP_DAYS. With text: also
- * any active ERP item that matches, since an item never bought can be
- * ordered too. Bought ones come first, each with the last rate paid to that
- * supplier when one was given.
+ * Rows for the "Add item" table: one per item and supplier it was bought
+ * from within LAST_PAID_CAP_DAYS, with that supplier's last rate and date.
+ * With `supplierLedgerId`, only that supplier's rows unless `allSuppliers`.
+ * With search text, also every active ERP item that matches, on a row with
+ * no supplier when no row above holds it, since an item never bought can be
+ * ordered too. Rows of the chosen supplier come first, then by item name.
  */
-export async function poItems(site, { q = '', supplierLedgerId = null, limit = 100 } = {}) {
+export async function poItems(site, { q = '', supplierLedgerId = null, allSuppliers = false, limit = 1500 } = {}) {
   assertSite(site);
   const term = String(q || '').trim();
   const wanted = supplierLedgerId != null ? Number(supplierLedgerId) : null;
+  const onlyWanted = wanted != null && !allSuppliers;
   const [bought, found] = await Promise.all([
     LAST_PAID_CAP_DAYS > 0 ? query(site, `
       WITH L AS (
-        SELECT ITD.ItemID, ITD.PurchaseRate, ITD.PurchaseUnit,
-               ROW_NUMBER() OVER (PARTITION BY ITD.ItemID ORDER BY ITM.VoucherDate DESC, ITD.TransactionDetailID DESC) AS rn
+        SELECT ITD.ItemID, ITM.LedgerID, ITD.PurchaseRate, ITD.PurchaseUnit, ITM.VoucherDate,
+               ROW_NUMBER() OVER (PARTITION BY ITD.ItemID, ITM.LedgerID
+                                  ORDER BY ITM.VoucherDate DESC, ITD.TransactionDetailID DESC) AS rn
         FROM ItemTransactionDetail ITD
         JOIN ItemTransactionMain ITM ON ITM.TransactionID = ITD.TransactionID AND ITM.VoucherID = @po
         JOIN ItemMaster IM ON IM.ItemID = ITD.ItemID AND IM.CompanyID = ITD.CompanyID
@@ -301,42 +304,67 @@ export async function poItems(site, { q = '', supplierLedgerId = null, limit = 1
           AND ISNULL(ITM.IsDeletedTransaction,0) = 0
           AND ISNULL(ITD.IsDeletedTransaction,0) = 0
           AND ISNULL(ITD.IsCancelled,0) = 0
-          ${wanted != null ? 'AND ITM.LedgerID = @ledgerId' : ''}
+          ${onlyWanted ? 'AND ITM.LedgerID = @ledgerId' : ''}
           ${term ? 'AND (IM.ItemName LIKE @like OR IM.ItemCode LIKE @like)' : ''}
       )
-      SELECT TOP 300 ItemID, PurchaseRate, PurchaseUnit FROM L WHERE rn = 1
+      SELECT TOP (@limit) L.ItemID, L.LedgerID, LM.LedgerName, L.PurchaseRate, L.PurchaseUnit, L.VoucherDate
+      FROM L
+      LEFT JOIN LedgerMaster LM ON LM.LedgerID = L.LedgerID AND LM.CompanyID = @companyId
+      WHERE L.rn = 1
+      ORDER BY L.VoucherDate DESC
     `, {
       po: VOUCHER.PURCHASE_ORDER,
       companyId: COMPANY_ID,
       days: { type: sql.Int, value: LAST_PAID_CAP_DAYS },
       ledgerId: { type: sql.BigInt, value: wanted },
       like: `%${term}%`,
+      limit: { type: sql.Int, value: limit },
     }) : [],
     term ? searchItems(site, term, { limit: 200 }) : [],
   ]);
 
-  const lastPaid = new Map(bought.map((r) => [Number(r.ItemID), r]));
-  const ids = [...new Set([...lastPaid.keys(), ...found.map((r) => Number(r.ItemID))])];
+  const ids = [...new Set([...bought.map((r) => Number(r.ItemID)), ...found.map((r) => Number(r.ItemID))])];
   if (!ids.length) return [];
-
   const [items, hsn] = await Promise.all([getItems(site, ids), hsnForItems(site, ids)]);
+  const itemRow = (id) => items.get(id) || items.get(String(id));
+
   const out = [];
-  for (const id of ids) {
-    const row = items.get(id) || items.get(String(id));
+  const withRow = new Set();
+  for (const r of bought) {
+    const row = itemRow(Number(r.ItemID));
     if (!row) continue;
-    const paid = lastPaid.get(id);
+    withRow.add(Number(r.ItemID));
     out.push({
-      ...toPoItem(row, hsn.get(row.ItemID) || hsn.get(String(row.ItemID))),
-      bought: Boolean(paid),
-      // From this supplier; only when a supplier was given.
-      lastPaidRate: paid && wanted != null
-        ? { rate: Math.round(Number(paid.PurchaseRate) * 10000) / 10000, unit: String(paid.PurchaseUnit || '').trim() }
-        : null,
+      ...addItemRow(row, hsn),
+      bought: true,
+      supplierLedgerId: Number(r.LedgerID),
+      supplierName: r.LedgerName || null,
+      lastPaidRate: { rate: Math.round(Number(r.PurchaseRate) * 10000) / 10000, unit: String(r.PurchaseUnit || '').trim() },
+      lastPaidDate: r.VoucherDate || null,
     });
   }
-  return out
-    .sort((a, b) => (Number(b.bought) - Number(a.bought)) || a.itemName.localeCompare(b.itemName))
-    .slice(0, limit);
+  for (const r of found) {
+    const id = Number(r.ItemID);
+    if (withRow.has(id)) continue;
+    const row = itemRow(id);
+    if (!row) continue;
+    withRow.add(id);
+    out.push({ ...addItemRow(row, hsn), bought: false, supplierLedgerId: null, supplierName: null, lastPaidRate: null, lastPaidDate: null });
+  }
+  return out.sort((a, b) =>
+    (Number(b.supplierLedgerId === wanted && wanted != null) - Number(a.supplierLedgerId === wanted && wanted != null))
+    || (Number(b.bought) - Number(a.bought))
+    || a.itemName.localeCompare(b.itemName)
+    || String(a.supplierName || '').localeCompare(String(b.supplierName || '')));
+}
+
+/** An item for the "Add item" table: what a PO line needs plus its spec columns. */
+function addItemRow(row, hsn) {
+  return {
+    ...toPoItem(row, hsn.get(row.ItemID) || hsn.get(String(row.ItemID))),
+    quality: String(row.Quality || '').trim() || null,
+    mill: String(row.Manufecturer || '').trim() || null,
+  };
 }
 
 // ── one line: item, prices, last paid, stock ────────────────────────────────

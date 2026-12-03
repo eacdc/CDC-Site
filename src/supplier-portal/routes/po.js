@@ -8,7 +8,10 @@
  *                                      ({ ..., dryRun: true } returns the rows it would write)
  *   GET  /po/requisitions              PREQ lines not yet fully on a PO
  *   GET  /po/suppliers                 suppliers with a PO since last April, as ERP ledgers
- *   GET  /po/items?q=&supplierLedgerId=  items bought lately, and any ERP item matching q
+ *   GET  /po/items?q=&supplierLedgerId=&allSuppliers=1  a row per item and supplier bought from in the
+ *                                      past year (only that supplier's unless allSuppliers), and any ERP item matching q
+ *   GET  /po/item-form                 every item group's fields, for a new item
+ *   POST /po/items                     { groupId, values: { Field: value }, dryRun? }: a new item in ItemMaster
  *   GET  /po/items/:itemId/context?clientId=   last paid rates and buffer stock for a line
  *
  *   GET  /po/orders?from=&to=          POs in a date range, from the ERP and the tool
@@ -37,6 +40,7 @@ import {
 } from '../services/po.js';
 import { reqLinesHeldByTool } from '../services/po-save.js';
 import { pendingIndents, createPreq } from '../services/preq.js';
+import { itemForm, createItem } from '../services/item-create.js';
 import {
   actorOf, createOrder, getOrder, approvalQueue, approveOrder, retrySave, cancelOrder,
   approvalImageKey, listOrders, editOrder,
@@ -82,8 +86,25 @@ router.get('/suppliers', async (req, res, next) => {
 router.get('/items', async (req, res, next) => {
   try {
     const supplierLedgerId = req.query.supplierLedgerId ? Number(req.query.supplierLedgerId) : null;
-    res.json({ items: await poItems(req.sp.site, { q: req.query.q || '', supplierLedgerId }) });
+    const allSuppliers = req.query.allSuppliers === '1' || req.query.allSuppliers === 'true';
+    res.json({ items: await poItems(req.sp.site, { q: req.query.q || '', supplierLedgerId, allSuppliers }) });
   } catch (err) { next(err); }
+});
+
+// A new item in ItemMaster: the fields of every group, then the save.
+router.get('/item-form', async (req, res, next) => {
+  try {
+    const form = await itemForm(req.sp.site);
+    res.json({ groups: form.groups, hsn: form.hsn });
+  } catch (err) { next(err); }
+});
+
+router.post('/items', async (req, res, next) => {
+  try {
+    const result = await createItem(req.sp.site, req.body || {}, actorOf(req));
+    if (result.dryRun) return res.json(result);
+    return res.status(201).json({ item: result });
+  } catch (err) { sendError(res, next, err); }
 });
 
 router.get('/items/:itemId/context', async (req, res, next) => {
