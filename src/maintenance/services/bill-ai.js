@@ -20,8 +20,13 @@ export const SURE = 95;
 
 const model = () => envModel(['MAINT_BILL_MODEL'], MODELS.strong);
 
-const str = { type: ['string', 'null'] };
-const num = { type: ['number', 'null'] };
+/*
+  The API compiles at most 16 nullable (union-typed) fields per schema, and
+  a bill has more, so nothing here is nullable: "" and 0 stand for "not
+  printed" and are read back that way.
+*/
+const str = { type: 'string' };
+const num = { type: 'number' };
 
 const BILL_SCHEMA = {
 	type: 'object',
@@ -67,8 +72,8 @@ Copy what is printed; do not work anything out or correct it.
 - lines: one per item or service row of the bill's item table, in order. description: the item text in full, with any part number. qty, rate, amount: numbers without commas or currency signs; amount is the row's value before GST. gstRate: the row's total GST % (18 for 9% CGST + 9% SGST) if printed.
 - Freight, courier, packing and forwarding, discount and round-off go in their own fields, not in lines, even when printed as rows of the item table. Charges that fit none of these go in otherCharges.
 - cgst, sgst, igst: the tax amounts. total: the grand total payable.
-- machineHint: a machine named for that row or for the whole bill (make, model, serial, "for Heidelberg CD 102"), else null.
-- Anything not printed or not readable is null. notes: anything a person checking the bill should know (a page missing, a figure unreadable, totals that do not add up), else null.`;
+- machineHint: a machine named for that row or for the whole bill (make, model, serial, "for Heidelberg CD 102"), else "".
+- Anything not printed or not readable: "" for text, 0 for numbers. notes: anything a person checking the bill should know (a page missing, a figure unreadable, totals that do not add up), else "".`;
 
 /** The bill's pages, read. `files`: [{ buffer, type }] or [{ url, type }] (a signed storage link). */
 export async function readBill(files) {
@@ -94,7 +99,7 @@ const MATCH_SCHEMA = {
 				additionalProperties: false,
 				required: ['line', 'poNo', 'poLine', 'assetId', 'confidence', 'reason'],
 				properties: {
-					line: { type: 'integer' }, poNo: str, poLine: { type: ['integer', 'null'] }, assetId: str,
+					line: { type: 'integer' }, poNo: str, poLine: { type: 'integer' }, assetId: str,
 					confidence: { type: 'number' }, reason: { type: 'string' },
 				},
 			},
@@ -107,9 +112,10 @@ const MATCH_SYSTEM = `You match the lines of a supplier's bill to what CDC Print
 For each bill line give either the purchase order line it bills (poNo and poLine), or, when no PO line is for it, the machine it is for (assetId), or neither.
 - Try the PO lines first. A PO line matches when it is the same item or service: the same part (part numbers agree when both show one), the same job. Wording differs between a PO and a bill; quantities may be part of what was ordered; rates should be close.
 - Use a machine only when no PO line fits, and only when the line or the bill names it or it can only be for one machine (the make and model on the line or bill, a part that fits only one machine listed).
-- A PO line listed with no machine (machine: null) needs one: when you give such a PO line, also give its machine (assetId) if the bill line or the bill names it; otherwise leave assetId null. A PO line "for stock" needs none.
+- A PO line listed with no machine (machine: null) needs one: when you give such a PO line, also give its machine (assetId) if the bill line or the bill names it and you are sure which one it is; otherwise assetId "" and a person picks it. A PO line "for stock" needs none. This machine is extra: it does not change the confidence of the PO line match.
 - Never invent a PO, line or machine: use only the ones listed. One PO line can take several bill lines only if the quantities allow it.
-- confidence: 0 to 100, how likely your answer is right. 95 or more only when you are sure: a person checking it would agree without hesitation. When unsure, give your best guess with a lower confidence; when there is nothing to go on, return nulls with confidence 0.
+- Fields not used: poNo "", poLine 0, assetId "".
+- confidence: 0 to 100, how likely the PO line (or, without one, the machine) you chose is the right one. 95 or more only when you are sure: a person checking it would agree without hesitation. When unsure, give your best guess with a lower confidence; when there is nothing to go on, return empty fields with confidence 0.
 - reason: a short sentence a person can check (which words, part number or machine name matched).`;
 
 /**

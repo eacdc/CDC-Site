@@ -169,7 +169,7 @@ async function runRead(billId, files) {
 		b.aiNotes = r.notes || '';
 		const lines = (r.lines || []).map((l, i) => ({
 			lineNo: i + 1, description: l.description || '', hsn: l.hsn || '', qty: n(l.qty), unit: l.unit || '', rate: n(l.rate),
-			amount: n(l.amount) || Math.round(n(l.qty) * n(l.rate) * 100) / 100, gstRate: l.gstRate ?? null, machineHint: l.machineHint || '',
+			amount: n(l.amount) || Math.round(n(l.qty) * n(l.rate) * 100) / 100, gstRate: n(l.gstRate) || null, machineHint: l.machineHint || '',
 		}));
 
 		// Matching: the supplier's pending PO lines first, then the plant's machines.
