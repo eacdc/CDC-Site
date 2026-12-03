@@ -686,3 +686,32 @@ test('stock register: opening, in, out, adjust, closing per part for a period', 
 	assert.deepEqual([jan.opening, jan.out, jan.closing], [7, 2, 5]);
 	assert.deepEqual(monthOf('2027-02-14'), { from: '2027-02-01', to: '2027-02-28' });
 });
+
+// ── a bill as one PDF ──
+
+test('bill PDF: the mapping page, then each photo on its own page; a bad file gets a note', async () => {
+	const { buildBillPdf } = await import('./services/bill-pdf.js');
+	const { default: sharp } = await import('sharp');
+	const { PDFDocument } = await import('pdf-lib');
+	const tall = await sharp({ create: { width: 600, height: 900, channels: 3, background: '#fff' } }).png().toBuffer();
+	const wide = await sharp({ create: { width: 900, height: 500, channels: 3, background: '#eee' } }).webp().toBuffer();
+	const bill = {
+		billId: 'BL-PAN-0099', plantName: 'Panchla', status: 'submitted', supplierName: 'Test Supplier', billNo: 'T/1', billDate: '2026-12-01', currency: 'INR', total: 1180,
+		submittedBy: 'Akash', submittedAt: new Date(), grnNos: ['GR-PAN-0009'], supplier: { gstin: '19AAAAA0000A1Z5' },
+		lines: [
+			{ lineNo: 1, description: 'Bearing 6205', qty: 2, unit: 'NOS', rate: 500, discPct: 0, amount: 1000, map: { kind: 'po', poNo: 'PO/CDC-K/1/26-27', poLine: 1, assetId: 'PAN-PRT-001', machineName: 'Heidelberg' } },
+			{ lineNo: 2, description: 'Not mapped line', qty: 1, unit: '', rate: 0, amount: 0, map: null },
+		],
+		igst: 180, checks: { lineSum: 1000 },
+	};
+	const pdf = await buildBillPdf(bill, [
+		{ name: 'p1.png', type: 'image/png', buffer: tall },
+		{ name: 'p2.webp', type: 'image/webp', buffer: wide },
+		{ name: 'broken.jpg', type: 'image/jpeg', buffer: Buffer.from('not an image') },
+	]);
+	const doc = await PDFDocument.load(pdf);
+	assert.equal(doc.getPageCount(), 4, 'mapping page + 2 photos + a note for the bad file');
+	const [, p1, p2] = doc.getPages();
+	assert.ok(p1.getHeight() > p1.getWidth(), 'a tall photo on a portrait page');
+	assert.ok(p2.getWidth() > p2.getHeight(), 'a wide photo on a landscape page');
+});
