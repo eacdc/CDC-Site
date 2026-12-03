@@ -176,27 +176,33 @@ export const PIN_MAX_TRIES = 5;
 export const PIN_LOCK_MINUTES = 15;
 
 /**
- * Purchase order types (Manu, 3 Dec 2026). `stock`: its lines are parts from
- * the parts list, counted in stock (opening, in, out, closing) once received.
- * Which types keep stock is my reading of "physical parts", to be confirmed.
+ * Purchase order types (Manu, 3 Dec 2026; Electrical and Electronics are one
+ * type, Electronics). `stock` says whether its lines are parts kept in stock
+ * (picked from the parts list, counted opening / in / out / closing once
+ * received): 'always' (Spare Part, Electronics), 'optional' (Chemical,
+ * General Goods: an "Add to stock" tick on the PO, off by default) or ''.
  */
 export const PO_TYPES = [
-	{ code: 'Machine', stock: false },
-	{ code: 'Spare Part', stock: true },
-	{ code: 'Repairing Charge', stock: false },
-	{ code: 'Electrical', stock: true },
-	{ code: 'Electronics', stock: true },
-	{ code: 'Courier & Freight Charge', stock: false },
-	{ code: 'Chemical', stock: false },
-	{ code: 'Piping & Fittings', stock: true },
-	{ code: 'General Goods', stock: false },
-	{ code: 'Engineer Service Charge', stock: false },
-	{ code: 'Misc. Expenses', stock: false },
+	{ code: 'Machine', stock: '' },
+	{ code: 'Spare Part', stock: 'always' },
+	{ code: 'Repairing Charge', stock: '' },
+	{ code: 'Electronics', stock: 'always' },
+	{ code: 'Courier & Freight Charge', stock: '' },
+	{ code: 'Chemical', stock: 'optional' },
+	{ code: 'Piping & Fittings', stock: '' },
+	{ code: 'General Goods', stock: 'optional' },
+	{ code: 'Engineer Service Charge', stock: '' },
+	{ code: 'Misc. Expenses', stock: '' },
 ];
 export const PO_TYPE_CODES = PO_TYPES.map((t) => t.code);
-export function poTypeKeepsStock(type) {
-	return Boolean(PO_TYPES.find((t) => t.code === type)?.stock);
+/** Whether a PO of this type (with its "Add to stock" tick) puts its lines in stock. */
+export function poTypeKeepsStock(type, addToStock = false) {
+	const stock = PO_TYPES.find((t) => t.code === type)?.stock;
+	return stock === 'always' || (stock === 'optional' && Boolean(addToStock));
 }
+
+/** POs are in rupees, or in US dollars for a supplier abroad (no GST): the register's PO Format USD. */
+export const PO_CURRENCIES = ['INR', 'USD'];
 
 /** The company as printed at the top of every PO (from PO/CDC-K/298/26-27). */
 export const PO_COMPANY = {
@@ -208,7 +214,6 @@ export const PO_COMPANY = {
  * Per plant: the PO number series (PO/CDC-K/298/26-27), the header lines and
  * GSTIN, the state (CGST + SGST for a supplier in it, IGST otherwise) and the
  * bill-to / ship-to addresses to choose from (the register's Bill-Ship sheet).
- * Ahmedabad is off until its GSTIN and addresses are given.
  */
 export const PO_PLANTS = {
 	PAN: {
@@ -239,15 +244,26 @@ export const PO_PLANTS = {
 		billTo: 'TANGRA',
 		shipTo: 'PANCHLA',
 	},
+	/** From the Ahmedabad ERP's CompanyMaster / DeliveryAddresses (3 Dec 2026). */
 	AHM: {
 		series: 'CDC-A',
-		ready: false,
-		header: [],
-		gstin: '',
+		ready: true,
+		header: [
+			'Regd Off - Tangra Industrial Estate - II ,45, Radhanath Chowdhury Road, Kolkata - 700015, India',
+			'Unit - Super Industrial Park, Plot No. : 46, 47, 52, 53, Village : Dhanvada, Taluka : Bavla, Ahmedabad - 382220, India',
+		],
+		gstin: '24AABCC2946B1Z8',
 		state: 'Gujarat',
 		stateCode: '24',
-		addresses: [],
-		billTo: '',
-		shipTo: '',
+		addresses: [
+			{
+				code: 'AHMEDABAD',
+				text: 'AHMEDABAD UNIT : CDC Printers Pvt. Ltd. Super Industrial Park, Plot No. : 46, 47, 52, 53, Village : Dhanvada, Taluka : Bavla, Ahmedabad - 382220, Gujarat',
+				mapLabel: '',
+				mapUrl: '',
+			},
+		],
+		billTo: 'AHMEDABAD',
+		shipTo: 'AHMEDABAD',
 	},
 };

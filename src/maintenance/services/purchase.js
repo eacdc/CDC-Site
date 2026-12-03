@@ -15,6 +15,7 @@
 import { ready, Supplier, Item, PurchaseOrder, Machine, Counter, nextSeq, audit } from '../db.js';
 import { ApiError } from '../errors.js';
 import { PLANTS, PO_PLANTS, PO_TYPES, poTypeKeepsStock } from '../config.js';
+
 import { assertPlant } from '../auth.js';
 import { fyOf, formatPoNo, poTotals, poStatus, gstSplit, nameKey } from './po-money.js';
 
@@ -94,6 +95,7 @@ export function presentPo(po, { full = false } = {}) {
 	const totals = poTotals(po);
 	const out = {
 		poNo: po.poNo, plant: po.plant, plantName: PLANTS[po.plant]?.name || po.plant, date: po.date, type: po.type || '',
+		currency: po.currency || 'INR', addToStock: Boolean(po.addToStock), keepsStock: poTypeKeepsStock(po.type, po.addToStock),
 		supplierId: po.supplierId || '', supplierName: po.supplier?.name || '', status: poStatus(po), source: po.source,
 		total: totals.total, lineCount: (po.lines || []).length,
 		machines: [...new Set((po.lines || []).map((l) => l.assetId).filter(Boolean))],
@@ -165,7 +167,7 @@ export async function poSetup(user) {
 		if (!p) continue;
 		const counter = await Counter.findById(`po:${code}:${fy}`).lean();
 		plants[code] = {
-			ready: p.ready, state: p.state, billTo: p.billTo, shipTo: p.shipTo,
+			name: PLANTS[code].name, ready: p.ready, state: p.state, billTo: p.billTo, shipTo: p.shipTo,
 			addresses: p.addresses.map((a) => ({ code: a.code, text: a.text })),
 			nextPoNo: p.ready ? formatPoNo(p.series, (counter?.seq || 0) + 1, fy) : '',
 		};
@@ -189,7 +191,9 @@ async function buildPo(user, body) {
 		if (!a) throw new ApiError(400, 'VALIDATION_FAILED', `Choose the ${what} address.`);
 		return a.text;
 	};
-	const stock = poTypeKeepsStock(body.type);
+	const stock = poTypeKeepsStock(body.type, body.addToStock);
+	const optional = PO_TYPES.find((t) => t.code === body.type)?.stock === 'optional';
+	const foreign = body.currency === 'USD';
 	const assetIds = [...new Set(body.lines.map((l) => l.assetId).filter(Boolean))];
 	const machines = new Map((await Machine.find({ assetId: { $in: assetIds } }, { assetId: 1, name: 1, plant: 1, retired: 1 }).lean()).map((m) => [m.assetId, m]));
 	const lines = [];
@@ -214,9 +218,10 @@ async function buildPo(user, body) {
 		}
 		lines.push(line);
 	}
-	const gst = gstSplit(body.gstRate, supplier.state, conf.state);
+	// A supplier abroad charges no GST.
+	const gst = foreign ? { cgst: 0, sgst: 0, igst: 0 } : gstSplit(body.gstRate, supplier.state, conf.state);
 	return {
-		plant: body.plant, date: body.date, type: body.type,
+		plant: body.plant, date: body.date, type: body.type, addToStock: optional && Boolean(body.addToStock), currency: foreign ? 'USD' : 'INR',
 		supplierId: String(supplier._id),
 		supplier: {
 			name: supplier.name, address1: supplier.address1, address2: supplier.address2, address3: supplier.address3,
@@ -241,7 +246,7 @@ export async function createPo(user, body) {
 	});
 	po.total = poTotals(po).total;
 	await po.save();
-	await audit({ user, entity: 'po', entityId: poNo, action: 'created', note: `${fields.supplier.name}; ${fields.lines.length} line(s); ₹${po.total}` });
+	await audit({ user, entity: 'po', entityId: poNo, action: 'created', note: `${fields.supplier.name}; ${fields.lines.length} line(s); ${po.currency} ${po.total}` });
 	return presentPo(po.toObject(), { full: true });
 }
 

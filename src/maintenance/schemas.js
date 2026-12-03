@@ -6,7 +6,7 @@
 import { z } from 'zod';
 import { ApiError } from './errors.js';
 import { normaliseMobile, isValidMobile } from './auth.js';
-import { PLANT_CODES, ROLE_CODES, CRITICALITY, KINDS, LANGUAGES, MANUAL_STATUSES, ASSET_ID_PATTERN, TICKET_TYPES, TICKET_TARGET_CODES, PO_TYPE_CODES } from './config.js';
+import { PLANT_CODES, ROLE_CODES, CRITICALITY, KINDS, LANGUAGES, MANUAL_STATUSES, ASSET_ID_PATTERN, TICKET_TYPES, TICKET_TARGET_CODES, PO_TYPE_CODES, PO_CURRENCIES } from './config.js';
 import { parsePoNo } from './services/po-money.js';
 import { isYmd, monthsBetween } from './services/pm-dates.js';
 
@@ -261,6 +261,8 @@ const poFields = z.object({
 	plant: z.enum(PLANT_CODES, { message: 'Choose a plant.' }),
 	date: z.iso.date({ message: 'Enter the PO date.' }),
 	type: z.enum(PO_TYPE_CODES, { message: 'Choose the PO type.' }),
+	addToStock: z.boolean().default(false),
+	currency: z.enum(PO_CURRENCIES).default('INR'),
 	supplierId: z.string().regex(/^[a-f0-9]{24}$/i, 'Choose a supplier from the list.'),
 	billTo: text(20).min(1, 'Choose the bill-to address.'),
 	shipTo: text(20).min(1, 'Choose the ship-to address.'),

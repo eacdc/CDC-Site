@@ -11,7 +11,7 @@
  */
 
 import mongoose from 'mongoose';
-import { mongoUri, dbName, PLANT_CODES, ROLE_CODES, STATUSES, CRITICALITY, KINDS, LANGUAGES, TICKET_TYPES, TICKET_STATUSES, PO_TYPE_CODES } from './config.js';
+import { mongoUri, dbName, PLANT_CODES, ROLE_CODES, STATUSES, CRITICALITY, KINDS, LANGUAGES, TICKET_TYPES, TICKET_STATUSES, PO_TYPE_CODES, PO_CURRENCIES } from './config.js';
 import { DEFAULT_DEPARTMENTS, DEFAULT_MACHINE_TYPES } from './seed.js';
 import { ApiError } from './errors.js';
 
@@ -283,6 +283,10 @@ export const poSchema = new Schema({
 	date: { type: String, required: true },
 	/** null on POs brought in from the register, which had no type. */
 	type: { type: String, enum: [...PO_TYPE_CODES, null], default: null },
+	/** Chemical / General Goods: put the lines in stock (other types: fixed by the type). */
+	addToStock: { type: Boolean, default: false },
+	/** INR, or USD for a supplier abroad (no GST). */
+	currency: { type: String, enum: PO_CURRENCIES, default: 'INR' },
 	supplierId: { type: String, default: '' },
 	/** The supplier as printed on this PO. */
 	supplier: {

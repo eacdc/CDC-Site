@@ -6,7 +6,9 @@
  * instructions and an empty signature box (signed by hand after printing).
  *
  * A4 portrait. Long POs run on to further pages, the table header repeated;
- * the sums and signature go on the last page.
+ * the sums and signature go on the last page. A USD PO (supplier abroad)
+ * reads as the register's PO Format USD: ZIP for PIN, its charge labels,
+ * "Other Reference", dollar grouping and "USD … " in words.
  */
 
 import { readFileSync, existsSync } from 'fs';
@@ -14,7 +16,7 @@ import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { PDFDocument, StandardFonts, rgb, PDFName, PDFString } from 'pdf-lib';
 import { PO_COMPANY, PO_PLANTS } from '../config.js';
-import { poTotals, rupeesInWords, inr, lineAmount } from './po-money.js';
+import { poTotals, amountInWords, money, lineAmount } from './po-money.js';
 import { latin1 } from './labels-pdf.js';
 
 const MM = 72 / 25.4;
@@ -82,6 +84,8 @@ export async function buildPoPdf(po) {
 	const logo = logoBytes ? await (logoBytes[0] === 0xff && logoBytes[1] === 0xd8 ? doc.embedJpg(logoBytes) : doc.embedPng(logoBytes)) : null;
 	const conf = PO_PLANTS[po.plant] || PO_PLANTS.PAN;
 	const t = poTotals(po);
+	const usd = po.currency === 'USD';
+	const fmt = (n) => money(n, po.currency);
 
 	let page;
 	let y; // mm from the top
@@ -171,7 +175,7 @@ export async function buildPoPdf(po) {
 	}
 	y += 1.5;
 	text(`City - ${s.city || ''}`, LEFT, y + 0.6, { font: f.b, size: 9 });
-	text(`PIN - ${s.pin || ''}`, COL_X[2], y + 0.6, { font: f.b, size: 9 });
+	text(`${usd ? 'ZIP' : 'PIN'} - ${s.pin || ''}`, COL_X[2], y + 0.6, { font: f.b, size: 9 });
 	text(`State - ${s.state || ''}`, COL_X[5], y + 0.6, { font: f.b, size: 9 });
 	y += 4.6;
 	text(`GSTIN - ${s.gstin || ''}`, LEFT, y + 0.6, { font: f.b, size: 9 });
@@ -221,8 +225,8 @@ export async function buildPoPdf(po) {
 			r.desc.forEach((d, j) => text(d, COL_X[1], top + j * 3.2, { size: 7.5 }));
 			text(qtyText(r.l.qty), COL_X[2], top, { size: 7.5, align: 'center', width: COLS[2] });
 			text(r.l.unit || '', COL_X[3], top, { size: 7.5, align: 'center', width: COLS[3] });
-			text(inr(r.l.rate), COL_X[4], top, { size: 7.5, align: 'right', width: COLS[4] });
-			text(inr(lineAmount(r.l)), COL_X[5], top, { size: 7.5, align: 'right', width: COLS[5] });
+			text(fmt(r.l.rate), COL_X[4], top, { size: 7.5, align: 'right', width: COLS[4] });
+			text(fmt(lineAmount(r.l)), COL_X[5], top, { size: 7.5, align: 'right', width: COLS[5] });
 			if (r.i === 0 && po.deliveryTerms) {
 				wrap(po.deliveryTerms, f.r, 7, COLS[6] - 2.4).slice(0, Math.floor(h / 3)).forEach((d, j) => text(d, COL_X[6], top + j * 3, { size: 7 }));
 			}
@@ -236,7 +240,7 @@ export async function buildPoPdf(po) {
 	hline(y, LEFT, LEFT + WIDTH, 0.8);
 	text('Total', LEFT, y + 1.2, { font: f.b, size: 10 });
 	text(qtyText(t.qty), COL_X[2], y + 1.2, { font: f.b, size: 10, align: 'center', width: COLS[2] });
-	text(inr(t.basic), COL_X[5], y + 1.2, { font: f.b, size: 10, align: 'right', width: COLS[5] });
+	text(fmt(t.basic), COL_X[5], y + 1.2, { font: f.b, size: 10, align: 'right', width: COLS[5] });
 	COL_X.slice(2, -1).forEach((x) => vline(x, y, y + ROW + 1, 0.4));
 	y += ROW + 1;
 	hline(y, LEFT, LEFT + WIDTH, 0.8);
@@ -245,10 +249,10 @@ export async function buildPoPdf(po) {
 	const sumsTop = y;
 	const pct = (n) => `${Number(n).toFixed(2)}%`;
 	const sums = [
-		['Total Basic', '', t.basic, true],
-		[t.discount ? 'Less: Discount' : '', '', t.discount, false],
-		[t.packing ? 'Packing Charges' : '', '', t.packing, false],
-		[t.freight ? 'Freight' : '', '', t.freight, false],
+		[usd ? 'Total' : 'Total Basic', '', t.basic, true],
+		[t.discount ? (usd ? 'Discount' : 'Less: Discount') : '', '', t.discount, false],
+		[t.packing ? (usd ? 'Packing & Forwarding Charges' : 'Packing Charges') : '', '', t.packing, false],
+		[t.freight ? (usd ? 'Freight Charges' : 'Freight') : '', '', t.freight, false],
 		[po.cgst ? 'CGST' : '', po.cgst ? pct(po.cgst) : '', t.cgst, false],
 		[po.sgst ? 'SGST' : '', po.sgst ? pct(po.sgst) : '', t.sgst, false],
 		[po.igst ? 'IGST' : '', po.igst ? pct(po.igst) : '', t.igst, false],
@@ -257,14 +261,14 @@ export async function buildPoPdf(po) {
 		if (label) {
 			text(label, COL_X[2], y + 1, { font: f.b, size: 9 });
 			if (rate) text(rate, COL_X[3], y + 1, { font: f.b, size: 9 });
-			text(inr(amount), COL_X[6], y + 1, { font: f.b, size: 9, align: 'right', width: COLS[6] });
+			text(fmt(amount), COL_X[6], y + 1, { font: f.b, size: 9, align: 'right', width: COLS[6] });
 		}
 		if (bold) hline(y + ROW, COL_X[2], LEFT + WIDTH, 0.4);
 		y += ROW;
 	}
 	hline(y, COL_X[2], LEFT + WIDTH, 0.6);
 	text('Total Amount', COL_X[2], y + 1, { font: f.b, size: 9 });
-	text(inr(t.total), COL_X[6], y + 1, { font: f.b, size: 9, align: 'right', width: COLS[6] });
+	text(fmt(t.total), COL_X[6], y + 1, { font: f.b, size: 9, align: 'right', width: COLS[6] });
 	y += ROW;
 	vline(COL_X[2], sumsTop, y, 0.6);
 	vline(COL_X[6], sumsTop, y, 0.4);
@@ -279,7 +283,7 @@ export async function buildPoPdf(po) {
 	}
 	ly = Math.max(ly + 4.2, sumsTop + ROW + 0.5);
 	hline(ly - 0.5, LEFT, COL_X[2], 0.4);
-	text('Other Terms :', LEFT, ly, { size: 8 });
+	text(usd ? 'Other Reference :' : 'Other Terms :', LEFT, ly, { size: 8 });
 	for (const part of wrap(po.otherTerms, f.r, 7.5, COL_X[2] - LEFT - 2.4)) {
 		ly += 3.4;
 		if (ly > y - 3) break;
@@ -288,7 +292,7 @@ export async function buildPoPdf(po) {
 	hline(y, LEFT, LEFT + WIDTH, 0.8);
 
 	// ── amount in words, instructions, signature ───────────────────────
-	text(rupeesInWords(t.total), LEFT, y + 1.6, { font: f.b, size: 10 });
+	text(amountInWords(t.total, po.currency), LEFT, y + 1.6, { font: f.b, size: 10 });
 	y += 7;
 	hline(y, LEFT, LEFT + WIDTH, 0.6);
 	y += 2.5;

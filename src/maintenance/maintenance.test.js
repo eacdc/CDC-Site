@@ -7,8 +7,8 @@ import { planImport, rowToBody, normaliseDate, parseSheet, departmentForErp, erp
 import { classifyErpMachine } from './services/erp.js';
 import { guessMachineType, DEFAULT_DEPARTMENTS, DEFAULT_MACHINE_TYPES } from './seed.js';
 import { ASSET_ID_PATTERN, can } from './config.js';
-import { PO_PLANTS } from './config.js';
-import { fyOf, formatPoNo, parsePoNo, poTotals, gstSplit, inr, rupeesInWords, poStatus } from './services/po-money.js';
+import { PO_PLANTS, PO_TYPE_CODES, poTypeKeepsStock } from './config.js';
+import { fyOf, formatPoNo, parsePoNo, poTotals, gstSplit, inr, usd, rupeesInWords, dollarsInWords, poStatus } from './services/po-money.js';
 import { parseRegister } from './services/po-import.js';
 import { buildPoPdf, poDate } from './services/po-pdf.js';
 import { PDFDocument, PDFName } from 'pdf-lib';
@@ -536,15 +536,17 @@ test('the register is read into suppliers and POs; invoiced lines count as bille
 		row({ 'PO No': 'PO/CDC-K/2/26-27', ITEM: 'PAD FOR THE CUTTER', Qty: 2, UoM: 'Pcs', Rate: 550 }),
 		row({ ITEM: 'SPARE PAD', Qty: 1, UoM: 'Pcs', Rate: 10 }),
 		row({ 'PO No': 'PO/CDC-K/3/26-27', 'PO DATE': 46113, SUPPLIER: 'Joy Pack (India) Pvt Ltd', STATE: 'Delhi', ITEM: 'Punching Roller', Qty: 4, UoM: 'Nos', Rate: 750, 'CGST Tax Rate': 0.09, 'SGST Tax Rate': 0.09 }),
+		row({ 'PO No': 'PO/CDC-K/202/26-27', 'PO DATE': 46274, SUPPLIER: 'RobotJet Co., Ltd', CITY: 'Beijing City', ITEM: 'Digital Book Edge Printer', Qty: 1, UoM: 'Set', Rate: 22000 }),
 		row({ 'PO No': 'PO/XYZ/1/26-27', 'PO DATE': 46113, SUPPLIER: 'X', ITEM: 'Y', Qty: 1, UoM: 'Nos', Rate: 1 }),
 	];
 	const wb = XLSX.utils.book_new();
 	XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(data), 'PO Data');
 	XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Client', 'ADDRESS1', 'ADDRESS2', 'ADDRESS3', 'CITY', 'STATE', 'PIN', 'GSTIN'], ['JSR INSTRUMENTS', '711/87', '', '', 'Haridwar', 'Uttarakhand', 247667, '05AAEFJ7572J2Z2']]), 'Supplier Master');
 	const r = parseRegister(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
-	assert.equal(r.suppliers.length, 2, 'JSR once (master and PO rows are the same supplier), Joy Pack');
+	assert.equal(r.suppliers.length, 3, 'JSR once (master and PO rows are the same supplier), Joy Pack, RobotJet');
 	assert.equal(r.suppliers.find((s) => /jsr/i.test(s.name)).gstin, '05AAEFJ7572J2Z2');
-	assert.deepEqual(r.pos.map((p) => p.poNo), ['PO/CDC-K/2/26-27', 'PO/CDC-K/3/26-27']);
+	assert.deepEqual(r.pos.map((p) => p.poNo), ['PO/CDC-K/2/26-27', 'PO/CDC-K/3/26-27', 'PO/CDC-K/202/26-27']);
+	assert.deepEqual(r.pos.map((p) => p.currency), ['INR', 'INR', 'USD'], 'no state, PIN, GSTIN or GST: a supplier abroad');
 	const p2 = r.pos[0];
 	assert.equal(p2.date, '2026-04-01');
 	assert.equal(p2.lines.length, 3, 'a row with a blank PO No belongs to the PO above');
@@ -565,4 +567,23 @@ test('the PO page builds, with the live-location links', async () => {
 	const many = { ...PO_298, lines: Array.from({ length: 45 }, (_, i) => ({ lineNo: i + 1, description: `Part ${i + 1} with a fairly long description that wraps onto a second line`, qty: 1, unit: 'Nos', rate: 10 })) };
 	assert.ok((await PDFDocument.load(await buildPoPdf(many))).getPageCount() >= 2, 'a long PO runs on to more pages');
 	assert.equal(poDate('2026-12-02'), '2-Dec-2026');
+});
+
+test('stock types: Spare Part and Electronics always, Chemical and General Goods when ticked', () => {
+	assert.ok(!PO_TYPE_CODES.includes('Electrical'), 'Electrical is part of Electronics');
+	assert.ok(poTypeKeepsStock('Spare Part') && poTypeKeepsStock('Electronics'));
+	assert.ok(!poTypeKeepsStock('Chemical') && poTypeKeepsStock('Chemical', true));
+	assert.ok(!poTypeKeepsStock('General Goods') && poTypeKeepsStock('General Goods', true));
+	assert.ok(!poTypeKeepsStock('Repairing Charge', true) && !poTypeKeepsStock('Piping & Fittings'));
+});
+
+test('a USD PO reads like the USD sheet of the register', async () => {
+	assert.equal(dollarsInWords(22000), 'USD Twenty Two Thousand');
+	assert.equal(dollarsInWords(1250300), 'USD One Million Two Hundred Fifty Thousand Three Hundred');
+	assert.equal(usd(1234567.5), '1,234,567.50');
+	const po = { ...PO_298, currency: 'USD', igst: 0, freight: 0, supplier: { name: 'RobotJet Co., Ltd', city: 'Beijing City' }, lines: [{ lineNo: 1, description: 'Digital Book Edge Printer', qty: 1, unit: 'Set', rate: 22000 }] };
+	assert.equal(poTotals(po).total, 22000);
+	assert.equal((await PDFDocument.load(await buildPoPdf(po))).getPageCount(), 1);
+	assert.equal(PO_PLANTS.AHM.gstin, '24AABCC2946B1Z8');
+	assert.ok(PO_PLANTS.AHM.ready && PO_PLANTS.AHM.addresses.length === 1);
 });

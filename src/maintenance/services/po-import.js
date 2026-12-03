@@ -125,8 +125,12 @@ export function parseRegister(buffer) {
 				city: str(r[c.city]), state: str(r[c.state]), pin: str(r[c.pin]).replace(/\.0$/, ''), gstin: str(r[c.gstin]).toUpperCase(),
 			};
 			addSupplier(supplier);
+			const gstRates = [c['cgst tax rate'], c['sgst tax rate'], c['igst tax rate']].map((k) => num(r[k]));
 			po = {
 				poNo, plant, fy: parsed.fy, seq: parsed.seq, date, supplier,
+				// The register keeps no currency: a supplier with no state, PIN or GSTIN
+				// and no GST is one abroad, printed on its USD sheet (PO 202, RobotJet).
+				currency: !supplier.state && !supplier.pin && !supplier.gstin && !gstRates.some(Boolean) ? 'USD' : 'INR',
 				billTo: str(r[c['bill to']]), shipTo: str(r[c['ship to']]),
 				discount: num(r[c.discount]), packing: num(r[c['packing charges']]), freight: num(r[c.freight]),
 				cgst: pct(r[c['cgst tax rate']]), sgst: pct(r[c['sgst tax rate']]), igst: pct(r[c['igst tax rate']]),

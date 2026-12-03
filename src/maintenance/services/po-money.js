@@ -91,6 +91,37 @@ export function rupeesInWords(amount) {
 	return `Rupees ${parts.join(' ')} Only`;
 }
 
+/** Whole dollars in words, as the register's USD sheet: 22000 → "USD Twenty Two Thousand". */
+export function dollarsInWords(amount) {
+	let n = Math.round(Math.abs(Number(amount) || 0));
+	if (!n) return 'USD Zero';
+	const parts = [];
+	for (const [size, name] of [[1e9, 'Billion'], [1e6, 'Million'], [1e3, 'Thousand']]) {
+		const k = Math.floor(n / size);
+		if (k) parts.push(`${upTo999(k)} ${name}`);
+		n %= size;
+	}
+	if (n) parts.push(upTo999(n));
+	return `USD ${parts.join(' ')}`;
+}
+
+/** The amount in words for the PO's currency. */
+export function amountInWords(amount, currency = 'INR') {
+	return currency === 'USD' ? dollarsInWords(amount) : rupeesInWords(amount);
+}
+
+/** International digit grouping with two decimals (for USD POs): 1234567.5 → "1,234,567.50". */
+export function usd(n) {
+	const v = round2(n);
+	const [whole, frac] = Math.abs(v).toFixed(2).split('.');
+	return `${v < 0 ? '-' : ''}${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${frac}`;
+}
+
+/** An amount grouped for the PO's currency. */
+export function money(n, currency = 'INR') {
+	return currency === 'USD' ? usd(n) : inr(n);
+}
+
 /** Indian digit grouping with two decimals: 1234567.5 → "12,34,567.50". */
 export function inr(n) {
 	const v = round2(n);
