@@ -325,12 +325,14 @@ test('targets: due at the end of the day in India, N days after assigning', () =
 	assert.equal(targetText('More than 7 days', null), 'More than 7 days');
 });
 
-test('assigning needs a person and a target; closing needs no note', () => {
+test('assigning needs a target; the person is checked by ticket type; closing needs no note', () => {
 	const id = '0123456789abcdef01234567';
 	assert.deepEqual(assignBody.parse({ userId: id, target: '3-days' }), { userId: id, target: '3-days' });
 	assert.equal(assignBody.safeParse({ userId: id }).success, false);
 	assert.equal(assignBody.safeParse({ userId: id, target: '2-days' }).success, false);
-	assert.equal(assignBody.safeParse({ target: 'same-day' }).success, false);
+	// No person: allowed by the body, refused by the service unless it is planned maintenance.
+	assert.deepEqual(assignBody.parse({ target: 'same-day' }), { userId: '', target: 'same-day' });
+	assert.equal(assignBody.safeParse({ userId: 'nobody', target: 'same-day' }).success, false);
 	assert.deepEqual(closeBody.parse({}), { note: '' });
 	assert.deepEqual(closeBody.parse({ note: ' Belt changed ' }), { note: 'Belt changed' });
 	assert.equal(fmtMinutes(90), '1 h 30 min');

@@ -201,7 +201,8 @@ export const publicReportBody = z.object({
 });
 
 export const assignBody = z.object({
-	userId: z.string().regex(/^[a-f0-9]{24}$/i, 'Choose who to assign it to.'),
+	/** '' only on a Planned maintenance ticket: just when it is to be done, nobody assigned. */
+	userId: z.union([z.literal(''), z.string().regex(/^[a-f0-9]{24}$/i, 'Choose who to assign it to.')]).default(''),
 	target: z.enum(TICKET_TARGET_CODES, { message: 'Choose when it should be done.' }),
 });
 export const closeBody = z.object({
