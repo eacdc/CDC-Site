@@ -343,7 +343,11 @@ export const receiveBody = z.object({
 });
 export const grnNoParam = z.object({ grnNo: z.string().trim().toUpperCase().regex(/^GR-(PAN|AHM)-\d{4,}$/, 'Not a goods receipt number.') });
 export const issueBody = z.object({
-	ticketNo: z.string().trim().toUpperCase().regex(/^TK-[A-Z]+-\d+$/, 'Not a ticket number.'),
+	/** Optional: without a ticket, the plant is needed, and a machine or a note. */
+	ticketNo: z.union([z.literal(''), z.string().trim().toUpperCase().regex(/^TK-[A-Z]+-\d+$/, 'Not a ticket number.')]).default(''),
+	plant: z.enum(PLANT_CODES).optional(),
+	assetId: z.union([z.literal(''), z.string().trim().toUpperCase().regex(ASSET_ID_PATTERN, 'Not a machine ID.')]).default(''),
+	issuedTo: optText(120).default(''),
 	itemCode,
 	qty: stockQty,
 	date: z.iso.date().optional(),
@@ -368,6 +372,12 @@ export const adjustBody = z.object({
 	reason: reason('the stock is corrected'),
 });
 export const moveIdParam = z.object({ id: z.string().regex(/^[a-f0-9]{24}$/i, 'Not a stock entry.') });
+export const openingImportBody = z.object({
+	plant: z.enum(PLANT_CODES, { message: 'Choose a plant.' }),
+	date: z.iso.date({ message: 'Enter the count date.' }),
+	fileBase64: z.string().min(10, 'Choose the filled count sheet.').max(20_000_000, 'The sheet is too large.'),
+	apply: z.boolean().default(false),
+});
 export const undoBody = z.object({ reason: reason('it is undone') });
 
 export function parse(schema, value) {

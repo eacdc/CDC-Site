@@ -424,10 +424,11 @@ const stockMoveSchema = new Schema({
 	poLine: { type: Number, default: null },
 	supplierName: { type: String, default: '' },
 	rate: { type: Number, default: null },
-	/** out: the ticket and machine it was used on. */
+	/** out: the ticket and machine it was used on (a ticket is optional: Manu, 3 Dec 2026), and who took it. */
 	ticketNo: { type: String, default: '' },
 	assetId: { type: String, default: '' },
 	machineName: { type: String, default: '' },
+	issuedTo: { type: String, default: '' },
 	note: { type: String, default: '' },
 	by: actor,
 	cancelled: { type: Boolean, default: false },

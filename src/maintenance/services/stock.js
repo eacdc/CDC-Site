@@ -10,7 +10,8 @@
  *            received quantity goes up. Submitting a bill makes one for its
  *            stock PO lines (a bill means the goods came); Receive goods is
  *            for goods that come before their bill.
- *   out      a part issued against a ticket: used on that ticket's machine
+ *   out      a part issued from the store: against a ticket (used on that
+ *            ticket's machine), or without one, for a machine or a purpose
  *   adjust   a correction after a count, with a reason
  *
  * A part's balance is the sum of its moves not cancelled, and can never go
@@ -19,7 +20,8 @@
  */
 
 import ExcelJS from 'exceljs';
-import { ready, StockMove, Grn, Item, PurchaseOrder, Ticket, nextSeq, audit } from '../db.js';
+import XLSX from 'xlsx';
+import { ready, StockMove, Grn, Item, PurchaseOrder, Ticket, Machine, nextSeq, audit } from '../db.js';
 import { ApiError } from '../errors.js';
 import { PLANTS, poTypeKeepsStock } from '../config.js';
 import { assertPlant } from '../auth.js';
@@ -81,7 +83,7 @@ function presentMove(m, balance) {
 	return {
 		id: String(m._id), plant: m.plant, itemCode: m.itemCode, itemName: m.itemName, unit: m.unit, date: m.date, kind: m.kind, qty: m.qty,
 		grnNo: m.grnNo || '', poNo: m.poNo || '', poLine: m.poLine ?? null, supplierName: m.supplierName || '', rate: m.rate ?? null,
-		ticketNo: m.ticketNo || '', assetId: m.assetId || '', machineName: m.machineName || '', note: m.note || '',
+		ticketNo: m.ticketNo || '', assetId: m.assetId || '', machineName: m.machineName || '', issuedTo: m.issuedTo || '', note: m.note || '',
 		by: m.by?.name || '', at: m.createdAt || null,
 		cancelled: Boolean(m.cancelled), cancelledBy: m.cancelledBy?.name || '', cancelReason: m.cancelReason || '',
 		...(balance !== undefined ? { balance } : {}),
@@ -108,6 +110,31 @@ async function partFor(user, { itemCode, name, unit }) {
 // ── the register and a part's ledger ────────────────────────────────────
 
 /**
+ * Quantity still to come per part and plant (Manu, 3 Dec 2026): on open
+ * stock POs, each line's quantity less what is received or billed (a bill
+ * means the goods came; the register's billed lines came before the tool).
+ * Returns Map "PLANT|IT-0001" → { qty, pos: [poNo] }.
+ */
+export async function incomingByItem(plants) {
+	const pos = await PurchaseOrder.find({ plant: { $in: plants }, closed: { $ne: true } }, { poNo: 1, plant: 1, type: 1, addToStock: 1, lines: 1 }).lean();
+	const out = new Map();
+	for (const po of pos) {
+		if (!poTypeKeepsStock(po.type, po.addToStock)) continue;
+		for (const l of po.lines) {
+			if (!l.itemCode) continue;
+			const left = r3((l.qty || 0) - Math.max(l.receivedQty || 0, l.billedQty || 0));
+			if (left <= 0) continue;
+			const k = `${po.plant}|${l.itemCode}`;
+			const x = out.get(k) || { qty: 0, pos: [] };
+			x.qty = r3(x.qty + left);
+			if (!x.pos.includes(po.poNo)) x.pos.push(po.poNo);
+			out.set(k, x);
+		}
+	}
+	return out;
+}
+
+/**
  * The stock register of a plant for a period (default: this month): one row
  * per part that has moved or is in stock. `all`: every part on the list,
  * stock or not.
@@ -117,15 +144,22 @@ export async function stockRegister(user, { plant, from, to, all = false } = {})
 	const plants = plantsFor(user, plant);
 	const span = from && to ? { from, to } : monthOf(todayIst());
 	const moves = await StockMove.find({ plant: { $in: plants }, cancelled: false, date: { $lte: span.to } }, { itemCode: 1, itemName: 1, unit: 1, date: 1, kind: 1, qty: 1, plant: 1 }).lean();
+	const incoming = await incomingByItem(plants);
 	const out = [];
 	for (const p of plants) {
 		const rows = registerRows(moves.filter((m) => m.plant === p), span.from, span.to);
 		for (const r of rows) out.push({ plant: p, plantName: PLANTS[p].name, ...r });
-		if (all) {
-			const have = new Set(rows.map((r) => r.itemCode));
-			const items = await Item.find({ code: { $nin: [...have] }, active: { $ne: false } }).lean();
-			for (const it of items) out.push({ plant: p, plantName: PLANTS[p].name, itemCode: it.code, itemName: it.name, unit: it.unit, opening: 0, in: 0, out: 0, adjust: 0, closing: 0, lastDate: '' });
-		}
+		// Parts with nothing in or out yet: every part (all), or those with something coming.
+		const have = new Set(rows.map((r) => r.itemCode));
+		const coming = [...incoming.keys()].filter((k) => k.startsWith(`${p}|`)).map((k) => k.split('|')[1]);
+		const extra = all ? { code: { $nin: [...have] }, active: { $ne: false } } : { code: { $in: coming.filter((c) => !have.has(c)) } };
+		const items = await Item.find(extra).lean();
+		for (const it of items) out.push({ plant: p, plantName: PLANTS[p].name, itemCode: it.code, itemName: it.name, unit: it.unit, opening: 0, in: 0, out: 0, adjust: 0, closing: 0, lastDate: '' });
+	}
+	for (const r of out) {
+		const x = incoming.get(`${r.plant}|${r.itemCode}`);
+		r.incoming = x ? x.qty : 0;
+		r.incomingPos = x ? x.pos : [];
 	}
 	// Names and units as on the parts list now.
 	const items = new Map((await Item.find({ code: { $in: [...new Set(out.map((r) => r.itemCode))] } }, { code: 1, name: 1, unit: 1, type: 1 }).lean()).map((i) => [i.code, i]));
@@ -275,8 +309,39 @@ export async function poReceipts(user, poNo) {
 
 // ── issue against a ticket (out) ───────────────────────────────────────
 
+/**
+ * Issues a part from the store. With a ticket: the plant and machine are the
+ * ticket's, and the ticket's timeline notes it. Without one: the plant is
+ * given, with the machine it is for (optional) and who took it; a machine or
+ * a note saying what it is for is needed, so every issue says where it went.
+ */
+export async function issueStock(user, { ticketNo = '', plant, itemCode, qty, date, assetId = '', issuedTo = '', note = '' }) {
+	if (ticketNo) return issueToTicket(user, { ticketNo, itemCode, qty, date, note, issuedTo });
+	await ready();
+	if (!plant) throw new ApiError(400, 'VALIDATION_FAILED', 'Choose the plant.');
+	assertPlant(user, plant);
+	if (!assetId && !note) throw new ApiError(400, 'VALIDATION_FAILED', 'Without a ticket, choose the machine or write what the part is for.');
+	let machine = null;
+	if (assetId) {
+		machine = await Machine.findOne({ assetId, plant }, { assetId: 1, name: 1 }).lean();
+		if (!machine) throw new ApiError(400, 'UNKNOWN_MACHINE', `No machine ${assetId} in ${PLANTS[plant].name}.`);
+	}
+	const item = await Item.findOne({ code: itemCode }).lean();
+	if (!item) throw new ApiError(400, 'UNKNOWN_ITEM', `No part ${itemCode}.`);
+	const day = date || todayIst();
+	if (day > todayIst()) throw new ApiError(400, 'VALIDATION_FAILED', 'The issue date is in the future.');
+	const bal = await balanceOf(plant, itemCode);
+	if (qty > bal + 1e-9) throw new ApiError(409, 'NOT_ENOUGH_STOCK', `Only ${bal} ${item.unit} of ${item.name} in stock at ${PLANTS[plant].name}.`);
+	const m = await StockMove.create({
+		plant, itemCode, itemName: item.name, unit: item.unit, date: day, kind: 'out', qty: -qty,
+		assetId: machine?.assetId || '', machineName: machine?.name || '', issuedTo, note, by: actorOf(user),
+	});
+	await audit({ user, entity: 'stock', entityId: itemCode, action: 'issued', note: `${qty} ${item.unit} at ${plant}${machine ? ` for ${machine.assetId}` : ''}${issuedTo ? ` to ${issuedTo}` : ''}${note ? `: ${note}` : ''}`.slice(0, 300) });
+	return { move: presentMove(m.toObject()) };
+}
+
 /** Issues a part from stock against a ticket: used on the ticket's machine. Also noted on the ticket's timeline. */
-export async function issueToTicket(user, { ticketNo, itemCode, qty, date, note = '' }) {
+export async function issueToTicket(user, { ticketNo, itemCode, qty, date, note = '', issuedTo = '' }) {
 	await ready();
 	const t = await Ticket.findOne({ ticketNo });
 	if (!t) throw new ApiError(404, 'UNKNOWN_TICKET', `No ticket ${ticketNo}.`);
@@ -290,7 +355,7 @@ export async function issueToTicket(user, { ticketNo, itemCode, qty, date, note 
 	if (qty > bal + 1e-9) throw new ApiError(409, 'NOT_ENOUGH_STOCK', `Only ${bal} ${item.unit} of ${item.name} in stock at ${PLANTS[t.plant].name}.`);
 	const m = await StockMove.create({
 		plant: t.plant, itemCode, itemName: item.name, unit: item.unit, date: day, kind: 'out', qty: -qty,
-		ticketNo, assetId: t.assetId, machineName: t.machineName, note, by: actorOf(user),
+		ticketNo, assetId: t.assetId, machineName: t.machineName, issuedTo, note, by: actorOf(user),
 	});
 	t.updates.push({ kind: 'parts', by: { id: String(user.id), name: user.name, phone: user.mobile || '' }, text: `Part from stock: ${qty} ${item.unit} ${item.name}${note ? ` (${note})` : ''}` });
 	await t.save();
@@ -376,18 +441,18 @@ export async function registerWorkbook(user, q) {
 	const r = await stockRegister(user, q);
 	const wb = new ExcelJS.Workbook();
 	const ws = wb.addWorksheet('Stock register', { pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
-	ws.columns = [{ width: 12 }, { width: 11 }, { width: 46 }, { width: 9 }, { width: 12 }, { width: 12 }, { width: 12 }, { width: 12 }, { width: 12 }];
-	ws.mergeCells('A1:I1');
+	ws.columns = [{ width: 12 }, { width: 11 }, { width: 46 }, { width: 9 }, { width: 12 }, { width: 12 }, { width: 12 }, { width: 12 }, { width: 12 }, { width: 12 }];
+	ws.mergeCells('A1:J1');
 	ws.getCell('A1').value = 'CDC PRINTERS PVT. LTD. · STOCK REGISTER (MAINTENANCE PARTS)';
 	ws.getCell('A1').font = { bold: true, size: 14 };
-	ws.mergeCells('A2:I2');
+	ws.mergeCells('A2:J2');
 	ws.getCell('A2').value = `${r.from} to ${r.to}${q.plant ? ` · ${PLANTS[q.plant].name}` : ''}`;
 	const head = ws.getRow(4);
-	head.values = ['Plant', 'Part code', 'Part', 'Unit', 'Opening', 'In', 'Out', 'Adjust', 'Closing'];
+	head.values = ['Plant', 'Part code', 'Part', 'Unit', 'Opening', 'In', 'Out', 'Adjust', 'Closing', 'Incoming'];
 	head.font = { bold: true };
 	head.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8EEF5' } };
 	for (const row of r.rows) {
-		ws.addRow([row.plantName, row.itemCode, row.itemName, row.unit, row.opening, row.in, row.out, row.adjust, row.closing]);
+		ws.addRow([row.plantName, row.itemCode, row.itemName, row.unit, row.opening, row.in, row.out, row.adjust, row.closing, row.incoming || 0]);
 	}
 	const thin = { style: 'thin', color: { argb: 'FFB0B7C3' } };
 	for (let i = 4; i <= ws.rowCount; i += 1) {
@@ -399,4 +464,101 @@ export async function registerWorkbook(user, q) {
 	ws.views = [{ state: 'frozen', ySplit: 4 }];
 	ws.pageSetup.printTitlesRow = '4:4';
 	return { buffer: Buffer.from(await wb.xlsx.writeBuffer()), from: r.from, to: r.to };
+}
+
+// ── opening counts by Excel ─────────────────────────────────────────────
+
+/** Parts with nothing at all in a plant yet (no opening, in, out or adjust): what the count sheet lists. */
+async function partsWithNoMoves(plant) {
+	const moved = new Set(await StockMove.distinct('itemCode', { plant, cancelled: false }));
+	return (await Item.find({ active: { $ne: false } }).sort({ key: 1 }).lean()).filter((i) => !moved.has(i.code));
+}
+
+/**
+ * The count sheet to fill in (Manu, 3 Dec 2026): every part with nothing in
+ * or out yet at the plant, with an empty Count column. Parts that already
+ * have stock are left out; they are corrected from their own page.
+ */
+export async function openingSheet(user, plant) {
+	await ready();
+	assertPlant(user, plant);
+	const parts = await partsWithNoMoves(plant);
+	const wb = new ExcelJS.Workbook();
+	const ws = wb.addWorksheet('Opening count');
+	ws.columns = [
+		{ header: 'Part code', key: 'code', width: 11 }, { header: 'Part', key: 'name', width: 50 }, { header: 'Unit', key: 'unit', width: 9 },
+		{ header: 'Count', key: 'count', width: 11 }, { header: 'Note (optional)', key: 'note', width: 30 },
+	];
+	ws.getRow(1).font = { bold: true };
+	ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8EEF5' } };
+	for (const p of parts) ws.addRow({ code: p.code, name: p.name, unit: p.unit });
+	for (let r = 2; r <= ws.rowCount; r += 1) ws.getCell(`D${r}`).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF7D6' } };
+	ws.views = [{ state: 'frozen', ySplit: 1 }];
+	const how = wb.addWorksheet('How to fill');
+	how.getColumn(1).width = 110;
+	[
+		`OPENING COUNT · ${PLANTS[plant].name}: the parts with no stock entry yet (${parts.length}).`,
+		'',
+		'Type the physical count in the yellow Count column. Leave it blank (or 0) for a part that is not in the store.',
+		'A part that is not on the list: add a row at the end with its name and unit, Part code left blank: it is added as a new part.',
+		'Do not change the part codes. Save the file and import it on the Stock page (Import counts). You see what it will do before anything is saved.',
+	].forEach((t, i) => { how.getCell(`A${i + 1}`).value = t; });
+	how.getCell('A1').font = { bold: true, size: 13 };
+	return { buffer: Buffer.from(await wb.xlsx.writeBuffer()), count: parts.length };
+}
+
+/** Reads a filled count sheet: preview (apply = false) or saves the counts as opening stock. */
+export async function importOpening(user, { plant, date, buffer, apply = false }) {
+	await ready();
+	assertPlant(user, plant);
+	if (date > todayIst()) throw new ApiError(400, 'VALIDATION_FAILED', 'The count date is in the future.');
+	let wb;
+	try { wb = XLSX.read(buffer, { type: 'buffer' }); } catch { throw new ApiError(400, 'BAD_SHEET', 'That file could not be read as an Excel workbook.'); }
+	const ws = wb.Sheets['Opening count'] || wb.Sheets[wb.SheetNames[0]];
+	const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true });
+	const at = aoa.findIndex((r) => r.some((c) => String(c).trim().toLowerCase() === 'count'));
+	if (at < 0) throw new ApiError(400, 'BAD_SHEET', 'The sheet has no "Count" column. Download the count sheet and fill that in.');
+	const col = {};
+	aoa[at].forEach((c, i) => { const k = String(c).trim().toLowerCase(); if (k && col[k] === undefined) col[k] = i; });
+	const iCode = col['part code'] ?? col.code;
+	const iName = col.part ?? col['part name'] ?? col.name;
+	const iUnit = col.unit;
+	const iCount = col.count;
+	const iNote = col['note (optional)'] ?? col.note;
+	const moved = new Set(await StockMove.distinct('itemCode', { plant, cancelled: false }));
+	const items = await Item.find({}).lean();
+	const byCode = new Map(items.map((i) => [i.code, i]));
+	const byKey = new Map(items.map((i) => [i.key, i]));
+	const lines = [];
+	const skipped = [];
+	const problems = [];
+	const newParts = [];
+	const seen = new Set();
+	for (const [n, r] of aoa.slice(at + 1).entries()) {
+		const rowNo = at + 2 + n;
+		const raw = r[iCount];
+		if (raw === '' || raw === null || raw === undefined) continue;
+		const qty = Number(String(raw).replace(/,/g, ''));
+		if (!Number.isFinite(qty) || qty < 0) { problems.push(`Row ${rowNo}: "${raw}" is not a count.`); continue; }
+		if (qty === 0) continue;
+		const code = String(r[iCode] ?? '').trim().toUpperCase();
+		const name = String(r[iName] ?? '').trim();
+		let item = code ? byCode.get(code) : byKey.get(nameKey(name));
+		if (code && !item) { problems.push(`Row ${rowNo}: no part ${code}.`); continue; }
+		if (!item && !name) { problems.push(`Row ${rowNo}: a count with no part.`); continue; }
+		const key = item ? item.code : `new:${nameKey(name)}`;
+		if (seen.has(key)) { problems.push(`Row ${rowNo}: ${item ? item.name : name} is on the sheet twice; only the first count is taken.`); continue; }
+		seen.add(key);
+		if (item && moved.has(item.code)) { skipped.push(`${item.name} (${item.code})`); continue; }
+		const note = iNote !== undefined ? String(r[iNote] ?? '').trim().slice(0, 200) : '';
+		if (item) lines.push({ itemCode: item.code, qty, note, name: item.name, unit: item.unit });
+		else { lines.push({ name, unit: String(r[iUnit] ?? '').trim() || 'Nos', qty, note }); newParts.push(name); }
+	}
+	const summary = {
+		plant, plantName: PLANTS[plant].name, date, counts: lines.length, newParts, skipped, problems,
+		sample: lines.slice(0, 12).map((l) => `${l.qty} ${l.unit} ${l.name}`), applied: false,
+	};
+	if (!apply || !lines.length) return summary;
+	await addOpening(user, { plant, date, lines: lines.map(({ itemCode, name, unit, qty, note }) => (itemCode ? { itemCode, qty, note } : { name, unit, qty, note })) });
+	return { ...summary, applied: true };
 }
