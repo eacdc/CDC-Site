@@ -58,6 +58,16 @@
  *   GET  /pos/:key/pdf                   the page to send to the supplier
  *   POST /pos/:key/close { reason } · POST /pos/:key/reopen
  *   POST /pos/import { fileBase64, apply }  the Excel PO register: preview, or bring in
+ *
+ * Bills (admin): upload → Claude reads and matches → review → submit.
+ *   POST /bills (multipart: plant, files)  upload a bill (PDF or photos); reading starts
+ *   GET  /bills?plant&poNo&assetId · GET /bills/:id
+ *   PUT  /bills/:id                      corrections and line matches (in review)
+ *   POST /bills/:id/supplier             add the supplier read on it as a new supplier
+ *   POST /bills/:id/read                 read it again · POST /bills/:id/discard
+ *   POST /bills/:id/submit               bill the PO lines · POST /bills/:id/cancel { reason }
+ *   POST /bills/:id/reopen               a submitted bill back to review (quantities off the POs)
+ *   POST /bills/:id/manual               a bill that could not be read, to fill in by hand
  *   GET  /whatsapp/health                when the maintenance group was last read
  *
  *   GET  /users  POST /users  PUT /users/:id         (admin, coordinator)
@@ -80,6 +90,7 @@ import {
 	retireBody, userCreateBody, userUpdateBody, userIdParam, myPinBody, myLanguageBody, departmentBody, departmentUpdateBody, machineTypeBody,
 	erpMachinesQuery, sheetBody, labelsQuery, pmPlanBody, pmDoneBody, pmDueParam, pmQuery,
 	supplierBody, supplierIdParam, poKeyParam, poListQuery, poBody, poUpdateBody, closePoBody,
+	billIdParam, billUploadBody, billsQuery, billSaveBody, cancelBillBody,
 	ticketsQuery, ticketNoParam, raiseTicketBody, publicReportBody, assignBody, closeBody, closeTimeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
 } from './schemas.js';
 import {
@@ -101,6 +112,9 @@ import {
 } from './services/purchase.js';
 import { buildPoPdf } from './services/po-pdf.js';
 import { importRegister } from './services/po-import.js';
+import {
+	createBill, listBills, getBill, saveBill, supplierFromBill, rereadBill, submitBill, cancelBill, discardBill, reopenBill, enterByHand,
+} from './services/bills.js';
 
 const router = Router();
 
@@ -487,6 +501,72 @@ router.post('/pos/:key/close', buying, async (req, res) => {
 router.post('/pos/:key/reopen', buying, async (req, res) => {
 	const { key } = parse(poKeyParam, req.params);
 	res.json({ po: await reopenPo(req.mt.user, key) });
+});
+
+// ── bills ───────────────────────────────────────────────────────────────
+
+const billFiles = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 10, fields: 5 } }).array('files', 10);
+function acceptBillFiles(req, res, next) {
+	billFiles(req, res, (err) => {
+		if (!err) return next();
+		if (err.code === 'LIMIT_FILE_SIZE') return next(new ApiError(413, 'FILE_TOO_LARGE', 'A file is too large (15 MB at most).'));
+		if (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE') return next(new ApiError(400, 'TOO_MANY_FILES', 'At most 10 files (pages) per bill.'));
+		return next(new ApiError(400, 'BAD_FORM', 'The upload could not be read. Try again.'));
+	});
+}
+
+router.post('/bills', buying, acceptBillFiles, async (req, res) => {
+	const { plant } = parse(billUploadBody, req.body);
+	res.status(201).json({ bill: await createBill(req.mt.user, { plant, files: req.files }) });
+});
+
+router.get('/bills', buying, async (req, res) => {
+	res.json(await listBills(req.mt.user, parse(billsQuery, req.query)));
+});
+
+router.get('/bills/:id', buying, async (req, res) => {
+	const { id } = parse(billIdParam, req.params);
+	res.json(await getBill(req.mt.user, id));
+});
+
+router.put('/bills/:id', buying, async (req, res) => {
+	const { id } = parse(billIdParam, req.params);
+	res.json(await saveBill(req.mt.user, id, parse(billSaveBody, req.body)));
+});
+
+router.post('/bills/:id/supplier', buying, async (req, res) => {
+	const { id } = parse(billIdParam, req.params);
+	res.json(await supplierFromBill(req.mt.user, id, parse(supplierBody, req.body)));
+});
+
+router.post('/bills/:id/read', buying, async (req, res) => {
+	const { id } = parse(billIdParam, req.params);
+	res.json({ bill: await rereadBill(req.mt.user, id) });
+});
+
+router.post('/bills/:id/submit', buying, async (req, res) => {
+	const { id } = parse(billIdParam, req.params);
+	res.json(await submitBill(req.mt.user, id));
+});
+
+router.post('/bills/:id/cancel', buying, async (req, res) => {
+	const { id } = parse(billIdParam, req.params);
+	res.json(await cancelBill(req.mt.user, id, parse(cancelBillBody, req.body).reason));
+});
+
+router.post('/bills/:id/reopen', buying, async (req, res) => {
+	const { id } = parse(billIdParam, req.params);
+	res.json(await reopenBill(req.mt.user, id));
+});
+
+router.post('/bills/:id/manual', buying, async (req, res) => {
+	const { id } = parse(billIdParam, req.params);
+	res.json(await enterByHand(req.mt.user, id));
+});
+
+router.post('/bills/:id/discard', buying, async (req, res) => {
+	const { id } = parse(billIdParam, req.params);
+	res.json(await discardBill(req.mt.user, id));
 });
 
 router.use(errorHandler);
