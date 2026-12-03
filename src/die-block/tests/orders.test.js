@@ -1,0 +1,222 @@
+/** Orders: numbering, upload, estimate, save, edit, cancel, mark received, roles (made-up data). */
+
+import { test, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { ObjectId } from 'mongodb';
+import { startPortal, form } from './helpers.js';
+import { sampleFoil, sampleEmboss } from './samples.js';
+import { upload, vendorId, dieBody, makeUser } from './order-helpers.js';
+
+let t;
+before(async () => { t = await startPortal(); });
+after(async () => { await t?.stop(); });
+beforeEach(async () => { await t.reset(); });
+
+// the sample die (305 in, 5 in perforation) at Acme Dies' made-up card:
+// 300 x 5 + 5 x 8 + 40 + plywood 28 x 40 in (7.778 sq ft) x 100 = 2,357.78
+const DIE_TENTATIVE = 2357.78;
+
+test('a new die: numbering, estimate and the measurement kept beside what was used', async () => {
+	const c = t.client();
+	await c.login();
+	assert.equal((await c.get('/orders/next-number?tool_type=die')).body.tool_no, 1);
+	let r = await c.post('/orders', await dieBody(c));
+	assert.equal(r.status, 200, r.text);
+	const o = r.body;
+	assert.deepEqual([o.tool_no, o.repeat_no, o.order_code, o.status], [1, 0, 'DIE-1', 'ordered']);
+	assert.equal(o.spec.wood_size, '1000X700 MM');
+	assert.ok(o.estimate.available);
+	assert.equal(o.estimate.total, DIE_TENTATIVE);
+	assert.equal(typeof o.estimate.rate_card_id, 'string');
+	assert.equal(o.measurement.method, 'colour');
+	assert.equal(o.measurement.measured.total_in, o.measurement.used.total_in);
+	assert.deepEqual(o.measurement.corrected_fields, []);
+	assert.equal(typeof o.measurement.preview_id, 'string');
+	assert.deepEqual(o.mis_numbers, ['50808', '50809']);
+
+	// the next one takes number 2, even if the form still shows 1
+	const o2 = (await c.post('/orders', await dieBody(c))).body;
+	assert.equal(o2.tool_no, 2);
+	assert.ok(o2.description.startsWith('DIE_2_'));
+
+	// the user corrects a figure: both the measured and the corrected value are kept
+	const body = await dieBody(c, { tool_no: 3 });
+	body.figures.total_in = 900;
+	const o3 = (await c.post('/orders', body)).body;
+	assert.equal(o3.measurement.used.total_in, 900);
+	assert.notEqual(o3.measurement.measured.total_in, 900);
+	assert.deepEqual(o3.measurement.corrected_fields, ['total_in']);
+
+	assert.equal(await t.db.collection('audit_log').countDocuments({ entity: 'order', action: 'create' }), 3);
+
+	// figures that do not add up
+	r = await c.post('/orders', await dieBody(c, { figures: { total_in: 10, perforation_in: 20 } }));
+	assert.equal(r.status, 422);
+	r = await c.post('/orders', await dieBody(c, { figures: { total_in: 'abc' } }));
+	assert.equal(r.status, 422);
+	// MIS numbers typed in one box are split and cleaned
+	const o4 = (await c.post('/orders', await dieBody(c, { mis_numbers: ['50801, 50802 & 50801', ' 50803/50804 '] }))).body;
+	assert.deepEqual(o4.mis_numbers, ['50801', '50802', '50803', '50804']);
+});
+
+test('a typed number, and die repeats', async () => {
+	const c = t.client();
+	await c.login();
+	let r = await c.post('/orders', await dieBody(c, { tool_no: 1300, number_edited: true, description: 'DIE_1300_X_9 UPS' }));
+	assert.equal(r.status, 200, r.text);
+	assert.equal(r.body.order_code, 'DIE-1300');
+	// the series moves past a typed number
+	assert.equal((await c.get('/orders/next-number?tool_type=die')).body.tool_no, 1301);
+	// a number already used is refused
+	assert.equal((await c.post('/orders', await dieBody(c, { tool_no: 1300, number_edited: true }))).status, 409);
+
+	const src = (await c.get('/orders/repeat-source?tool_no=1300')).body;
+	assert.equal(src.next_repeat_no, 1);
+	assert.equal(src.order_code, 'DIE-1300');
+	assert.equal((await c.get('/orders/repeat-source?tool_no=9999')).status, 404);
+	const rep = (await c.post('/orders', await dieBody(c, { repeat_of: 1300, tool_no: 1300, description: 'DIE_1300_X_9 UPS' }))).body;
+	assert.deepEqual([rep.tool_no, rep.repeat_no, rep.order_code], [1300, 1, 'DIE-1300-R1']);
+	const rep2 = (await c.post('/orders', await dieBody(c, { repeat_of: 1300 }))).body;
+	assert.equal(rep2.order_code, 'DIE-1300-R2');
+	assert.equal((await c.post('/orders', await dieBody(c, { repeat_of: 9999 }))).status, 404);
+
+	// a first order whose number has repeats cannot be renumbered; a repeat keeps its number
+	const first = await t.db.collection('orders').findOne({ order_code: 'DIE-1300' });
+	assert.equal((await c.put(`/orders/${first._id}`, await dieBody(c, { tool_no: 1400 }))).status, 422);
+	assert.equal((await c.put(`/orders/${rep.id}`, await dieBody(c, { tool_no: 1400 }))).status, 422);
+});
+
+test('the PDF is required; a vendor without a rate card gives no tentative value', async () => {
+	const c = t.client();
+	await c.login();
+	const body = await dieBody(c);
+	body.main_pdf = null;
+	assert.equal((await c.post('/orders', body)).status, 422);
+	assert.equal((await c.post('/orders', await dieBody(c, { main_pdf: '0123456789abcdef01234567' }))).status, 422);
+	const o = (await c.post('/orders', await dieBody(c, { vendor_id: await vendorId(c, 'Delta Tools') }))).body;
+	assert.equal(o.estimate.available, false);
+	assert.equal(o.estimate.total, null);
+	// an inactive vendor cannot be ordered from
+	const delta = (await c.get('/vendors')).body.find((v) => v.name === 'Delta Tools');
+	await c.put(`/vendors/${delta.id}`, { ...delta, active: false });
+	assert.equal((await c.post('/orders', await dieBody(c, { vendor_id: delta.id }))).status, 422);
+});
+
+test('foil and emboss block orders', async () => {
+	const c = t.client();
+	await c.login();
+	let up = await upload(c, 'foil_block', await sampleFoil(), 'foil.pdf');
+	let m = up.measurement;
+	let r = await c.post('/orders', {
+		tool_type: 'foil_block', order_date: '2026-11-20', vendor_id: await vendorId(c, 'Gamma Foils'),
+		job_code: '5678-1', mis_numbers: ['51746'], product: 'SAMPLE LABEL', ups: 9,
+		spec: { width_cm: m.width_cm, height_cm: m.height_cm, pieces: m.pieces, thickness: '7 MM', metal: 'BRASS', attached: 'PDF' },
+		description: '5678-1_51746_SAMPLE LABEL_FOIL BLOCK 7 MM', main_pdf: up.file_id, dimension_mm: { l: 1, b: 1 },
+	});
+	assert.equal(r.status, 200, r.text);
+	assert.equal(r.body.order_code, 'FOIL-1');
+	assert.equal(r.body.dimension_mm, null);
+	assert.equal(r.body.estimate.total, 7725.6); // (5.4 + 2) x (9.6 + 2) x 10 x 9 pcs
+	assert.equal(r.body.measurement.used.pieces, 9);
+
+	up = await upload(c, 'emboss_block', await sampleEmboss(), 'emboss.pdf');
+	m = up.measurement;
+	r = await c.post('/orders', {
+		tool_type: 'emboss_block', order_date: '2026-11-20', vendor_id: await vendorId(c, 'Beta Plates'),
+		job_code: '1234-1', ups: 4, spec: { width_cm: m.width_cm, height_cm: m.height_cm }, description: '1234-1_EMBOSS BLOCK', main_pdf: up.file_id,
+	});
+	assert.equal(r.status, 200, r.text);
+	assert.equal(r.body.order_code, 'EMB-1');
+	assert.equal(r.body.estimate.total, 1137.75); // 20.5 x 18.5 cm x (1 + 2)
+	// a block cannot be a repeat
+	r = await c.post('/orders', {
+		tool_type: 'emboss_block', repeat_of: 1, order_date: '2026-11-20', vendor_id: await vendorId(c, 'Beta Plates'), description: 'x_EMBOSS BLOCK', main_pdf: up.file_id,
+	});
+	assert.equal(r.status, 422);
+});
+
+test('edit, cancel, received, and who may do what', async () => {
+	const c = t.client();
+	await c.login();
+	await makeUser(c, 'pp@example.test', ['prepress']);
+	await makeUser(c, 'co@example.test', ['coordinator']);
+	const o = (await c.post('/orders', await dieBody(c))).body;
+	const spare = await dieBody(c);
+
+	// edit, with a new number
+	let r = await c.put(`/orders/${o.id}`, await dieBody(c, { remarks: 'Urgent', tool_no: 50 }));
+	assert.equal(r.status, 200, r.text);
+	assert.equal(r.body.remarks, 'Urgent');
+	assert.equal(r.body.order_code, 'DIE-50');
+	assert.ok(r.body.description.startsWith('DIE_50_'));
+	assert.equal((await t.db.collection('audit_log').findOne({ entity: 'order', action: 'edit' })).before.order_code, 'DIE-1');
+	assert.equal((await c.get('/orders/next-number?tool_type=die')).body.tool_no, 51);
+	assert.equal((await c.put(`/orders/${o.id}`, await dieBody(c, { tool_type: 'foil_block' }))).status, 422);
+
+	// a coordinator cannot create, but marks received
+	const co = t.client();
+	await co.login('co@example.test', 'password-1');
+	assert.equal((await co.post('/orders', spare)).status, 403);
+	r = await co.post(`/orders/${o.id}/received`, { received: true, received_date: '2026-11-28' });
+	assert.equal(r.status, 200);
+	assert.equal(r.body.status, 'received');
+	assert.equal((await co.post(`/orders/${o.id}/received`, { received: true, received_date: '2026-11-01' })).status, 422); // before the order date
+
+	// prepress cannot cancel; undoes received
+	const pp = t.client();
+	await pp.login('pp@example.test', 'password-1');
+	assert.equal((await pp.post(`/orders/${o.id}/cancel`, { reason: 'Wrong size' })).status, 403);
+	r = await pp.post(`/orders/${o.id}/received`, { received: false });
+	assert.equal(r.body.status, 'ordered');
+
+	// admin cancels with a reason; a cancelled order cannot be edited
+	assert.equal((await c.post(`/orders/${o.id}/cancel`, { reason: '' })).status, 422);
+	assert.equal((await c.post(`/orders/${o.id}/cancel`, { reason: 'Wrong size' })).status, 200);
+	const got = (await c.get(`/orders/${o.id}`)).body;
+	assert.equal(got.status, 'cancelled');
+	assert.equal(got.cancel_reason, 'Wrong size');
+	assert.equal(got.cancelled_by_name, 'Admin');
+	assert.equal(got.created_by_name, 'Admin');
+	assert.equal((await c.put(`/orders/${o.id}`, spare)).status, 409);
+	assert.equal((await c.post(`/orders/${o.id}/received`, { received: true })).status, 409);
+});
+
+test('a billed order is locked', async () => {
+	const c = t.client();
+	await c.login();
+	const o = (await c.post('/orders', await dieBody(c))).body;
+	await t.db.collection('orders').updateOne({ _id: new ObjectId(o.id) }, { $set: { invoice_id: new ObjectId(), billing_status: 'billed' } });
+	assert.equal((await c.put(`/orders/${o.id}`, await dieBody(c))).status, 409);
+	assert.equal((await c.post(`/orders/${o.id}/received`, { received: false })).status, 409);
+	assert.equal((await c.get('/orders')).body.rows[0].status, 'billed');
+});
+
+test('an extra file goes with the order', async () => {
+	const c = t.client();
+	await c.login();
+	const r = await c.post('/files', form({}, { data: Buffer.from('MFG DATA'), name: 'job.mfg' }));
+	assert.equal(r.status, 200, r.text);
+	const fid = r.body.file_id;
+	const o = (await c.post('/orders', await dieBody(c, { extra_files: [fid] }))).body;
+	const got = (await c.get(`/orders/${o.id}`)).body;
+	assert.deepEqual(got.files.extra, [fid]);
+	assert.equal(got.file_info[fid].name, 'job.mfg');
+	assert.equal(typeof got.files.main_pdf, 'string');
+});
+
+test('editing an imported order without a PDF keeps it without a PDF', async () => {
+	const c = t.client();
+	await c.login();
+	const acme = await t.db.collection('vendors').findOne({ name: 'Acme Dies' });
+	const { insertedId } = await t.db.collection('orders').insertOne({
+		tool_type: 'die', tool_no: 700, repeat_no: 0, dup_no: 0, order_code: 'DIE-700', order_date: '2026-11-25', vendor_id: acme._id,
+		description: 'DIE_700_OLD', legacy: true, files: { main_pdf: null, extra: [], po_versions: [] }, billing_status: 'unbilled',
+		measurement: null, estimate: { available: false, lines: [], total: null }, spec: {}, mis_numbers: [],
+	});
+	const body = await dieBody(c, { main_pdf: null, figures: {}, tool_no: 700, description: 'DIE_700_OLD RENAMED' });
+	const r = await c.put(`/orders/${insertedId}`, body);
+	assert.equal(r.status, 200, r.text);
+	assert.equal(r.body.description, 'DIE_700_OLD RENAMED');
+	assert.equal(r.body.files.main_pdf, null);
+	assert.equal(r.body.estimate.available, false);
+});

@@ -26,3 +26,6 @@ r2-revert-*.sql
 
 # Before/after ERP snapshots from scripts/grn-snapshot.js (live data)
 grn-snapshots/
+
+# Die and Block Portal: files kept on a laptop when R2 is not set (real business documents)
+data/die-block/

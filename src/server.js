@@ -34,6 +34,8 @@ import maintenanceRoutes from './maintenance/routes.js';
 import { closeMaintenance } from './maintenance/db.js';
 import { startMaintenanceJobs } from './maintenance/jobs.js';
 import { appUrl as maintenanceAppUrl, ASSET_ID_PATTERN as MAINT_ASSET_ID } from './maintenance/config.js';
+import dieBlockRoutes from './die-block/routes.js';
+import { ready as dieBlockReady, closeDieBlock } from './die-block/db.js';
 import { corsOrigins as issueToolCorsOrigins } from './issue-tool/config.js';
 import { scheduleJobs as scheduleSupplierPortalJobs } from './supplier-portal/jobs/index.js';
 import { closeSupplierPortal } from './supplier-portal/db/mongo.js';
@@ -198,6 +200,11 @@ app.get('/m/:assetId', (req, res) => {
 	res.redirect(302, `${maintenanceAppUrl()}/?m=${encodeURIComponent(id)}`);
 });
 
+// Die and Block Purchase Portal: die / emboss / foil block orders, POs and vendor bills.
+// Own Mongo database (MONGODB_URI_dieBlock, DIE_BLOCK_DB_NAME), own email + password
+// users. Its screens are the "Die Block Portal" folder of CDC Site.
+app.use('/api/die-block', dieBlockRoutes);
+
 // Contractor PO System routes (loaded as CommonJS via createRequire)
 // Keep Contractor PO under a dedicated prefix to avoid collisions with shared /api routes.
 app.use('/api/contractor-po/auth',        require('./contractor-po/routes/auth.js'));
@@ -235,6 +242,10 @@ const server = app.listen(port, () => {
 	startMaintenanceJobs().catch((err) => {
 		console.error('Maintenance WhatsApp tickets failed to start:', err);
 	});
+	// Connect the Die and Block Portal early (indexes, first admin). Never throws.
+	dieBlockReady().catch((err) => {
+		console.error('Die and Block Portal database not ready:', err.message);
+	});
 });
 
 // Graceful shutdown
@@ -246,6 +257,7 @@ process.on('SIGINT', async () => {
 	await closePurchaseBillsMongo();
 	await closeSupplierPortalWritePools();
 	await closeSupplierPortal();
+	await closeDieBlock();
 	await mongoose.connection.close();
 	server.close(() => {
 		console.log('Server closed');
@@ -260,6 +272,7 @@ process.on('SIGTERM', async () => {
 	await closePurchaseBillsMongo();
 	await closeSupplierPortalWritePools();
 	await closeSupplierPortal();
+	await closeDieBlock();
 	await mongoose.connection.close();
 	server.close(() => {
 		console.log('Server closed');
