@@ -45,7 +45,9 @@ export function dmTo(mobile) {
 
 // ── the messages ────────────────────────────────────────────────────────
 
-const HEADS = { Breakdown: '🔴 *BREAKDOWN*', Issue: '🟡 *ISSUE* (machine running)' };
+const HEADS = { Breakdown: '🔴 *BREAKDOWN*', Issue: '🟡 *ISSUE* (machine running)', 'Planned maintenance': '🛠️ *PLANNED MAINTENANCE*' };
+const TYPE_LINE = { Breakdown: '🔴 Breakdown', Issue: '🟡 Issue', 'Planned maintenance': '🛠️ Planned maintenance' };
+const typeLine = (type) => TYPE_LINE[type] || TYPE_LINE.Issue;
 
 function spacedMobile(m) {
 	return /^\d{10}$/.test(m || '') ? `${m.slice(0, 5)} ${m.slice(5)}` : (m || '');
@@ -74,16 +76,17 @@ const whereOf = ({ departmentName = '', plantName = '' }) => [departmentName, pl
 const ticketLink = (ticketNo) => `${appUrl()}/#/ticket/${ticketNo}`;
 
 /** The group message for a new ticket. */
-export function reportPost({ machine, departmentName, plantName, type, problem, reporter, ticketNo }) {
+export function reportPost({ machine, departmentName, plantName, type, problem, reporter, ticketNo, pmDueDate = '' }) {
 	const where = whereOf({ departmentName, plantName });
 	const who = [reporter?.name, spacedMobile(reporter?.phone)].filter(Boolean).join(' · ');
 	return [
 		`${HEADS[type] || HEADS.Issue} · ${machine.assetId}`,
 		`${machine.name}${where ? ` (${where})` : ''}`,
-		`*Problem:* ${problem}`,
+		pmDueDate ? `*Planned date:* ${fmtDay(`${pmDueDate}T12:00:00+05:30`)}` : '',
+		`*${type === 'Planned maintenance' ? 'Work' : 'Problem'}:* ${problem}`,
 		`*Reported by:* ${who}`,
 		`*Ticket:* ${ticketNo}`,
-	].join('\n');
+	].filter(Boolean).join('\n');
 }
 
 /** The group message for a closed ticket. */
@@ -118,7 +121,7 @@ export function assignedMessage({ ticket, departmentName, plantName, assignedBy,
 	return [
 		`🔧 *Ticket assigned to you* · ${ticket.ticketNo}`,
 		`${ticket.machineName} (${ticket.assetId}${where ? `, ${where}` : ''})`,
-		`${ticket.type === 'Breakdown' ? '🔴 Breakdown' : '🟡 Issue'}: ${ticket.problem}`,
+		`${typeLine(ticket.type)}: ${ticket.problem}`,
 		`*Reported:* ${[reported, fmtWhen(ticket.reportedAt)].filter(Boolean).join(', ')}`,
 		target ? `*To be done:* ${target}` : '',
 		`*Assigned by:* ${assignedBy}`,
@@ -136,7 +139,7 @@ export function stoppedMessage({ ticket, departmentName, plantName, kind, by, no
 	return [
 		`${closed ? '✅ *Your ticket was closed*' : '❌ *Your ticket was cancelled*'} · ${ticket.ticketNo}`,
 		`${ticket.machineName} (${ticket.assetId}${where ? `, ${where}` : ''})`,
-		`${ticket.type === 'Breakdown' ? '🔴 Breakdown' : '🟡 Issue'}: ${ticket.problem}`,
+		`${typeLine(ticket.type)}: ${ticket.problem}`,
 		`*${closed ? 'Closed' : 'Cancelled'} by:* ${by}`,
 		note ? `*${closed ? 'Work done' : 'Reason'}:* ${note}` : '',
 		'No more work is needed on it.',

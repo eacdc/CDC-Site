@@ -125,7 +125,14 @@ export function qrBaseUrl() {
  * clock; an Issue means it still runs. Open, Assigned and In progress are the
  * open states.
  */
-export const TICKET_TYPES = ['Breakdown', 'Issue'];
+export const TICKET_TYPES = ['Breakdown', 'Issue', 'Planned maintenance'];
+/**
+ * A planned maintenance ticket (Manu, 3 Dec 2026): raised like any other (QR
+ * form too), for one of the machine's planned dates; the machine is "Under
+ * planned maintenance" while it is open, and closing it fills that date's
+ * Actual date on the plan. Assigning it is optional.
+ */
+export const PM_TICKET = 'Planned maintenance';
 export const TICKET_STATUSES = ['Open', 'Assigned', 'In progress', 'Closed', 'Cancelled'];
 export const OPEN_TICKET_STATUSES = ['Open', 'Assigned', 'In progress'];
 

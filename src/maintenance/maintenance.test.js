@@ -190,7 +190,8 @@ test('parseSheet reads a sheet by its headers, in any column order', () => {
 
 // ── tickets ──
 
-import { deriveMachineStatus, minutesBetween, formatTicketNo, dueAtFor, targetLabel } from './services/tickets.js';
+import { deriveMachineStatus, minutesBetween, formatTicketNo, dueAtFor, targetLabel, pmDateFor } from './services/tickets.js';
+import { pendingDueDates } from './services/pm-dates.js';
 import { waGroups, waSendEnabled } from './config.js';
 import { reportPost, closedPost, assignedMessage, stoppedMessage, dmTo, fmtMinutes, targetText, isJpeg } from './services/wa-post.js';
 import { publicReportBody, assignBody, closeBody } from './schemas.js';
@@ -208,7 +209,21 @@ test('open tickets set the machine status; closing the last one sets it running'
 	assert.equal(deriveMachineStatus('Down', []), 'Running');
 	assert.equal(deriveMachineStatus('Running with issue', []), 'Running');
 	assert.equal(deriveMachineStatus('Idle', []), 'Idle');
-	assert.equal(deriveMachineStatus('Under planned maintenance', []), 'Under planned maintenance');
+	// Planned maintenance tickets: Under planned maintenance while open; a Breakdown still wins.
+	assert.equal(deriveMachineStatus('Running', [{ type: 'Planned maintenance' }]), 'Under planned maintenance');
+	assert.equal(deriveMachineStatus('Running', [{ type: 'Issue' }, { type: 'Planned maintenance' }]), 'Under planned maintenance');
+	assert.equal(deriveMachineStatus('Running', [{ type: 'Planned maintenance' }, { type: 'Breakdown' }]), 'Down');
+	assert.equal(deriveMachineStatus('Under planned maintenance', []), 'Running');
+});
+
+test('a planned maintenance ticket is for a plan date still to do', () => {
+	const plan = { startDate: '2026-11-01', unit: 'months', every: 1, setAt: new Date('2026-10-30T06:00:00Z') };
+	const pending = pendingDueDates(plan, [{ dueDate: '2026-11-01' }], '2026-12-15');
+	assert.deepEqual(pending, [{ date: '2026-12-01', missed: true }, { date: '2027-01-01', missed: false }, { date: '2027-02-01', missed: false }]);
+	const m = { assetId: 'PAN-PRT-001', pmPlan: plan, pmDone: [{ dueDate: '2026-11-01' }] };
+	assert.equal(pmDateFor({ ...m }, 'Issue'), '', 'only for planned maintenance');
+	assert.equal(pmDateFor({ assetId: 'X', pmPlan: null }, 'Planned maintenance'), '', 'no plan: nothing to fill');
+	assert.throws(() => pmDateFor(m, 'Planned maintenance', '2026-11-01'), /not one of/, 'a date already done');
 });
 
 test('downtime minutes and ticket numbers', () => {
@@ -284,7 +299,8 @@ test('the engineer gets the ticket, when it is due, who assigned it, and a link 
 
 test('the report form needs a type, a problem, a name and a valid mobile', () => {
 	const ok = publicReportBody.parse({ type: 'Issue', problem: ' Belt slipping ', name: 'Ramesh', mobile: '+91 98300-12345' });
-	assert.deepEqual(ok, { type: 'Issue', problem: 'Belt slipping', name: 'Ramesh', mobile: '9830012345' });
+	assert.deepEqual(ok, { type: 'Issue', problem: 'Belt slipping', pmDueDate: '', name: 'Ramesh', mobile: '9830012345' });
+	assert.equal(publicReportBody.parse({ type: 'Planned maintenance', problem: 'Monthly service', pmDueDate: '2026-12-01', name: 'Ramesh', mobile: '9830012345' }).pmDueDate, '2026-12-01');
 	assert.equal(publicReportBody.safeParse({ type: 'Issue', problem: 'Belt', name: 'R', mobile: '9830012345' }).success, false);
 	assert.equal(publicReportBody.safeParse({ type: 'Issue', problem: 'Belt', name: 'Ramesh', mobile: '12345' }).success, false);
 	assert.equal(publicReportBody.safeParse({ type: 'Other', problem: 'Belt', name: 'Ramesh', mobile: '9830012345' }).success, false);
