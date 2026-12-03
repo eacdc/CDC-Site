@@ -309,6 +309,7 @@ export const billSaveBody = z.object({
 		qty: z.coerce.number().min(0).max(1e8),
 		unit: optText(20),
 		rate: amount,
+		discPct: z.coerce.number().min(0, 'A discount is 0 to 100%.').max(100, 'A discount is 0 to 100%.').default(0),
 		amount: amount.optional(),
 		gstRate: z.union([z.null(), z.coerce.number().min(0).max(100)]).optional(),
 		map: billMap.default(null),

@@ -25,7 +25,7 @@ import { ApiError } from '../errors.js';
 import { PLANTS, PO_PLANTS, poTypeKeepsStock } from '../config.js';
 import { assertPlant } from '../auth.js';
 import { nameKey, poTotals } from './po-money.js';
-import { readBill, matchLines, decideMatches, billChecks, SURE } from './bill-ai.js';
+import { readBill, matchLines, decideMatches, billChecks, netRate, lineNet, SURE } from './bill-ai.js';
 import { receiveGoods, cancelReceipt, receiptUndoProblem, todayIst } from './stock.js';
 
 const actorOf = (user) => ({ id: String(user.id), name: user.name });
@@ -69,7 +69,7 @@ function presentBill(b, { full = false } = {}) {
 		Object.assign(out, {
 			supplier: b.supplier || {}, supplierMatch: b.supplierMatch || '', buyerGstin: b.buyerGstin || '', poRefs: b.poRefs || [],
 			lines: (b.lines || []).map((l) => ({
-				lineNo: l.lineNo, description: l.description, hsn: l.hsn || '', qty: l.qty, unit: l.unit || '', rate: l.rate, amount: l.amount,
+				lineNo: l.lineNo, description: l.description, hsn: l.hsn || '', qty: l.qty, unit: l.unit || '', rate: l.rate, discPct: l.discPct || 0, amount: l.amount,
 				gstRate: l.gstRate, machineHint: l.machineHint || '', map: presentMap(l.map), suggested: presentMap(l.suggested), flags: l.flags || [],
 			})),
 			discount: b.discount || 0, packing: b.packing || 0, freight: b.freight || 0, otherCharges: b.otherCharges || 0,
@@ -173,7 +173,8 @@ async function runRead(billId, files) {
 		b.aiNotes = r.notes || '';
 		const lines = (r.lines || []).map((l, i) => ({
 			lineNo: i + 1, description: l.description || '', hsn: l.hsn || '', qty: n(l.qty), unit: l.unit || '', rate: n(l.rate),
-			amount: n(l.amount) || Math.round(n(l.qty) * n(l.rate) * 100) / 100, gstRate: n(l.gstRate) || null, machineHint: l.machineHint || '',
+			discPct: Math.min(100, Math.max(0, n(l.discPct))),
+			amount: n(l.amount) || lineNet({ qty: n(l.qty), rate: n(l.rate), discPct: n(l.discPct) }), gstRate: n(l.gstRate) || null, machineHint: l.machineHint || '',
 		}));
 
 		// Matching: the supplier's pending PO lines first, then the plant's machines.
@@ -329,8 +330,8 @@ export async function saveBill(user, billId, body) {
 		b.lines = body.lines.map((l, i) => {
 			const old = before.get(l.lineNo) || {};
 			const line = {
-				lineNo: i + 1, description: l.description, hsn: l.hsn || '', qty: l.qty, unit: l.unit || '', rate: l.rate,
-				amount: l.amount ?? Math.round(l.qty * l.rate * 100) / 100, gstRate: l.gstRate ?? null, machineHint: old.machineHint || '',
+				lineNo: i + 1, description: l.description, hsn: l.hsn || '', qty: l.qty, unit: l.unit || '', rate: l.rate, discPct: l.discPct || 0,
+				amount: l.amount ?? lineNet(l), gstRate: l.gstRate ?? null, machineHint: old.machineHint || '',
 				suggested: old.suggested || null, flags: [], map: {},
 			};
 			const m = l.map;
@@ -347,7 +348,8 @@ export async function saveBill(user, billId, body) {
 				const same = old.map?.kind === 'po' && old.map.poNo === c.poNo && old.map.poLine === c.line && (old.map.assetId || '') === assetId;
 				line.map = { kind: 'po', poNo: c.poNo, poLine: c.line, assetId, machineName: c.machineName || machines.get(assetId) || '', by: same ? old.map.by : 'admin', confidence: same ? old.map.confidence : null, reason: same ? old.map.reason : '' };
 				if (Number(l.qty) > c.qtyPending + 1e-9) line.flags.push(`More than the PO has pending (${c.qtyPending} left)`);
-				if (Number(l.rate) > c.rate * 1.005 && c.rate > 0) line.flags.push(`Rate ${l.rate} is above the PO rate ${c.rate}`);
+				const rate = netRate(l);
+				if (rate > c.rate * 1.005 && c.rate > 0) line.flags.push(`Rate ${rate}${l.discPct ? ` (after ${l.discPct}% discount)` : ''} is above the PO rate ${c.rate}`);
 			} else if (m?.kind === 'machine') {
 				if (!machines.has(m.assetId)) throw new ApiError(400, 'UNKNOWN_MACHINE', `Line ${i + 1}: no machine ${m.assetId} in ${PLANTS[b.plant].name}.`);
 				const same = old.map?.kind === 'machine' && old.map.assetId === m.assetId;
