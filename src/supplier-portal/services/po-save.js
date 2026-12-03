@@ -39,6 +39,7 @@ import { erpWritesEnabled } from './erp-receiving.js';
 import { getItems, hsnForItems } from './erp-items.js';
 import { supplierLedgers } from './erp-ledgers.js';
 import { normaliseGstin } from './supplier-groups.js';
+import { jobsById, clientsById } from './po-jobs.js';
 import {
   DELIVERY_ADDRESSES, PAYMENT_TERMS, TRANSPORT_MODES, PURCHASE_DIVISION, CURRENCY_CODE,
   bufferStock, toPoItem, firstJobNo, supplierLastPaid,
@@ -121,11 +122,16 @@ export async function preparePo(site, body, { orderId = null, edit = null } = {}
   const ids = raw.map((l) => Number(l.itemId));
   // On an edit, requisition links come from the PO as it stands, never from the screen.
   const reqLineIds = edit ? [] : raw.flatMap((l) => (l.requisitionLineIds || []).map(String));
-  const [items, hsn, reqs, held] = await Promise.all([
+  // The job or client the buyer chose for a line not from a requisition.
+  const jobIds = raw.map((l) => Number(l.jobContentsId)).filter((n) => n > 0);
+  const clientIds = raw.map((l) => Number(l.clientId)).filter((n) => n > 0);
+  const [items, hsn, reqs, held, jobs, clients] = await Promise.all([
     getItems(site, ids),
     hsnForItems(site, ids),
     requisitionLines(site, reqLineIds),
     reqLinesHeldByTool(site, { exceptOrderId: orderId }),
+    jobsById(site, jobIds),
+    clientsById(site, clientIds),
   ]);
   const intraState = M.isIntraState(supplier.gstin, site);
 
@@ -193,13 +199,24 @@ export async function preparePo(site, body, { orderId = null, edit = null } = {}
         clientName: r.ClientName || null,
       });
     }
+    // A line not from a requisition may name a job, which sets its client,
+    // or only a client (Manu, 3 Dec 2026). Both optional.
+    const chosen = refs.length ? null : lineJobAndClient(l, { jobs, clients, kept, label });
+    if (chosen?.problem) lineProblems.push(chosen.problem);
+
     problems.push(...lineProblems);
     if (lineProblems.length) continue;
 
     // The client the stock is tagged to: the jobs' client when they share one.
-    const clientIds = [...new Set(refs.map((r) => r.clientId).filter((c) => c != null))];
-    const clientId = kept ? kept.clientId ?? null : (clientIds.length === 1 ? clientIds[0] : null);
-    const clientName = clientId != null ? (refs.find((r) => r.clientId === clientId)?.clientName || null) : null;
+    let clientId = null;
+    let clientName = null;
+    if (chosen) {
+      ({ clientId, clientName } = chosen);
+    } else {
+      const refClients = [...new Set(refs.map((r) => r.clientId).filter((c) => c != null))];
+      clientId = kept ? kept.clientId ?? null : (refClients.length === 1 ? refClients[0] : null);
+      clientName = clientId != null ? (refs.find((r) => r.clientId === clientId)?.clientName || kept?.clientName || null) : null;
+    }
 
     const q = M.lineQuantities(item, qty, rate);
     const tax = M.lineTax(q.amount, item.gstPct, intraState);
@@ -240,6 +257,7 @@ export async function preparePo(site, body, { orderId = null, edit = null } = {}
       expectedDate,
       clientId,
       clientName,
+      job: chosen?.job || null,
       reqRefs: refs.map(({ clientId: _c, clientName: _n, ...r }) => r),
       kg,
       floorFreeKg: buffer.floorFree,
@@ -266,6 +284,34 @@ export async function preparePo(site, body, { orderId = null, edit = null } = {}
     totals: { ...totals, wordsErp: erpAmountInWords(totals.net) },
     approvalNeeded: lines.some((l) => l.needsApproval),
   };
+}
+
+/**
+ * The job and client chosen for a line typed without a requisition. A job
+ * sets the client, whatever the screen sent. A job must be open, unless it is
+ * the one the line of an edited PO already had.
+ */
+export function lineJobAndClient(l, { jobs, clients, kept = null, label = 'A line' }) {
+  const jobId = Number(l.jobContentsId) || 0;
+  if (jobId > 0) {
+    const j = jobs.get(jobId);
+    const hadIt = Number(kept?.job?.jobContentsId) === jobId;
+    if (!j || j.deleted) return { problem: `${label}: the job chosen is not in the ERP.` };
+    if (!j.open && !hadIt) return { problem: `${label}: job ${j.jobRef} is closed or cancelled.` };
+    return {
+      job: { jobContentsId: j.jobContentsId, jobRef: j.jobRef, jobName: j.jobName || null },
+      clientId: j.clientId,
+      clientName: j.clientName,
+    };
+  }
+  const clientId = Number(l.clientId) || 0;
+  if (clientId > 0) {
+    const c = clients.get(clientId);
+    const hadIt = Number(kept?.clientId) === clientId;
+    if (!c && !hadIt) return { problem: `${label}: the client chosen is not a client ledger in the ERP.` };
+    return { job: null, clientId, clientName: c?.name || kept?.clientName || null };
+  }
+  return { job: null, clientId: null, clientName: null };
 }
 
 function stockSummary(r) {
@@ -494,8 +540,10 @@ export function erpRows(prepared, { userId, voucherDate, fYear, now }) {
       ReceiptWtPerPacking: 0,
       // Several jobs on one line: the ERP glues the IDs with no separator and
       // keeps the commas only in the job numbers. Copied as it is.
-      RefJobBookingJobCardContentsID: fromReq ? refs.map((r) => r.jobContentsId).join('').slice(0, REF_MAX) : null,
-      RefJobCardContentNo: fromReq ? refs.map((r) => r.jobRef).join(',').slice(0, REF_MAX) : null,
+      RefJobBookingJobCardContentsID: fromReq ? refs.map((r) => r.jobContentsId).join('').slice(0, REF_MAX)
+        : l.job ? String(l.job.jobContentsId) : null,
+      RefJobCardContentNo: fromReq ? refs.map((r) => r.jobRef).join(',').slice(0, REF_MAX)
+        : l.job ? l.job.jobRef : null,
       CurrentStockInStockUnit: 0, CurrentStockInPurchaseUnit: 0,
       IsReleased: 0, ReleasedBy: 0, IsCompleted: 0, CompletedBy: 0, IsCancelled: 0, CancelledBy: 0,
       IsAuditApproved: 0, AuditApprovedBy: 0, IsAuditCancelled: 0, AuditCancelledBy: 0,

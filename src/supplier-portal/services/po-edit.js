@@ -215,6 +215,11 @@ export async function loadPoForEdit(site, transactionId) {
       expectedDate: isoDate(d.ExpectedDeliveryDate),
       clientId: d.ClientID != null && Number(d.ClientID) > 0 ? Number(d.ClientID) : null,
       clientName: d.ClientName || null,
+      // The job of a line typed without a requisition: always one job there.
+      job: !(Number(d.RequisitionTransactionID) > 0) && /^\d+$/.test(String(d.RefJobBookingJobCardContentsID || '').trim()) ? {
+        jobContentsId: Number(String(d.RefJobBookingJobCardContentsID).trim()),
+        jobRef: String(d.RefJobCardContentNo || '').trim(),
+      } : null,
       requisition: Number(d.RequisitionTransactionID) > 0 ? {
         requisitionTransactionId: Number(d.RequisitionTransactionID),
         reqNo: d.ReqNo || null,

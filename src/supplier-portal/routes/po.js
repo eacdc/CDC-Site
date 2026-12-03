@@ -13,6 +13,8 @@
  *   GET  /po/item-form                 every item group's fields, for a new item
  *   POST /po/items                     { groupId, values: { Field: value }, dryRun? }: a new item in ItemMaster
  *   GET  /po/items/:itemId/context?clientId=   last paid rates and buffer stock for a line
+ *   GET  /po/clients                   client ledgers, for a line's client
+ *   GET  /po/jobs?q=                   open jobs (a row per job card content) matching q, newest first
  *
  *   GET  /po/orders?from=&to=          POs in a date range, from the ERP and the tool
  *   POST /po/orders                    check and save a PO: to the ERP, or to wait for approval
@@ -41,6 +43,7 @@ import {
 import { reqLinesHeldByTool } from '../services/po-save.js';
 import { pendingIndents, createPreq } from '../services/preq.js';
 import { itemForm, createItem } from '../services/item-create.js';
+import { poClients, searchJobs } from '../services/po-jobs.js';
 import {
   actorOf, createOrder, getOrder, approvalQueue, approveOrder, retrySave, cancelOrder,
   approvalImageKey, listOrders, editOrder,
@@ -115,6 +118,15 @@ router.get('/items/:itemId/context', async (req, res, next) => {
     if (!ctx) return res.status(404).json({ error: 'Item not found.' });
     return res.json(ctx);
   } catch (err) { return next(err); }
+});
+
+// The job and client a line is for: optional; a job sets the client.
+router.get('/clients', async (req, res, next) => {
+  try { res.json({ clients: await poClients(req.sp.site) }); } catch (err) { next(err); }
+});
+
+router.get('/jobs', async (req, res, next) => {
+  try { res.json({ jobs: await searchJobs(req.sp.site, { q: String(req.query.q || '').slice(0, 100) }) }); } catch (err) { next(err); }
 });
 
 /** yyyy-mm-dd, or the fallback. */

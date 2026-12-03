@@ -70,6 +70,8 @@ const lineSchema = new Schema({
   expectedDate: String, // yyyy-mm-dd
   clientId: Number,
   clientName: String,
+  // The job chosen for a line typed without a requisition (its job card content).
+  job: { jobContentsId: Number, jobRef: String, jobName: String },
   reqRefs: [{
     _id: false,
     reqLineId: String,
