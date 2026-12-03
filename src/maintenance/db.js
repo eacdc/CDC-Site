@@ -388,6 +388,8 @@ export const billSchema = new Schema({
 	readAt: { type: Date, default: null },
 	submittedAt: { type: Date, default: null },
 	submittedBy: actor,
+	/** Goods receipts made when it was submitted: its stock PO lines, into stock. */
+	grnNos: { type: [String], default: [] },
 	cancelledAt: { type: Date, default: null },
 	cancelledBy: actor,
 	cancelReason: { type: String, default: '' },
@@ -444,6 +446,8 @@ const grnSchema = new Schema({
 	supplierName: { type: String, default: '' },
 	challanNo: { type: String, default: '' },
 	note: { type: String, default: '' },
+	/** Made by submitting this bill (a bill means the goods came: Manu, 3 Dec 2026). */
+	billId: { type: String, default: '' },
 	lines: { type: [new Schema({ poLine: Number, itemCode: String, itemName: String, qty: Number, unit: String }, { _id: false })], default: [] },
 	by: actor,
 	cancelled: { type: Boolean, default: false },
