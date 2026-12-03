@@ -165,6 +165,8 @@ export const ticketSchema = new Schema({
 	machineName: { type: String, default: '' },
 	departmentCode: { type: String, default: '' },
 	type: { type: String, enum: TICKET_TYPES, required: true },
+	/** Planned maintenance: the plan's due date it is for ('' when the machine has no plan). */
+	pmDueDate: { type: String, default: '' },
 	status: { type: String, enum: TICKET_STATUSES, default: 'Open' },
 	problem: { type: String, default: '' },
 	source: { type: String, enum: ['whatsapp', 'app', 'form'], required: true },

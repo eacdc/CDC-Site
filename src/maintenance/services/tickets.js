@@ -28,7 +28,8 @@ import { ApiError } from '../errors.js';
 import {
 	reportPost, closedPost, assignedMessage, stoppedMessage, storeTicketPhoto, photoUrl, send, postsFor, groupFor, dmTo, targetText, fmtWhen,
 } from './wa-post.js';
-import { can, PLANTS, CAN, ROLES, OPEN_TICKET_STATUSES, TICKET_TARGETS } from '../config.js';
+import { can, PLANTS, CAN, ROLES, OPEN_TICKET_STATUSES, TICKET_TARGETS, PM_TICKET } from '../config.js';
+import { pendingDueDates, todayIst } from './pm-dates.js';
 import { assertPlant } from '../auth.js';
 
 export { groupFor };
@@ -36,16 +37,49 @@ export { groupFor };
 // ── machine status, downtime, targets ─────────────────────────────────
 
 /**
- * The machine status its open tickets call for. A Breakdown means Down; an
- * Issue means Running with issue (an idle machine stays Idle); no open
- * ticket puts a ticket status back to Running and leaves Idle and planned
- * maintenance alone.
+ * The machine status its open tickets call for. A Breakdown means Down; a
+ * Planned maintenance ticket means Under planned maintenance; an Issue means
+ * Running with issue (an idle machine stays Idle). No open ticket puts a
+ * ticket status back to Running and leaves Idle alone.
  */
 export function deriveMachineStatus(current, openTickets) {
 	if (openTickets.some((t) => t.type === 'Breakdown')) return 'Down';
+	if (openTickets.some((t) => t.type === PM_TICKET)) return 'Under planned maintenance';
 	if (openTickets.length) return current === 'Idle' ? 'Idle' : 'Running with issue';
-	if (current === 'Down' || current === 'Running with issue') return 'Running';
+	if (current === 'Down' || current === 'Running with issue' || current === 'Under planned maintenance') return 'Running';
 	return current;
+}
+
+/**
+ * The plan date a Planned maintenance ticket is for: the one chosen (it must
+ * be one still to do), else the earliest still to do; '' for another type or
+ * a machine with no plan.
+ */
+export function pmDateFor(machine, type, wanted = '') {
+	if (type !== PM_TICKET || !machine.pmPlan) return '';
+	const pending = pendingDueDates(machine.pmPlan, machine.pmDone || []).map((x) => x.date);
+	if (wanted) {
+		if (!pending.includes(wanted)) throw new ApiError(400, 'NOT_A_PLAN_DATE', `${wanted} is not one of ${machine.assetId}'s planned dates still to do.`);
+		return wanted;
+	}
+	return pending[0] || '';
+}
+
+/** The India date of a moment, YYYY-MM-DD. */
+const istDay = (at) => todayIst(new Date(at));
+
+/**
+ * A closed Planned maintenance ticket fills its plan date's Actual date with
+ * the day it closed (a date already marked done is left as it is).
+ */
+async function fillPmActual(t, user, closedAt) {
+	if (t.type !== PM_TICKET || !t.pmDueDate) return;
+	const m = await Machine.findOne({ assetId: t.assetId });
+	if (!m || !m.pmPlan || (m.pmDone || []).some((d) => d.dueDate === t.pmDueDate)) return;
+	const doneOn = istDay(closedAt);
+	m.pmDone = [...(m.pmDone || []), { dueDate: t.pmDueDate, doneOn, note: `Ticket ${t.ticketNo}`, by: actorOf(user), at: new Date() }];
+	await m.save();
+	await audit({ user, entity: 'machine', entityId: t.assetId, action: 'pm-done', changes: [{ field: 'pmDone', from: t.pmDueDate, to: doneOn }], note: `Ticket ${t.ticketNo}` });
 }
 
 export function minutesBetween(from, to) {
@@ -119,6 +153,7 @@ function present(t, { full = false } = {}) {
 		machineName: t.machineName,
 		departmentCode: t.departmentCode,
 		type: t.type,
+		pmDueDate: t.pmDueDate || '',
 		status: t.status,
 		open,
 		problem: t.problem,
@@ -159,14 +194,14 @@ async function placeOf(m) {
 async function postNewTicket(machine, ticket, reporter, mediaKey = '') {
 	const to = groupFor(machine.plant);
 	if (!to) return 'no-group';
-	const text = reportPost({ machine, ...(await placeOf(machine)), type: ticket.type, problem: ticket.problem, reporter, ticketNo: ticket.ticketNo });
+	const text = reportPost({ machine, ...(await placeOf(machine)), type: ticket.type, problem: ticket.problem, reporter, ticketNo: ticket.ticketNo, pmDueDate: ticket.pmDueDate });
 	return send({ ticketNo: ticket.ticketNo, kind: 'report', to, toName: 'maintenance group', text, mediaKey });
 }
 
 // ── opening ─────────────────────────────────────────────────────────────
 
 /** Opens a ticket. `reporter` is { id?, name, phone }; `by` the actor written to the audit. */
-export async function openTicket({ machine, type, problem, source, reporter, reportedAt = new Date(), mediaKey = '', by = SYSTEM }) {
+export async function openTicket({ machine, type, problem, source, reporter, reportedAt = new Date(), mediaKey = '', by = SYSTEM, pmDueDate = '' }) {
 	await ready();
 	const ticketNo = formatTicketNo(machine.plant, await nextSeq(`ticket:${machine.plant}`));
 	const doc = await Ticket.create({
@@ -176,6 +211,7 @@ export async function openTicket({ machine, type, problem, source, reporter, rep
 		machineName: machine.name,
 		departmentCode: machine.departmentCode,
 		type,
+		pmDueDate,
 		status: 'Open',
 		problem,
 		source,
@@ -196,15 +232,16 @@ export async function openTicket({ machine, type, problem, source, reporter, rep
  * into the plant's WhatsApp group. The person is whoever they say they are; a
  * mobile that belongs to a module user is shown under that user's name.
  */
-export async function reportFromForm({ assetId, type, problem, name, mobile, photo = null }) {
+export async function reportFromForm({ assetId, type, problem, name, mobile, photo = null, pmDueDate = '' }) {
 	await ready();
 	const m = await Machine.findOne({ assetId }).lean();
 	if (!m || m.retired) throw new ApiError(404, 'UNKNOWN_MACHINE', `No machine ${assetId} in the register.`);
 	const user = await User.findOne({ mobile, active: true }, { name: 1 }).lean();
 	const reporter = { id: user ? String(user._id) : '', name: user?.name || name, phone: mobile };
 	const mediaKey = photo?.length ? await storeTicketPhoto(photo, m.plant) : '';
+	const pmDate = pmDateFor(m, type, pmDueDate);
 	const ticket = await openTicket({
-		machine: m, type, problem, source: 'form', reporter, mediaKey,
+		machine: m, type, problem, source: 'form', reporter, mediaKey, pmDueDate: pmDate,
 		by: { id: reporter.id || `form:${mobile}`, name: `${reporter.name} (QR form)` },
 	});
 	const posted = await postNewTicket(m, ticket, reporter, mediaKey);
@@ -212,14 +249,14 @@ export async function reportFromForm({ assetId, type, problem, name, mobile, pho
 }
 
 /** A ticket opened from the screens (a phone call, a message). Posted to the group too. */
-export async function raiseTicket(user, { assetId, type, problem }) {
+export async function raiseTicket(user, { assetId, type, problem, pmDueDate = '' }) {
 	await ready();
 	const m = await Machine.findOne({ assetId }).lean();
 	if (!m) throw new ApiError(404, 'UNKNOWN_MACHINE', `No machine ${assetId} in the register.`);
 	assertPlant(user, m.plant);
 	if (m.retired) throw new ApiError(409, 'RETIRED', `${assetId} is retired.`);
 	const reporter = personOf(user);
-	const ticket = await openTicket({ machine: m, type, problem, source: 'app', reporter, by: actorOf(user) });
+	const ticket = await openTicket({ machine: m, type, problem, source: 'app', reporter, by: actorOf(user), pmDueDate: pmDateFor(m, type, pmDueDate) });
 	const posted = await postNewTicket(m, ticket, reporter);
 	return { ticket, posted };
 }
@@ -270,6 +307,7 @@ export async function listTickets(user, q = {}) {
 		open: openRows.length,
 		breakdowns: openRows.filter((t) => t.type === 'Breakdown').length,
 		issues: openRows.filter((t) => t.type === 'Issue').length,
+		planned: openRows.filter((t) => t.type === PM_TICKET).length,
 		unassigned: openRows.filter((t) => t.status === 'Open').length,
 		inProgress: openRows.filter((t) => t.status === 'In progress').length,
 		mine: openRows.filter((t) => t.assignedTo?.id === String(user.id)).length,
@@ -360,6 +398,9 @@ export async function publicMachine(assetId) {
 		})),
 		// Where the plant has a WhatsApp group, a new ticket is also posted there.
 		whatsappGroup: Boolean(groupFor(m.plant)),
+		// For a Planned maintenance ticket: the plan's dates still to do (missed, then coming).
+		hasPlan: Boolean(m.pmPlan),
+		pmDates: pendingDueDates(m.pmPlan, m.pmDone || []),
 	};
 }
 
@@ -452,6 +493,7 @@ export async function closeTicket(user, ticketNo, { note = '', runningAt } = {})
 	if (!wasAssigned) t.assignedTo = actorOf(user);
 	t.updates.push({ kind: 'status', by: personOf(user), text: note ? `Closed: ${note}` : 'Closed' });
 	await saveWith(user, t, 'closed', note);
+	await fillPmActual(t, user, now);
 	await refreshMachineStatus(t.assetId, { by: actorOf(user), at: t.runningAt || now, note: t.ticketNo });
 
 	let posted = 'no-group';
@@ -506,6 +548,15 @@ export async function setCloseTime(user, ticketNo, { closedAt, runningAt }) {
 	t.updatedBy = actorOf(user);
 	await t.save();
 	await audit({ user, entity: 'ticket', entityId: t.ticketNo, action: 'times', changes, note: text });
+	if (t.type === PM_TICKET && t.pmDueDate) {
+		const m = await Machine.findOne({ assetId: t.assetId });
+		const entry = (m?.pmDone || []).find((d) => d.dueDate === t.pmDueDate && d.note === `Ticket ${t.ticketNo}`);
+		if (entry && entry.doneOn !== istDay(closed)) {
+			entry.doneOn = istDay(closed);
+			m.markModified('pmDone');
+			await m.save();
+		}
+	}
 	return present(t.toObject(), { full: true });
 }
 
@@ -535,6 +586,7 @@ export async function noteTicket(user, ticketNo, text) {
 export async function setTicketType(user, ticketNo, type) {
 	const t = await findTicket(user, ticketNo);
 	assertOpen(t);
+	if (t.type === PM_TICKET || type === PM_TICKET) throw new ApiError(409, 'TYPE_FIXED', 'A planned maintenance ticket stays planned maintenance: cancel it and raise another instead.');
 	if (t.type === type) return present(t.toObject(), { full: true });
 	const from = t.type;
 	t.type = type;

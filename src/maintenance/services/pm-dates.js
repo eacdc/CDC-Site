@@ -157,3 +157,25 @@ export function pmSummary(plan, done = [], today = todayIst()) {
 		lastDoneOn: last?.doneOn || null,
 	};
 }
+
+/**
+ * The plan's dates still to do, for a planned maintenance ticket: the missed
+ * ones (since the plan was saved) and the next `ahead` coming, oldest first.
+ * [{ date, missed }].
+ */
+export function pendingDueDates(plan, done = [], today = todayIst(), { ahead = 2 } = {}) {
+	if (!plan || !plan.startDate) return [];
+	const doneDates = new Set(done.map((x) => x.dueDate));
+	const since = plan.setAt ? todayIst(new Date(plan.setAt)) : plan.startDate;
+	const missedFrom = since > plan.startDate ? since : plan.startDate;
+	const missed = today > missedFrom ? dueDatesBetween(plan, missedFrom, addDays(today, -1)).filter((d) => !doneDates.has(d)) : [];
+	const coming = [];
+	let probe = today < plan.startDate ? plan.startDate : today;
+	for (let i = 0; i < 5 && coming.length < ahead; i += 1) {
+		for (const d of dueDatesBetween(plan, probe, addDays(probe, 400))) {
+			if (!doneDates.has(d) && coming.length < ahead) coming.push(d);
+		}
+		probe = addDays(probe, 401);
+	}
+	return [...missed.map((date) => ({ date, missed: true })), ...coming.map((date) => ({ date, missed: false }))];
+}
