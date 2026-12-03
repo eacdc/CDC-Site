@@ -42,6 +42,7 @@
  *   POST /tickets/:ticketNo/assign       { userId }
  *   POST /tickets/:ticketNo/start
  *   POST /tickets/:ticketNo/close        { note, runningAt? }
+ *   POST /tickets/:ticketNo/close-time   { closedAt, runningAt? }  admin: correct a closed ticket's times
  *   POST /tickets/:ticketNo/cancel       { reason }
  *   POST /tickets/:ticketNo/note         { text }
  *   POST /tickets/:ticketNo/type         { type: Breakdown | Issue }
@@ -67,10 +68,10 @@ import {
 	parse, loginBody, machinesQuery, machineCreateBody, machineUpdateBody, assetIdParam, statusBody, criticalityBody,
 	retireBody, userCreateBody, userUpdateBody, userIdParam, myPinBody, myLanguageBody, departmentBody, departmentUpdateBody, machineTypeBody,
 	erpMachinesQuery, sheetBody, labelsQuery, pmPlanBody, pmDoneBody, pmDueParam, pmQuery,
-	ticketsQuery, ticketNoParam, raiseTicketBody, publicReportBody, assignBody, closeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
+	ticketsQuery, ticketNoParam, raiseTicketBody, publicReportBody, assignBody, closeBody, closeTimeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
 } from './schemas.js';
 import {
-	listTickets, getTicket, raiseTicket, assignTicket, closeTicket, cancelTicket, noteTicket, setTicketType,
+	listTickets, getTicket, raiseTicket, assignTicket, closeTicket, setCloseTime, cancelTicket, noteTicket, setTicketType,
 	assignees, machineTickets, publicMachine, reportFromForm,
 } from './services/tickets.js';
 import { whatsappStatus } from './services/wa-post.js';
@@ -338,6 +339,7 @@ const ticketAction = (permission, schema, fn) => [requireCan(permission), async 
 
 router.post('/tickets/:ticketNo/assign', ...ticketAction('manageTickets', assignBody, (u, no, b) => assignTicket(u, no, b)));
 router.post('/tickets/:ticketNo/close', ...ticketAction('workTickets', closeBody, (u, no, b) => closeTicket(u, no, b)));
+router.post('/tickets/:ticketNo/close-time', ...ticketAction('editTicketTimes', closeTimeBody, (u, no, b) => setCloseTime(u, no, b)));
 router.post('/tickets/:ticketNo/cancel', ...ticketAction('manageTickets', cancelBody, (u, no, b) => cancelTicket(u, no, b.reason)));
 router.post('/tickets/:ticketNo/note', ...ticketAction('workTickets', noteBody, (u, no, b) => noteTicket(u, no, b.text)));
 router.post('/tickets/:ticketNo/type', ...ticketAction('manageTickets', ticketTypeBody, (u, no, b) => setTicketType(u, no, b.type)));

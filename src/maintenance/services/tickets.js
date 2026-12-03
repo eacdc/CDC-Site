@@ -26,7 +26,7 @@
 import { ready, Machine, Ticket, User, Department, nextSeq, audit } from '../db.js';
 import { ApiError } from '../errors.js';
 import {
-	reportPost, closedPost, assignedMessage, stoppedMessage, storeTicketPhoto, photoUrl, send, postsFor, groupFor, dmTo, targetText,
+	reportPost, closedPost, assignedMessage, stoppedMessage, storeTicketPhoto, photoUrl, send, postsFor, groupFor, dmTo, targetText, fmtWhen,
 } from './wa-post.js';
 import { can, PLANTS, CAN, ROLES, OPEN_TICKET_STATUSES, TICKET_TARGETS } from '../config.js';
 import { assertPlant } from '../auth.js';
@@ -304,6 +304,7 @@ export async function getTicket(user, ticketNo) {
 		machine: machine ? { status: machine.status, criticality: machine.criticality ?? null, name: machine.name } : null,
 		canManage: can(user.role, 'manageTickets'),
 		canWork: can(user.role, 'workTickets'),
+		canEditTimes: can(user.role, 'editTicketTimes'),
 	};
 }
 
@@ -462,6 +463,50 @@ export async function closeTicket(user, ticketNo, { note = '', runningAt } = {})
 	}
 	const messaged = wasAssigned ? await tellAssignee(t, user, 'closed', note) : 'not-needed';
 	return { ticket: present(t.toObject(), { full: true }), posted, messaged };
+}
+
+/**
+ * An admin correcting a closed ticket's times: when it was closed, and for a
+ * Breakdown when the machine ran again (the downtime is worked out again).
+ * Shown in the timeline and the audit; nothing is sent on WhatsApp.
+ */
+export async function setCloseTime(user, ticketNo, { closedAt, runningAt }) {
+	const t = await findTicket(user, ticketNo);
+	if (t.status !== 'Closed') throw new ApiError(409, 'NOT_CLOSED', `${t.ticketNo} is not closed.`);
+	const bad = (msg) => new ApiError(400, 'VALIDATION_FAILED', msg);
+	const latest = new Date(Date.now() + 5 * 60000);
+	// The screens pick times to the minute: the minute something happened in counts as on time.
+	const minuteOf = (d) => Math.floor(new Date(d).getTime() / 60000) * 60000;
+	const closed = new Date(closedAt);
+	if (closed > latest) throw bad('The closing time is in the future.');
+	if (+closed < minuteOf(t.reportedAt)) throw bad(`The closing time is before the ticket was reported (${fmtWhen(t.reportedAt)}).`);
+
+	const changes = [];
+	const said = [];
+	if (+closed !== +t.closedAt) {
+		changes.push({ field: 'closedAt', from: t.closedAt, to: closed });
+		said.push(`Closed ${fmtWhen(t.closedAt)} → ${fmtWhen(closed)}`);
+	}
+	if (t.type === 'Breakdown') {
+		const ran = runningAt ? new Date(runningAt) : t.runningAt || closed;
+		if (minuteOf(ran) > minuteOf(closed)) throw bad('The machine cannot run again after the ticket was closed. Change the running-again time too.');
+		if (t.downSince && +ran < minuteOf(t.downSince)) throw bad(`Running again is before the machine stopped (${fmtWhen(t.downSince)}).`);
+		if (+ran !== +t.runningAt) {
+			const minutes = minutesBetween(t.downSince, ran);
+			changes.push({ field: 'runningAt', from: t.runningAt, to: ran }, { field: 'downtimeMinutes', from: t.downtimeMinutes, to: minutes });
+			said.push(`Running again ${t.runningAt ? fmtWhen(t.runningAt) : '–'} → ${fmtWhen(ran)}`);
+			t.runningAt = ran;
+			t.downtimeMinutes = minutes;
+		}
+	}
+	if (!changes.length) return present(t.toObject(), { full: true });
+	t.closedAt = closed;
+	const text = said.join('; ');
+	t.updates.push({ kind: 'times', by: personOf(user), text });
+	t.updatedBy = actorOf(user);
+	await t.save();
+	await audit({ user, entity: 'ticket', entityId: t.ticketNo, action: 'times', changes, note: text });
+	return present(t.toObject(), { full: true });
 }
 
 export async function cancelTicket(user, ticketNo, reason) {

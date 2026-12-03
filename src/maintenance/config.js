@@ -68,6 +68,8 @@ export const CAN = {
 	planMaintenance: ['admin'],
 	/** Mark a planned maintenance as done (the plan's Actual date). */
 	recordMaintenance: ['admin', 'coordinator', 'plant_head', 'engineer'],
+	/** Correct a closed ticket's closing time (and running-again time, which sets the downtime). */
+	editTicketTimes: ['admin'],
 };
 export const PRIVILEGED_ROLES = ['admin', 'management'];
 

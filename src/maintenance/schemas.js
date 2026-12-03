@@ -204,6 +204,11 @@ export const closeBody = z.object({
 	note: optText(2000).default(''),
 	runningAt: z.iso.datetime({ offset: true }).optional(),
 });
+/** An admin correcting when a closed ticket was closed (and, for a Breakdown, ran again). */
+export const closeTimeBody = z.object({
+	closedAt: z.iso.datetime({ offset: true }),
+	runningAt: z.iso.datetime({ offset: true }).optional(),
+});
 export const cancelBody = z.object({ reason: text(300).min(3, 'Say why the ticket is cancelled.') });
 export const noteBody = z.object({ text: text(2000).min(1, 'Write the note.') });
 export const ticketTypeBody = z.object({ type: z.enum(TICKET_TYPES) });
