@@ -12,7 +12,7 @@ import { fyOf, formatPoNo, parsePoNo, poTotals, gstSplit, inr, usd, rupeesInWord
 import { parseRegister } from './services/po-import.js';
 import { buildPoPdf, poDate } from './services/po-pdf.js';
 import { PDFDocument, PDFName } from 'pdf-lib';
-import { decideMatches, billChecks } from './services/bill-ai.js';
+import { decideMatches, billChecks, netRate, lineNet } from './services/bill-ai.js';
 import { billKeyOf } from './services/bills.js';
 import { registerRows, monthOf } from './services/stock.js';
 
@@ -623,6 +623,19 @@ test('a bill line is matched only at 95 or more and when the checks agree', () =
 	assert.equal(out[0].assetId, 'PAN-PRT-001', 'a PO line with no machine takes the one the bill names');
 	assert.equal(out[2].assetId, 'PAN-PRT-001', "a PO line's own machine stays"); 
 	assert.match(out[4].reason, /not one of this supplier's pending lines/);
+});
+
+test('a line discount lowers the amount and the rate compared with the PO', () => {
+	const l = { qty: 4, rate: 2500, discPct: 10, amount: 9000 };
+	assert.equal(lineNet(l), 9000);
+	assert.equal(netRate(l), 2250);
+	const c = billChecks({ lines: [l], cgst: 810, sgst: 810, total: 10620 });
+	assert.deepEqual([c.lineSum, c.badLines, c.totalOk], [9000, 0, true]);
+	const cand = new Map([['PO/CDC-K/9/26-27#1', { poNo: 'PO/CDC-K/9/26-27', line: 1, qtyPending: 4, rate: 2300 }]]);
+	const [ok] = decideMatches([l], [{ line: 1, poNo: 'PO/CDC-K/9/26-27', poLine: 1, confidence: 97, reason: 'same' }], cand, new Map());
+	assert.equal(ok.flags.length, 0, '2500 less 10% = 2250 is not above the PO rate 2300');
+	const [high] = decideMatches([{ ...l, discPct: 0, amount: 10000 }], [{ line: 1, poNo: 'PO/CDC-K/9/26-27', poLine: 1, confidence: 97, reason: 'same' }], cand, new Map());
+	assert.match(high.flags.join(), /above the PO rate 2300/);
 });
 
 test('bill sums: lines, charges and taxes against the total', () => {

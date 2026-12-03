@@ -51,8 +51,8 @@ const BILL_SCHEMA = {
 			items: {
 				type: 'object',
 				additionalProperties: false,
-				required: ['description', 'hsn', 'qty', 'unit', 'rate', 'amount', 'gstRate', 'machineHint'],
-				properties: { description: { type: 'string' }, hsn: str, qty: num, unit: str, rate: num, amount: num, gstRate: num, machineHint: str },
+				required: ['description', 'hsn', 'qty', 'unit', 'rate', 'discPct', 'amount', 'gstRate', 'machineHint'],
+				properties: { description: { type: 'string' }, hsn: str, qty: num, unit: str, rate: num, discPct: num, amount: num, gstRate: num, machineHint: str },
 			},
 		},
 		discount: num, packing: num, freight: num, otherCharges: num,
@@ -69,7 +69,8 @@ Copy what is printed; do not work anything out or correct it.
 - billNo: the invoice number exactly as printed. billDate: as YYYY-MM-DD; Indian bills write dates day first (05/12/2026 is 5 December 2026).
 - currency: INR unless the bill is in another currency (USD, EUR...).
 - poRefs: every purchase order number printed on the bill (CDC's look like PO/CDC-K/298/26-27), as printed.
-- lines: one per item or service row of the bill's item table, in order. description: the item text in full, with any part number. qty, rate, amount: numbers without commas or currency signs; amount is the row's value before GST. gstRate: the row's total GST % (18 for 9% CGST + 9% SGST) if printed.
+- lines: one per item or service row of the bill's item table, in order. description: the item text in full, with any part number. qty, rate, amount: numbers without commas or currency signs; rate is the rate before discount, amount is the row's value after its discount and before GST. discPct: the row's discount % (a "Disc %" column, "less 10%"); if the row gives a discount amount instead, the % it is of qty × rate; 0 if none. gstRate: the row's total GST % (18 for 9% CGST + 9% SGST) if printed.
+- A discount on the whole bill (not on one row) goes in discount, as an amount.
 - Freight, courier, packing and forwarding, discount and round-off go in their own fields, not in lines, even when printed as rows of the item table. Charges that fit none of these go in otherCharges.
 - cgst, sgst, igst: the tax amounts. total: the grand total payable.
 - machineHint: a machine named for that row or for the whole bill (make, model, serial, "for Heidelberg CD 102"), else "".
@@ -129,7 +130,7 @@ export async function matchLines({ supplierName, billPoRefs, lines, poLines, mac
 	const payload = {
 		supplier: supplierName,
 		poNumbersPrintedOnBill: billPoRefs,
-		billLines: lines.map((l, i) => ({ line: i + 1, description: l.description, qty: l.qty, unit: l.unit, rate: l.rate, machineHint: l.machineHint || null })),
+		billLines: lines.map((l, i) => ({ line: i + 1, description: l.description, qty: l.qty, unit: l.unit, rate: netRate(l), machineHint: l.machineHint || null })),
 		pendingPoLines: poLines,
 		machines,
 	};
@@ -142,6 +143,16 @@ export async function matchLines({ supplierName, billPoRefs, lines, poLines, mac
 }
 
 const near = (a, b) => Math.abs(a - b) <= Math.max(0.01, Math.abs(b) * 0.005);
+
+/** A line's rate after its discount: what is compared with the PO's rate. */
+export function netRate(l) {
+	return Math.round((Number(l.rate) || 0) * (1 - (Number(l.discPct) || 0) / 100) * 10000) / 10000;
+}
+
+/** qty × rate less the line's discount, to the paisa. */
+export function lineNet(l) {
+	return Math.round((Number(l.qty) || 0) * (Number(l.rate) || 0) * (1 - (Number(l.discPct) || 0) / 100) * 100) / 100;
+}
 
 /**
  * Turns the model's answers into each line's mapping (no model here).
@@ -169,7 +180,8 @@ export function decideMatches(lines, matches, candidates, machineIds) {
 			const qty = Number(l.qty) || 0;
 			const left = c.qtyPending - (usedQty.get(key) || 0);
 			if (qty > left + 1e-9) out.flags.push(`More than the PO has pending (${left} left)`);
-			if (Number(l.rate) > 0 && c.rate > 0 && Number(l.rate) > c.rate && !near(Number(l.rate), c.rate)) out.flags.push(`Rate ${l.rate} is above the PO rate ${c.rate}`);
+			const rate = netRate(l);
+			if (rate > 0 && c.rate > 0 && rate > c.rate && !near(rate, c.rate)) out.flags.push(`Rate ${rate}${Number(l.discPct) ? ` (after ${l.discPct}% discount)` : ''} is above the PO rate ${c.rate}`);
 			out.applied = confidence >= SURE && qty <= left + 1e-9;
 			if (out.applied) usedQty.set(key, (usedQty.get(key) || 0) + qty);
 			return out;
@@ -186,12 +198,12 @@ export function decideMatches(lines, matches, candidates, machineIds) {
 /** Sum checks on what was read: lines vs the bill's figures. */
 export function billChecks(b) {
 	const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-	const lineSum = r2((b.lines || []).reduce((s, l) => s + (Number(l.amount) || (Number(l.qty) || 0) * (Number(l.rate) || 0)), 0));
+	const lineSum = r2((b.lines || []).reduce((s, l) => s + (Number(l.amount) || lineNet(l)), 0));
 	const taxable = r2(lineSum - (Number(b.discount) || 0) + (Number(b.packing) || 0) + (Number(b.freight) || 0) + (Number(b.otherCharges) || 0));
 	const taxes = r2((Number(b.cgst) || 0) + (Number(b.sgst) || 0) + (Number(b.igst) || 0));
 	const worked = r2(taxable + taxes + (Number(b.roundOff) || 0));
 	const total = Number(b.total) || 0;
-	const lineMaths = (b.lines || []).filter((l) => l.qty && l.rate && l.amount && Math.abs(l.qty * l.rate - l.amount) > Math.max(1, l.amount * 0.01)).length;
+	const lineMaths = (b.lines || []).filter((l) => l.qty && l.rate && l.amount && Math.abs(lineNet(l) - l.amount) > Math.max(1, l.amount * 0.01)).length;
 	return {
 		lineSum, taxable, taxes, worked,
 		totalOk: total > 0 && Math.abs(worked - total) <= 1.5,

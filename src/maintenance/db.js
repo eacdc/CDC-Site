@@ -345,6 +345,8 @@ const billLineSchema = new Schema({
 	qty: { type: Number, default: 0 },
 	unit: { type: String, default: '' },
 	rate: { type: Number, default: 0 },
+	/** The supplier's discount on this line, %; amount is after it. */
+	discPct: { type: Number, default: 0 },
 	amount: { type: Number, default: 0 },
 	gstRate: { type: Number, default: null },
 	machineHint: { type: String, default: '' },
