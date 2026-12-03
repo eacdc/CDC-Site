@@ -421,9 +421,20 @@ async function saveWith(user, t, action, note = '') {
  * TICKET_TARGETS code), and sends them the ticket on WhatsApp. Assigning again
  * changes the engineer and/or the target and messages the engineer again.
  */
-export async function assignTicket(user, ticketNo, { userId, target }) {
+export async function assignTicket(user, ticketNo, { userId = '', target }) {
 	const t = await findTicket(user, ticketNo);
 	assertOpen(t);
+	if (!userId) {
+		// Planned maintenance: assigning is optional, so the to-be-done time can be set on its own.
+		if (t.type !== PM_TICKET) throw new ApiError(400, 'VALIDATION_FAILED', 'Choose who to assign it to.');
+		const now = new Date();
+		const dueAt = dueAtFor(target, now);
+		t.target = { code: target, dueAt, setBy: actorOf(user), setAt: now };
+		const when = targetText(targetLabel(target), dueAt, { sameDay: target === 'same-day' });
+		t.updates.push({ at: now, kind: 'note', by: personOf(user), text: `To be done: ${when}` });
+		await saveWith(user, t, 'target', when);
+		return { ticket: present(t.toObject(), { full: true }), messaged: 'not-needed' };
+	}
 	const person = await User.findById(userId).lean();
 	if (!person || !person.active) throw new ApiError(400, 'UNKNOWN_USER', 'That person is not an active user.');
 	if (!CAN.workTickets.includes(person.role)) throw new ApiError(400, 'CANNOT_WORK_TICKETS', `A ${ROLES[person.role]?.label || person.role} cannot be assigned tickets.`);
