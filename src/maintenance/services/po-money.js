@@ -131,20 +131,24 @@ export function inr(n) {
 	return `${v < 0 ? '-' : ''}${rest ? `${rest},` : ''}${last3}.${frac}`;
 }
 
-/**
- * Where a PO stands: Closed (by hand), Billed (every line), Part billed,
- * or Open (nothing billed yet).
- */
-export function poStatus(po) {
-	if (po.closed) return 'Closed';
+/** Every line billed in full. */
+export function poFullyBilled(po) {
 	const lines = po.lines || [];
-	const billed = lines.filter((l) => (l.billedQty || 0) >= (l.qty || 0) - 1e-9 && l.qty > 0).length;
-	const any = lines.some((l) => (l.billedQty || 0) > 0);
-	if (lines.length && billed === lines.length) return 'Billed';
-	return any ? 'Part billed' : 'Open';
+	return lines.length > 0 && lines.every((l) => (l.billedQty || 0) >= (l.qty || 0) - 1e-9 && l.qty > 0);
 }
 
-export const PO_STATUSES = ['Open', 'Part billed', 'Billed', 'Closed'];
+/**
+ * Where a PO stands: Closed (by hand, or every line billed in full: Manu,
+ * 3 Dec 2026), Part billed, or Open (nothing billed yet). Fully billed is
+ * worked out from the lines, not stored, so a bill cancelled or changed
+ * opens the PO again by itself.
+ */
+export function poStatus(po) {
+	if (po.closed || poFullyBilled(po)) return 'Closed';
+	return (po.lines || []).some((l) => (l.billedQty || 0) > 0) ? 'Part billed' : 'Open';
+}
+
+export const PO_STATUSES = ['Open', 'Part billed', 'Closed'];
 
 /** A name compared without case, spaces or punctuation differences. */
 export function nameKey(s) {
