@@ -7,6 +7,11 @@ import { planImport, rowToBody, normaliseDate, parseSheet, departmentForErp, erp
 import { classifyErpMachine } from './services/erp.js';
 import { guessMachineType, DEFAULT_DEPARTMENTS, DEFAULT_MACHINE_TYPES } from './seed.js';
 import { ASSET_ID_PATTERN, can } from './config.js';
+import { PO_PLANTS, PO_TYPE_CODES, poTypeKeepsStock } from './config.js';
+import { fyOf, formatPoNo, parsePoNo, poTotals, gstSplit, inr, usd, rupeesInWords, dollarsInWords, poStatus } from './services/po-money.js';
+import { parseRegister } from './services/po-import.js';
+import { buildPoPdf, poDate } from './services/po-pdf.js';
+import { PDFDocument, PDFName } from 'pdf-lib';
 
 test('asset IDs are PLANT-DEPT-NNN and match the pattern', () => {
 	assert.equal(formatAssetId('PAN', 'PRT', 1), 'PAN-PRT-001');
@@ -474,4 +479,111 @@ test('the export is the plant plan sheet: one tab per month, departments apart, 
 	const pics = ws.getImages();
 	assert.equal(pics.length, 1, 'the company logo is on each month sheet');
 	assert.equal(Math.floor(pics[0].range.tl.nativeRow), 0, 'in the first row, with the company name');
+});
+
+// ── purchase orders ─────────────────────────────────────────────────────
+
+const PO_298 = {
+	poNo: 'PO/CDC-K/298/26-27', plant: 'PAN', date: '2026-12-02',
+	supplier: { name: 'ALEX PRINTING MACHINERY SERVICES', address1: 'BF-72, FIRST FLOOR', address2: 'JANAKPURI', city: 'New Delhi', state: 'Delhi', pin: '110058', gstin: '07ATJPB2454P1ZF' },
+	billTo: PO_PLANTS.PAN.addresses[0].text, shipTo: PO_PLANTS.PAN.addresses[1].text,
+	lines: [{ lineNo: 1, description: 'Worm Gear', qty: 2, unit: 'Pcs', rate: 810 }],
+	discount: 0, packing: 0, freight: 500, cgst: 0, sgst: 0, igst: 18,
+	paymentTerms: '', deliveryTerms: '', otherTerms: 'PI NO. AL-QU/26-27/120 Dated 02-12-2026',
+};
+
+test('PO numbers and financial years follow the register', () => {
+	assert.equal(fyOf('2026-12-02'), '26-27');
+	assert.equal(fyOf('2027-03-31'), '26-27');
+	assert.equal(fyOf('2027-04-01'), '27-28');
+	assert.equal(formatPoNo('CDC-K', 299, '26-27'), 'PO/CDC-K/299/26-27');
+	assert.deepEqual(parsePoNo('PO/CDC-K/298/26-27'), { series: 'CDC-K', seq: 298, fy: '26-27' });
+	assert.equal(parsePoNo('PO 298'), null);
+});
+
+test('PO sums are the register sheet\'s: GST on basic − discount + packing + freight, total to the rupee', () => {
+	const t = poTotals(PO_298);
+	assert.deepEqual([t.basic, t.taxable, t.igst, t.total], [1620, 2120, 381.6, 2502]);
+	const local = poTotals({ lines: [{ qty: 3, rate: 99.71 }], discount: 10, packing: 20, freight: 0, cgst: 9, sgst: 9 });
+	assert.deepEqual([local.basic, local.taxable, local.cgst, local.sgst, local.total], [299.13, 309.13, 27.82, 27.82, 365]);
+	assert.deepEqual(gstSplit(18, 'West Bengal', 'West Bengal'), { cgst: 9, sgst: 9, igst: 0 });
+	assert.deepEqual(gstSplit(18, 'New Delhi', 'West Bengal'), { cgst: 0, sgst: 0, igst: 18 });
+	assert.equal(inr(303242.4), '3,03,242.40');
+	assert.equal(inr(810), '810.00');
+});
+
+test('amounts in words are Indian style, as on the printed PO', () => {
+	assert.equal(rupeesInWords(2502), 'Rupees Two Thousand Five Hundred Two Only');
+	assert.equal(rupeesInWords(357826), 'Rupees Three Lakh Fifty Seven Thousand Eight Hundred Twenty Six Only');
+	assert.equal(rupeesInWords(32900000), 'Rupees Three Crore Twenty Nine Lakh Only');
+	assert.equal(rupeesInWords(100), 'Rupees One Hundred Only');
+});
+
+test('a PO is Open, Part billed, Billed or Closed', () => {
+	const po = (billed, closed = false) => ({ closed, lines: [{ qty: 2, billedQty: billed[0] }, { qty: 1, billedQty: billed[1] }] });
+	assert.equal(poStatus(po([0, 0])), 'Open');
+	assert.equal(poStatus(po([1, 0])), 'Part billed');
+	assert.equal(poStatus(po([2, 1])), 'Billed');
+	assert.equal(poStatus(po([1, 0], true)), 'Closed');
+});
+
+test('the register is read into suppliers and POs; invoiced lines count as billed', () => {
+	const head = ['PO Sl No', 'PO No', 'PO DATE', 'SUPPLIER', 'ADDRESS1', 'ADDRESS2', 'ADDRESS3', 'CITY', 'STATE', 'PIN', 'GSTIN', 'BILL TO', 'SHIP TO', 'ITEM', 'Qty', 'UoM', 'Rate',
+		'Discount', 'Packing Charges', 'Freight', 'CGST Tax Rate', 'SGST Tax Rate', 'IGST Tax Rate', 'Delivery Terms', 'Payment Terms', 'Special Instructions', 'Invoice No'];
+	const row = (o) => head.map((h) => o[h] ?? '');
+	const data = [head.map((_, i) => String(i)), head,
+		row({ 'PO No': 'PO/CDC-K/2/26-27', 'PO DATE': 46113, SUPPLIER: 'JSR Instruments', STATE: 'Uttarakhand', PIN: 247667, ITEM: 'BLADE FOR ROUND CUTTER', Qty: 6, UoM: 'Pcs', Rate: 150, Freight: 125, 'IGST Tax Rate': 0.18, 'Invoice No': 'JSR/2410' }),
+		row({ 'PO No': 'PO/CDC-K/2/26-27', ITEM: 'PAD FOR THE CUTTER', Qty: 2, UoM: 'Pcs', Rate: 550 }),
+		row({ ITEM: 'SPARE PAD', Qty: 1, UoM: 'Pcs', Rate: 10 }),
+		row({ 'PO No': 'PO/CDC-K/3/26-27', 'PO DATE': 46113, SUPPLIER: 'Joy Pack (India) Pvt Ltd', STATE: 'Delhi', ITEM: 'Punching Roller', Qty: 4, UoM: 'Nos', Rate: 750, 'CGST Tax Rate': 0.09, 'SGST Tax Rate': 0.09 }),
+		row({ 'PO No': 'PO/CDC-K/202/26-27', 'PO DATE': 46274, SUPPLIER: 'RobotJet Co., Ltd', CITY: 'Beijing City', ITEM: 'Digital Book Edge Printer', Qty: 1, UoM: 'Set', Rate: 22000 }),
+		row({ 'PO No': 'PO/XYZ/1/26-27', 'PO DATE': 46113, SUPPLIER: 'X', ITEM: 'Y', Qty: 1, UoM: 'Nos', Rate: 1 }),
+	];
+	const wb = XLSX.utils.book_new();
+	XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(data), 'PO Data');
+	XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Client', 'ADDRESS1', 'ADDRESS2', 'ADDRESS3', 'CITY', 'STATE', 'PIN', 'GSTIN'], ['JSR INSTRUMENTS', '711/87', '', '', 'Haridwar', 'Uttarakhand', 247667, '05AAEFJ7572J2Z2']]), 'Supplier Master');
+	const r = parseRegister(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
+	assert.equal(r.suppliers.length, 3, 'JSR once (master and PO rows are the same supplier), Joy Pack, RobotJet');
+	assert.equal(r.suppliers.find((s) => /jsr/i.test(s.name)).gstin, '05AAEFJ7572J2Z2');
+	assert.deepEqual(r.pos.map((p) => p.poNo), ['PO/CDC-K/2/26-27', 'PO/CDC-K/3/26-27', 'PO/CDC-K/202/26-27']);
+	assert.deepEqual(r.pos.map((p) => p.currency), ['INR', 'INR', 'USD'], 'no state, PIN, GSTIN or GST: a supplier abroad');
+	const p2 = r.pos[0];
+	assert.equal(p2.date, '2026-04-01');
+	assert.equal(p2.lines.length, 3, 'a row with a blank PO No belongs to the PO above');
+	assert.deepEqual(p2.lines.map((l) => l.billedQty), [6, 0, 0]);
+	assert.deepEqual([p2.igst, p2.freight, p2.supplier.pin], [18, 125, '247667']);
+	assert.deepEqual([r.pos[1].cgst, r.pos[1].sgst], [9, 9]);
+	assert.equal(r.problems.length, 1);
+	assert.match(r.problems[0], /XYZ/);
+});
+
+test('the PO page builds, with the live-location links', async () => {
+	const pdf = await buildPoPdf(PO_298);
+	const doc = await PDFDocument.load(pdf);
+	assert.equal(doc.getPageCount(), 1);
+	const annots = doc.getPage(0).node.Annots();
+	const urls = Array.from({ length: annots.size() }, (_, i) => annots.lookup(i).lookup(PDFName.of('A')).lookup(PDFName.of('URI')).decodeText());
+	assert.deepEqual(urls, [PO_PLANTS.PAN.addresses[0].mapUrl, PO_PLANTS.PAN.addresses[1].mapUrl]);
+	const many = { ...PO_298, lines: Array.from({ length: 45 }, (_, i) => ({ lineNo: i + 1, description: `Part ${i + 1} with a fairly long description that wraps onto a second line`, qty: 1, unit: 'Nos', rate: 10 })) };
+	assert.ok((await PDFDocument.load(await buildPoPdf(many))).getPageCount() >= 2, 'a long PO runs on to more pages');
+	assert.equal(poDate('2026-12-02'), '2-Dec-2026');
+});
+
+test('stock types: Spare Part and Electronics always, Chemical and General Goods when ticked', () => {
+	assert.ok(!PO_TYPE_CODES.includes('Electrical'), 'Electrical is part of Electronics');
+	assert.ok(poTypeKeepsStock('Spare Part') && poTypeKeepsStock('Electronics'));
+	assert.ok(!poTypeKeepsStock('Chemical') && poTypeKeepsStock('Chemical', true));
+	assert.ok(!poTypeKeepsStock('General Goods') && poTypeKeepsStock('General Goods', true));
+	assert.ok(!poTypeKeepsStock('Repairing Charge', true) && !poTypeKeepsStock('Piping & Fittings'));
+});
+
+test('a USD PO reads like the USD sheet of the register', async () => {
+	assert.equal(dollarsInWords(22000), 'USD Twenty Two Thousand');
+	assert.equal(dollarsInWords(1250300), 'USD One Million Two Hundred Fifty Thousand Three Hundred');
+	assert.equal(usd(1234567.5), '1,234,567.50');
+	const po = { ...PO_298, currency: 'USD', igst: 0, freight: 0, supplier: { name: 'RobotJet Co., Ltd', city: 'Beijing City' }, lines: [{ lineNo: 1, description: 'Digital Book Edge Printer', qty: 1, unit: 'Set', rate: 22000 }] };
+	assert.equal(poTotals(po).total, 22000);
+	assert.equal((await PDFDocument.load(await buildPoPdf(po))).getPageCount(), 1);
+	assert.equal(PO_PLANTS.AHM.gstin, '24AABCC2946B1Z8');
+	assert.ok(PO_PLANTS.AHM.ready && PO_PLANTS.AHM.addresses.length === 1);
 });

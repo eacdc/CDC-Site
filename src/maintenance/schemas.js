@@ -6,7 +6,8 @@
 import { z } from 'zod';
 import { ApiError } from './errors.js';
 import { normaliseMobile, isValidMobile } from './auth.js';
-import { PLANT_CODES, ROLE_CODES, CRITICALITY, KINDS, LANGUAGES, MANUAL_STATUSES, ASSET_ID_PATTERN, TICKET_TYPES, TICKET_TARGET_CODES } from './config.js';
+import { PLANT_CODES, ROLE_CODES, CRITICALITY, KINDS, LANGUAGES, MANUAL_STATUSES, ASSET_ID_PATTERN, TICKET_TYPES, TICKET_TARGET_CODES, PO_TYPE_CODES, PO_CURRENCIES } from './config.js';
+import { parsePoNo } from './services/po-money.js';
 import { isYmd, monthsBetween } from './services/pm-dates.js';
 
 const text = (max = 200) => z.string().trim().max(max);
@@ -213,6 +214,71 @@ export const cancelBody = z.object({ reason: text(300).min(3, 'Say why the ticke
 export const noteBody = z.object({ text: text(2000).min(1, 'Write the note.') });
 export const ticketTypeBody = z.object({ type: z.enum(TICKET_TYPES) });
 export const assigneesQuery = z.object({ plant: z.enum(PLANT_CODES) });
+
+// ── purchase orders ─────────────────────────────────────────────────────
+
+const money = (max = 1e10) => z.coerce.number().min(0, 'Amounts cannot be negative.').max(max);
+
+export const supplierBody = z.object({
+	name: text(160).min(2, 'Enter the supplier name.'),
+	address1: optText(160).default(''),
+	address2: optText(160).default(''),
+	address3: optText(160).default(''),
+	city: optText(80).default(''),
+	state: optText(60).default(''),
+	pin: optText(12).default(''),
+	gstin: z.union([z.literal(''), z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z0-9]{13}$/, 'A GSTIN has 15 letters and digits, starting with the state code.')]).default(''),
+	active: z.boolean().optional(),
+});
+export const supplierIdParam = z.object({ id: z.string().regex(/^[a-f0-9]{24}$/i, 'Not a supplier id.') });
+
+/** A PO number in a URL, with its slashes as underscores: PO_CDC-K_298_26-27. */
+export const poKeyParam = z.object({
+	key: z.string().trim().toUpperCase().transform((k) => k.replace(/_/g, '/')).refine((k) => parsePoNo(k), 'Not a PO number.'),
+});
+
+export const poListQuery = z.object({
+	plant: z.enum(PLANT_CODES).optional(),
+	status: z.enum(['pending', 'Open', 'Part billed', 'Billed', 'Closed']).optional(),
+	supplierId: z.string().regex(/^[a-f0-9]{24}$/i).optional(),
+	assetId: z.string().trim().toUpperCase().regex(ASSET_ID_PATTERN).optional(),
+	type: z.enum(PO_TYPE_CODES).optional(),
+	search: optText(80),
+	from: z.iso.date().optional(),
+	to: z.iso.date().optional(),
+});
+
+const poLine = z.object({
+	itemCode: optText(20).default(''),
+	description: text(600).min(1, 'Every line needs a description.'),
+	assetId: z.union([z.literal(''), z.string().trim().toUpperCase().regex(ASSET_ID_PATTERN, 'Not a machine ID.')]).default(''),
+	qty: z.coerce.number().positive('Every line needs a quantity.').max(1e8),
+	unit: text(20).min(1, 'Every line needs a unit (Nos, Pcs, Kg…).'),
+	rate: money(1e9),
+});
+
+const poFields = z.object({
+	plant: z.enum(PLANT_CODES, { message: 'Choose a plant.' }),
+	date: z.iso.date({ message: 'Enter the PO date.' }),
+	type: z.enum(PO_TYPE_CODES, { message: 'Choose the PO type.' }),
+	addToStock: z.boolean().default(false),
+	currency: z.enum(PO_CURRENCIES).default('INR'),
+	supplierId: z.string().regex(/^[a-f0-9]{24}$/i, 'Choose a supplier from the list.'),
+	billTo: text(20).min(1, 'Choose the bill-to address.'),
+	shipTo: text(20).min(1, 'Choose the ship-to address.'),
+	lines: z.array(poLine).min(1, 'Add at least one line.').max(80, 'At most 80 lines on one PO.'),
+	discount: money().default(0),
+	packing: money().default(0),
+	freight: money().default(0),
+	gstRate: z.coerce.number().refine((n) => [0, 5, 12, 18, 28].includes(n), 'GST is 0, 5, 12, 18 or 28%.').default(18),
+	paymentTerms: optText(300).default(''),
+	deliveryTerms: optText(300).default(''),
+	otherTerms: optText(1500).default(''),
+});
+export const poBody = poFields.refine((b) => b.date <= new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10), { message: 'The PO date is in the future.', path: ['date'] });
+
+export const poUpdateBody = poFields.omit({ plant: true, date: true });
+export const closePoBody = z.object({ reason: text(300).min(3, 'Say why the PO is closed.') });
 
 export function parse(schema, value) {
 	const result = schema.safeParse(value ?? {});
