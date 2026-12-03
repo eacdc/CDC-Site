@@ -10,7 +10,10 @@
  * old register PO) needs one chosen on the bill, unless its PO is a stock PO
  * (the part goes to stock). Submitting adds each line's quantity to its PO
  * line's billed quantity, which moves the PO to Part billed / Billed; what
- * is not billed stays pending. Cancelling a submitted bill takes it back.
+ * is not billed stays pending. A bill means the goods came (Manu): lines on
+ * stock POs also go into stock, as a goods receipt linked to the bill (only
+ * what was not received already). Cancelling or reopening a submitted bill
+ * takes all of it back; refused while those parts are issued.
  *
  * The reading and matching only save typing (Manu): the admin can change
  * anything on the review page, add or remove lines, enter a bill by hand
@@ -23,6 +26,7 @@ import { PLANTS, PO_PLANTS, poTypeKeepsStock } from '../config.js';
 import { assertPlant } from '../auth.js';
 import { nameKey, poTotals } from './po-money.js';
 import { readBill, matchLines, decideMatches, billChecks, SURE } from './bill-ai.js';
+import { receiveGoods, cancelReceipt, receiptUndoProblem, todayIst } from './stock.js';
 
 const actorOf = (user) => ({ id: String(user.id), name: user.name });
 
@@ -71,7 +75,7 @@ function presentBill(b, { full = false } = {}) {
 			discount: b.discount || 0, packing: b.packing || 0, freight: b.freight || 0, otherCharges: b.otherCharges || 0,
 			cgst: b.cgst || 0, sgst: b.sgst || 0, igst: b.igst || 0, roundOff: b.roundOff || 0,
 			aiNotes: b.aiNotes || '', model: b.model || '', readAt: b.readAt || null,
-			submittedBy: b.submittedBy?.name || '', cancelledAt: b.cancelledAt || null, cancelledBy: b.cancelledBy?.name || '', cancelReason: b.cancelReason || '',
+			submittedBy: b.submittedBy?.name || '', grnNos: b.grnNos || [], cancelledAt: b.cancelledAt || null, cancelledBy: b.cancelledBy?.name || '', cancelReason: b.cancelReason || '',
 			checks: billChecks(b),
 			sure: SURE,
 		});
@@ -410,6 +414,22 @@ export async function submitBill(user, billId) {
 		po.total = poTotals(po).total;
 		await po.save();
 	}
+	// The goods came with the bill: stock PO lines into stock (what was not received yet).
+	const grnNos = [];
+	for (const po of pos.values()) {
+		if (!poTypeKeepsStock(po.type, po.addToStock)) continue;
+		const want = new Map();
+		for (const l of b.lines.filter((x) => x.map?.poNo === po.poNo)) want.set(l.map.poLine, (want.get(l.map.poLine) || 0) + l.qty);
+		const lines = [...want].map(([poLine, qty]) => {
+			const line = po.lines.find((x) => x.lineNo === poLine);
+			const left = Math.max(0, Math.round(((line.qty || 0) - (line.receivedQty || 0)) * 1000) / 1000);
+			return { poLine, qty: Math.min(qty, left) };
+		}).filter((x) => x.qty > 0);
+		if (!lines.length) continue;
+		const { grn } = await receiveGoods(user, { poNo: po.poNo, date: todayIst(), challanNo: b.billNo, note: `With bill ${b.billId}`, lines, billId: b.billId });
+		grnNos.push(grn.grnNo);
+	}
+	b.grnNos = grnNos;
 	b.status = 'submitted';
 	b.submittedAt = new Date();
 	b.submittedBy = actorOf(user);
@@ -419,8 +439,14 @@ export async function submitBill(user, billId) {
 	return getBill(user, billId);
 }
 
-/** Takes a submitted bill's quantities and bill no. off its PO lines again. */
-async function unbill(b) {
+/** Takes a submitted bill's quantities and bill no. off its PO lines again, and its goods back out of stock. */
+async function unbill(user, b, reason) {
+	for (const g of b.grnNos || []) {
+		const problem = await receiptUndoProblem(g);
+		if (problem) throw new ApiError(409, 'STOCK_USED', problem);
+	}
+	for (const g of b.grnNos || []) await cancelReceipt(user, g, `Bill ${b.billId}: ${reason}`, { fromBill: true }).catch((err) => { if (err.code !== 'ALREADY_CANCELLED') throw err; });
+	b.grnNos = [];
 	const poNos = [...new Set(b.lines.map((l) => l.map?.poNo).filter(Boolean))];
 	for (const po of await PurchaseOrder.find({ poNo: { $in: poNos } })) {
 		for (const l of b.lines.filter((x) => x.map?.poNo === po.poNo)) {
@@ -439,7 +465,7 @@ async function unbill(b) {
 export async function cancelBill(user, billId, reason) {
 	const b = await findBill(user, billId);
 	if (b.status !== 'submitted') throw new ApiError(409, 'NOT_SUBMITTED', `${billId} is ${b.status}.`);
-	await unbill(b);
+	await unbill(user, b, `cancelled: ${reason}`);
 	b.status = 'cancelled';
 	b.cancelledAt = new Date();
 	b.cancelledBy = actorOf(user);
@@ -453,7 +479,7 @@ export async function cancelBill(user, billId, reason) {
 export async function reopenBill(user, billId) {
 	const b = await findBill(user, billId);
 	if (b.status !== 'submitted') throw new ApiError(409, 'NOT_SUBMITTED', `${billId} is ${b.status}.`);
-	await unbill(b);
+	await unbill(user, b, 'reopened to change it');
 	b.status = 'review';
 	b.submittedAt = null;
 	b.submittedBy = null;

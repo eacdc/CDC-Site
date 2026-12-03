@@ -7,7 +7,9 @@
  *
  *   opening  the physical count when stock starts (from 3 Dec 2026)
  *   in       a goods receipt against a stock PO (mt_grns); the PO line's
- *            received quantity goes up
+ *            received quantity goes up. Submitting a bill makes one for its
+ *            stock PO lines (a bill means the goods came); Receive goods is
+ *            for goods that come before their bill.
  *   out      a part issued against a ticket: used on that ticket's machine
  *   adjust   a correction after a count, with a reason
  *
@@ -184,7 +186,7 @@ export async function receivable(user, { plant, poNo } = {}) {
 }
 
 /** Receives goods against a stock PO: a goods receipt, the parts into stock, the PO lines' received quantity up. */
-export async function receiveGoods(user, { poNo, date, challanNo = '', note = '', lines }) {
+export async function receiveGoods(user, { poNo, date, challanNo = '', note = '', lines, billId = '' }) {
 	await ready();
 	const po = await PurchaseOrder.findOne({ poNo });
 	if (!po) throw new ApiError(404, 'UNKNOWN_PO', `No purchase order ${poNo}.`);
@@ -210,30 +212,40 @@ export async function receiveGoods(user, { poNo, date, challanNo = '', note = ''
 	po.markModified('lines');
 	await po.save();
 	const grn = await Grn.create({
-		grnNo, plant: po.plant, date, poNo, supplierName: po.supplier?.name || '', challanNo, note,
+		grnNo, plant: po.plant, date, poNo, supplierName: po.supplier?.name || '', challanNo, note, billId,
 		lines: grnLines.map(({ rate, ...g }) => g), by: actorOf(user),
 	});
 	await StockMove.insertMany(grnLines.map((g) => ({
 		plant: po.plant, itemCode: g.itemCode, itemName: g.itemName, unit: g.unit, date, kind: 'in', qty: g.qty,
-		grnNo, poNo, poLine: g.poLine, supplierName: po.supplier?.name || '', rate: g.rate, note: challanNo ? `Challan ${challanNo}` : '', by: actorOf(user),
+		grnNo, poNo, poLine: g.poLine, supplierName: po.supplier?.name || '', rate: g.rate, note: billId ? `Bill ${challanNo} (${billId})` : challanNo ? `Challan ${challanNo}` : '', by: actorOf(user),
 	})));
 	await audit({ user, entity: 'grn', entityId: grnNo, action: 'received', note: `${poNo}: ${grnLines.map((g) => `${g.qty} ${g.unit} ${g.itemName}`).join('; ')}`.slice(0, 300) });
 	return { grn: { grnNo, plant: grn.plant, date, poNo, lines: grn.lines } };
 }
 
+/** Why a goods receipt cannot be undone (its parts already issued), or ''. */
+export async function receiptUndoProblem(grnNo) {
+	const grn = await Grn.findOne({ grnNo }).lean();
+	if (!grn || grn.cancelled) return '';
+	const byItem = new Map();
+	for (const l of grn.lines) byItem.set(l.itemCode, { name: l.itemName, qty: r3((byItem.get(l.itemCode)?.qty || 0) + l.qty) });
+	for (const [code, x] of byItem) {
+		const bal = await balanceOf(grn.plant, code);
+		if (bal - x.qty < -1e-9) return `${x.name} (${code}) from ${grnNo} is already issued (only ${bal} left in stock). Put it back to stock first.`;
+	}
+	return '';
+}
+
 /** Undoes a goods receipt: its parts out of stock (if they are still there), the PO lines' received quantity down. */
-export async function cancelReceipt(user, grnNo, reason) {
+export async function cancelReceipt(user, grnNo, reason, { fromBill = false } = {}) {
 	await ready();
 	const grn = await Grn.findOne({ grnNo });
 	if (!grn) throw new ApiError(404, 'UNKNOWN_GRN', `No goods receipt ${grnNo}.`);
 	assertPlant(user, grn.plant);
 	if (grn.cancelled) throw new ApiError(409, 'ALREADY_CANCELLED', `${grnNo} is already cancelled.`);
-	const byItem = new Map();
-	for (const l of grn.lines) byItem.set(l.itemCode, r3((byItem.get(l.itemCode) || 0) + l.qty));
-	for (const [code, qty] of byItem) {
-		const bal = await balanceOf(grn.plant, code);
-		if (bal - qty < -1e-9) throw new ApiError(409, 'STOCK_USED', `Part ${code} from ${grnNo} is already issued (only ${bal} left). Undo the issues first.`);
-	}
+	if (grn.billId && !fromBill) throw new ApiError(409, 'FROM_BILL', `${grnNo} came with bill ${grn.billId}: change or cancel the bill instead.`);
+	const problem = await receiptUndoProblem(grnNo);
+	if (problem) throw new ApiError(409, 'STOCK_USED', problem);
 	const po = await PurchaseOrder.findOne({ poNo: grn.poNo });
 	if (po) {
 		for (const l of grn.lines) {
@@ -258,7 +270,7 @@ export async function poReceipts(user, poNo) {
 	await ready();
 	const list = await Grn.find({ poNo }).sort({ createdAt: -1 }).lean();
 	if (list[0]) assertPlant(user, list[0].plant);
-	return list.map((g) => ({ grnNo: g.grnNo, date: g.date, challanNo: g.challanNo, lines: g.lines, by: g.by?.name || '', cancelled: g.cancelled, cancelReason: g.cancelReason || '' }));
+	return list.map((g) => ({ grnNo: g.grnNo, date: g.date, challanNo: g.challanNo, billId: g.billId || '', lines: g.lines, by: g.by?.name || '', cancelled: g.cancelled, cancelReason: g.cancelReason || '' }));
 }
 
 // ── issue against a ticket (out) ───────────────────────────────────────
