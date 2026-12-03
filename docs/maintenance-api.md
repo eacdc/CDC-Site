@@ -117,6 +117,17 @@ Users see only their own plants, except admin, management, coordinator and purch
 - "Missed" = a past due date not marked done, counting only dates from the day the plan was saved.
 - **Delete** in the list retires the machine: out of the list, the plan and the export; its tickets and history stay, and it can be brought back.
 
+## Purchase orders (Manu, 3 Dec 2026)
+
+Replaces the Excel register "Manual PO 26-27 Kolkata". Admin only (`CAN.purchaseOrders`), no approval step. Code: `services/purchase.js`, sums `services/po-money.js`, printed page `services/po-pdf.js`, register import `services/po-import.js`.
+
+- **Numbers** `PO/CDC-K/<n>/<fy>` per plant and financial year (counter `po:PAN:26-27`); the import moves the counter up to the register's highest number. Ahmedabad (`CDC-A`) is off until its GSTIN and bill/ship addresses are put in `config.PO_PLANTS.AHM`. In URLs the slashes are underscores: `/pos/PO_CDC-K_298_26-27`.
+- **Sums** as the register's PO sheet: basic = Σ qty × rate; GST on basic − discount + packing + freight (discount, packing and freight are for the whole PO); CGST + SGST when the supplier is in the plant's state, else IGST; total rounded to the rupee.
+- **Types** (`config.PO_TYPES`): Machine, Spare Part, Repairing Charge, Electrical, Electronics, Courier & Freight Charge, Chemical, Piping & Fittings, General Goods, Engineer Service Charge, Misc. Expenses. Stock types (`stock: true`: Spare Part, Electrical, Electronics, Piping & Fittings, to be confirmed) take parts from the parts list (`mt_items`, IT-0001…; a new name adds a part); machine optional (blank = for stock). Other types need the machine on every line (bills are only taken for machines).
+- **Status**: Open → Part billed → Billed from the lines' billed qty (bills: next step), or Closed by hand with a reason (can be reopened). A PO can be edited (not its number, plant or date) while closed is false and nothing on it is billed or received.
+- **Register import** (`POST /pos/import`, preview then apply): Supplier Master + PO Data; a line with an Invoice No counts as billed. Re-runnable: POs made or changed here (`source: 'app'` or `touched`) are left alone, register ones are refreshed.
+- **The printed page**: PO Format INR layout (logo, header, supplier, bill/ship to with the live-location links, 14-row item table, sums, amount in words, special instructions, empty signature box: signed by hand).
+
 ## The register sheet
 
 `GET /sheet` gives every register machine (with its asset ID) plus every ERP machine not yet in the register (no ID; department and type guessed; old Tangra machines and "Outsource" with Load = N). On upload:
@@ -128,6 +139,9 @@ Users see only their own plants, except admin, management, coordinator and purch
 - apply is refused while any row has an error, and nothing is saved.
 
 ## Mongo collections (database `MAINT_DB_NAME`)
+
+Purchase orders add `mt_suppliers`, `mt_items` (parts list) and `mt_pos`.
+
 
 `mt_machines`, `mt_departments`, `mt_machine_types`, `mt_users`, `mt_counters` (asset ID and ticket sequences), `mt_audit` (every change, with field-by-field before/after), `mt_tickets`, `mt_wa_outbox` (the WhatsApp messages: new and closed tickets to the groups, assignments to engineers, and whether each went out).
 

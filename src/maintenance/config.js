@@ -70,6 +70,8 @@ export const CAN = {
 	recordMaintenance: ['admin', 'coordinator', 'plant_head', 'engineer'],
 	/** Correct a closed ticket's closing time (and running-again time, which sets the downtime). */
 	editTicketTimes: ['admin'],
+	/** Suppliers, the parts list and purchase orders (Manu, 3 Dec 2026: admin only for now, no approval). */
+	purchaseOrders: ['admin'],
 };
 export const PRIVILEGED_ROLES = ['admin', 'management'];
 
@@ -172,3 +174,80 @@ export function waPhoneId() {
 /** PIN tries before the account is locked, and for how long. */
 export const PIN_MAX_TRIES = 5;
 export const PIN_LOCK_MINUTES = 15;
+
+/**
+ * Purchase order types (Manu, 3 Dec 2026). `stock`: its lines are parts from
+ * the parts list, counted in stock (opening, in, out, closing) once received.
+ * Which types keep stock is my reading of "physical parts", to be confirmed.
+ */
+export const PO_TYPES = [
+	{ code: 'Machine', stock: false },
+	{ code: 'Spare Part', stock: true },
+	{ code: 'Repairing Charge', stock: false },
+	{ code: 'Electrical', stock: true },
+	{ code: 'Electronics', stock: true },
+	{ code: 'Courier & Freight Charge', stock: false },
+	{ code: 'Chemical', stock: false },
+	{ code: 'Piping & Fittings', stock: true },
+	{ code: 'General Goods', stock: false },
+	{ code: 'Engineer Service Charge', stock: false },
+	{ code: 'Misc. Expenses', stock: false },
+];
+export const PO_TYPE_CODES = PO_TYPES.map((t) => t.code);
+export function poTypeKeepsStock(type) {
+	return Boolean(PO_TYPES.find((t) => t.code === type)?.stock);
+}
+
+/** The company as printed at the top of every PO (from PO/CDC-K/298/26-27). */
+export const PO_COMPANY = {
+	name: 'CDC Printers Private Limited',
+	signName: 'CDC Printers Pvt. Ltd.',
+};
+
+/**
+ * Per plant: the PO number series (PO/CDC-K/298/26-27), the header lines and
+ * GSTIN, the state (CGST + SGST for a supplier in it, IGST otherwise) and the
+ * bill-to / ship-to addresses to choose from (the register's Bill-Ship sheet).
+ * Ahmedabad is off until its GSTIN and addresses are given.
+ */
+export const PO_PLANTS = {
+	PAN: {
+		series: 'CDC-K',
+		ready: true,
+		header: [
+			'Regd Off - Tangra Industrial Estate - II ,45, Radhanath Chowdhury Road, Kolkata - 700015, India',
+			'Unit II - Village - Kulai, P.O.: Bikihakola, P.S.: Panchla, Dist : Howrah, PIN : 711322, India',
+		],
+		gstin: '19AABCC2946B1ZZ',
+		state: 'West Bengal',
+		stateCode: '19',
+		addresses: [
+			{
+				code: 'TANGRA',
+				text: 'TANGRA UNIT : CDC Printers Pvt. Ltd. Plot No. 5,6,16,17, Tangra Industrial Estate - II 45,Radhanath Chowdhury Road, Kolkata - 700015',
+				mapLabel: 'Live Location-Tangra Unit',
+				mapUrl: 'https://maps.app.goo.gl/tSyjBf67i6ZnjwEDA',
+			},
+			{
+				code: 'PANCHLA',
+				text: 'PANCHLA UNIT : CDC Printers Pvt. Ltd. M.J.Industrial Park , NH-6 Bombay Road, P.O.-Bikihakola , P.S.-Panchla , Dist.-Howrah-711322',
+				mapLabel: 'Live Location-Panchla Unit',
+				mapUrl: 'https://maps.app.goo.gl/B4nxkpEH6da73CDy8',
+			},
+			{ code: 'WTS', text: 'WTS -11,ATMOSPHERE BUILDING KOLKATA - 700105', mapLabel: '', mapUrl: '' },
+		],
+		billTo: 'TANGRA',
+		shipTo: 'PANCHLA',
+	},
+	AHM: {
+		series: 'CDC-A',
+		ready: false,
+		header: [],
+		gstin: '',
+		state: 'Gujarat',
+		stateCode: '24',
+		addresses: [],
+		billTo: '',
+		shipTo: '',
+	},
+};

@@ -1,0 +1,121 @@
+/**
+ * Purchase order sums and numbers, worked out as the register's PO sheet does
+ * (PO Format INR):
+ *
+ *   Total Basic   = Σ qty × rate
+ *   taxable       = Total Basic − Discount + Packing + Freight
+ *   CGST / SGST / IGST = taxable × rate, each rounded to the paisa
+ *   Total Amount  = everything, rounded to the rupee
+ *
+ * Pure functions, so the screens' preview and the PDF agree with the server.
+ */
+
+const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+
+/** The financial year a YYYY-MM-DD date falls in, as printed in PO numbers: 2026-12-02 → "26-27". */
+export function fyOf(ymd) {
+	const [y, m] = String(ymd).split('-').map(Number);
+	const start = m >= 4 ? y : y - 1;
+	return `${String(start % 100).padStart(2, '0')}-${String((start + 1) % 100).padStart(2, '0')}`;
+}
+
+/** PO/CDC-K/298/26-27 */
+export function formatPoNo(series, seq, fy) {
+	return `PO/${series}/${seq}/${fy}`;
+}
+
+/** { series, seq, fy } from a PO number, or null. */
+export function parsePoNo(poNo) {
+	const m = /^PO\/([A-Z]+-[A-Z]+)\/(\d+)\/(\d{2}-\d{2})$/.exec(String(poNo || '').trim());
+	return m ? { series: m[1], seq: Number(m[2]), fy: m[3] } : null;
+}
+
+export function lineAmount(line) {
+	return round2((Number(line.qty) || 0) * (Number(line.rate) || 0));
+}
+
+/** Every figure printed at the foot of the PO. */
+export function poTotals(po) {
+	const basic = round2((po.lines || []).reduce((s, l) => s + lineAmount(l), 0));
+	const qty = round2((po.lines || []).reduce((s, l) => s + (Number(l.qty) || 0), 0));
+	const discount = round2(po.discount || 0);
+	const packing = round2(po.packing || 0);
+	const freight = round2(po.freight || 0);
+	const taxable = round2(basic - discount + packing + freight);
+	const cgst = round2(taxable * (Number(po.cgst) || 0) / 100);
+	const sgst = round2(taxable * (Number(po.sgst) || 0) / 100);
+	const igst = round2(taxable * (Number(po.igst) || 0) / 100);
+	const total = Math.round(taxable + cgst + sgst + igst);
+	return { qty, basic, discount, packing, freight, taxable, cgst, sgst, igst, total };
+}
+
+/** Same state as the plant → CGST + SGST (half each); another state → IGST. */
+export function gstSplit(rate, supplierState, plantState) {
+	const r = Number(rate) || 0;
+	const same = normState(supplierState) === normState(plantState);
+	return same ? { cgst: r / 2, sgst: r / 2, igst: 0 } : { cgst: 0, sgst: 0, igst: r };
+}
+
+function normState(s) {
+	const x = String(s || '').toLowerCase().replace(/[^a-z]/g, '');
+	return x === 'newdelhi' ? 'delhi' : x;
+}
+
+const ONES = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve',
+	'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+const TENS = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+
+function upTo99(n) {
+	if (n < 20) return ONES[n];
+	return `${TENS[Math.floor(n / 10)]}${n % 10 ? ` ${ONES[n % 10]}` : ''}`;
+}
+
+function upTo999(n) {
+	const h = Math.floor(n / 100);
+	const rest = n % 100;
+	return [h ? `${ONES[h]} Hundred` : '', rest ? upTo99(rest) : ''].filter(Boolean).join(' ');
+}
+
+/** Whole rupees in words, Indian style: 2502 → "Rupees Two Thousand Five Hundred Two Only". */
+export function rupeesInWords(amount) {
+	let n = Math.round(Math.abs(Number(amount) || 0));
+	if (!n) return 'Rupees Zero Only';
+	const parts = [];
+	const crore = Math.floor(n / 1e7); n %= 1e7;
+	const lakh = Math.floor(n / 1e5); n %= 1e5;
+	const thousand = Math.floor(n / 1e3); n %= 1e3;
+	if (crore) parts.push(`${crore > 999 ? rupeesInWords(crore).replace(/^Rupees | Only$/g, '') : upTo999(crore)} Crore`);
+	if (lakh) parts.push(`${upTo99(lakh)} Lakh`);
+	if (thousand) parts.push(`${upTo99(thousand)} Thousand`);
+	if (n) parts.push(upTo999(n));
+	return `Rupees ${parts.join(' ')} Only`;
+}
+
+/** Indian digit grouping with two decimals: 1234567.5 → "12,34,567.50". */
+export function inr(n) {
+	const v = round2(n);
+	const [whole, frac] = Math.abs(v).toFixed(2).split('.');
+	const last3 = whole.slice(-3);
+	const rest = whole.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ',');
+	return `${v < 0 ? '-' : ''}${rest ? `${rest},` : ''}${last3}.${frac}`;
+}
+
+/**
+ * Where a PO stands: Closed (by hand), Billed (every line), Part billed,
+ * or Open (nothing billed yet).
+ */
+export function poStatus(po) {
+	if (po.closed) return 'Closed';
+	const lines = po.lines || [];
+	const billed = lines.filter((l) => (l.billedQty || 0) >= (l.qty || 0) - 1e-9 && l.qty > 0).length;
+	const any = lines.some((l) => (l.billedQty || 0) > 0);
+	if (lines.length && billed === lines.length) return 'Billed';
+	return any ? 'Part billed' : 'Open';
+}
+
+export const PO_STATUSES = ['Open', 'Part billed', 'Billed', 'Closed'];
+
+/** A name compared without case, spaces or punctuation differences. */
+export function nameKey(s) {
+	return String(s || '').toLowerCase().replace(/[.,]/g, ' ').replace(/\s+/g, ' ').trim();
+}

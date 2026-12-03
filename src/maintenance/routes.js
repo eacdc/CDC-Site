@@ -47,6 +47,17 @@
  *   POST /tickets/:ticketNo/note         { text }
  *   POST /tickets/:ticketNo/type         { type: Breakdown | Issue }
  *   GET  /assignees?plant=PAN            who a ticket can be given to
+ *
+ * Purchase orders (admin): PO numbers go in URLs with _ for / (PO_CDC-K_298_26-27).
+ *   GET  /po/setup                       types, addresses, next PO number per plant
+ *   GET  /suppliers · POST /suppliers · PUT /suppliers/:id
+ *   GET  /items                          the parts list
+ *   GET  /pos?plant&status&supplierId&assetId&type&search&from&to
+ *   POST /pos                            a new PO (number given here)
+ *   GET  /pos/:key · PUT /pos/:key       one PO; change it while nothing is billed or received
+ *   GET  /pos/:key/pdf                   the page to send to the supplier
+ *   POST /pos/:key/close { reason } · POST /pos/:key/reopen
+ *   POST /pos/import { fileBase64, apply }  the Excel PO register: preview, or bring in
  *   GET  /whatsapp/health                when the maintenance group was last read
  *
  *   GET  /users  POST /users  PUT /users/:id         (admin, coordinator)
@@ -68,6 +79,7 @@ import {
 	parse, loginBody, machinesQuery, machineCreateBody, machineUpdateBody, assetIdParam, statusBody, criticalityBody,
 	retireBody, userCreateBody, userUpdateBody, userIdParam, myPinBody, myLanguageBody, departmentBody, departmentUpdateBody, machineTypeBody,
 	erpMachinesQuery, sheetBody, labelsQuery, pmPlanBody, pmDoneBody, pmDueParam, pmQuery,
+	supplierBody, supplierIdParam, poKeyParam, poListQuery, poBody, poUpdateBody, closePoBody,
 	ticketsQuery, ticketNoParam, raiseTicketBody, publicReportBody, assignBody, closeBody, closeTimeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
 } from './schemas.js';
 import {
@@ -84,6 +96,11 @@ import { erpMachines } from './services/erp.js';
 import { buildSheet, importSheet } from './services/sheet.js';
 import { buildLabelsPdf } from './services/labels-pdf.js';
 import { setPmPlan, recordPmDone, undoPmDone, pmSchedule, buildPmWorkbook } from './services/pm-plan.js';
+import {
+	listSuppliers, saveSupplier, listItems, listPos, getPo, findPo, poSetup, createPo, updatePo, closePo, reopenPo,
+} from './services/purchase.js';
+import { buildPoPdf } from './services/po-pdf.js';
+import { importRegister } from './services/po-import.js';
 
 const router = Router();
 
@@ -403,6 +420,73 @@ router.post('/machine-types', requireCan('editDepartments'), async (req, res) =>
 	const t = await MachineType.findOneAndUpdate({ name: body.name }, { $set: { ...body, active: true } }, { upsert: true, new: true });
 	await audit({ user: req.mt.user, entity: 'machine-type', entityId: t.name, action: 'saved', note: t.parts.join(' | ') });
 	res.json({ machineType: { name: t.name, kind: t.kind, parts: t.parts, active: t.active } });
+});
+
+// ── purchase orders ─────────────────────────────────────────────────────
+
+const buying = requireCan('purchaseOrders');
+
+router.get('/po/setup', buying, async (req, res) => {
+	res.json(await poSetup(req.mt.user));
+});
+
+router.get('/suppliers', buying, async (req, res) => {
+	res.json({ suppliers: await listSuppliers() });
+});
+
+router.post('/suppliers', buying, async (req, res) => {
+	res.status(201).json({ supplier: await saveSupplier(req.mt.user, null, parse(supplierBody, req.body)) });
+});
+
+router.put('/suppliers/:id', buying, async (req, res) => {
+	const { id } = parse(supplierIdParam, req.params);
+	res.json({ supplier: await saveSupplier(req.mt.user, id, parse(supplierBody, req.body)) });
+});
+
+router.get('/items', buying, async (req, res) => {
+	res.json({ items: await listItems() });
+});
+
+router.get('/pos', buying, async (req, res) => {
+	res.json(await listPos(req.mt.user, parse(poListQuery, req.query)));
+});
+
+router.post('/pos', buying, async (req, res) => {
+	res.status(201).json({ po: await createPo(req.mt.user, parse(poBody, req.body)) });
+});
+
+// Before /pos/:key, so "import" is not read as a PO number.
+router.post('/pos/import', buying, async (req, res) => {
+	const { fileBase64, apply } = parse(sheetBody, req.body);
+	res.json(await importRegister(req.mt.user, Buffer.from(fileBase64, 'base64'), { apply }));
+});
+
+router.get('/pos/:key', buying, async (req, res) => {
+	const { key } = parse(poKeyParam, req.params);
+	res.json({ po: await getPo(req.mt.user, key) });
+});
+
+router.put('/pos/:key', buying, async (req, res) => {
+	const { key } = parse(poKeyParam, req.params);
+	res.json({ po: await updatePo(req.mt.user, key, parse(poUpdateBody, req.body)) });
+});
+
+router.get('/pos/:key/pdf', buying, async (req, res) => {
+	const { key } = parse(poKeyParam, req.params);
+	const po = await findPo(req.mt.user, key);
+	const pdf = await buildPoPdf(po.toObject());
+	res.set('Content-Disposition', `attachment; filename="${key.replace(/\//g, '-')}.pdf"`);
+	res.type('application/pdf').send(pdf);
+});
+
+router.post('/pos/:key/close', buying, async (req, res) => {
+	const { key } = parse(poKeyParam, req.params);
+	res.json({ po: await closePo(req.mt.user, key, parse(closePoBody, req.body).reason) });
+});
+
+router.post('/pos/:key/reopen', buying, async (req, res) => {
+	const { key } = parse(poKeyParam, req.params);
+	res.json({ po: await reopenPo(req.mt.user, key) });
 });
 
 router.use(errorHandler);

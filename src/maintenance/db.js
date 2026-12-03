@@ -11,7 +11,7 @@
  */
 
 import mongoose from 'mongoose';
-import { mongoUri, dbName, PLANT_CODES, ROLE_CODES, STATUSES, CRITICALITY, KINDS, LANGUAGES, TICKET_TYPES, TICKET_STATUSES } from './config.js';
+import { mongoUri, dbName, PLANT_CODES, ROLE_CODES, STATUSES, CRITICALITY, KINDS, LANGUAGES, TICKET_TYPES, TICKET_STATUSES, PO_TYPE_CODES } from './config.js';
 import { DEFAULT_DEPARTMENTS, DEFAULT_MACHINE_TYPES } from './seed.js';
 import { ApiError } from './errors.js';
 
@@ -227,6 +227,97 @@ const waOutboxSchema = new Schema({
 }, { timestamps: true, collection: 'mt_wa_outbox' });
 waOutboxSchema.index({ state: 1, createdAt: 1 });
 
+// ── purchase orders ─────────────────────────────────────────────────────
+
+/** A supplier, as on the register's Supplier Master. `key` is the name lower-cased, for finding duplicates. */
+const supplierSchema = new Schema({
+	name: { type: String, required: true },
+	key: { type: String, required: true, unique: true },
+	address1: { type: String, default: '' },
+	address2: { type: String, default: '' },
+	address3: { type: String, default: '' },
+	city: { type: String, default: '' },
+	state: { type: String, default: '' },
+	pin: { type: String, default: '' },
+	gstin: { type: String, default: '' },
+	active: { type: Boolean, default: true },
+	createdBy: actor,
+	updatedBy: actor,
+}, { timestamps: true, collection: 'mt_suppliers' });
+supplierSchema.index({ gstin: 1 });
+
+/** A part on the parts list: what stock is counted by. Picked on a PO line, or added from it. */
+const itemSchema = new Schema({
+	code: { type: String, required: true, unique: true },
+	name: { type: String, required: true },
+	key: { type: String, required: true, unique: true },
+	unit: { type: String, default: 'Nos' },
+	type: { type: String, default: '' },
+	active: { type: Boolean, default: true },
+	createdBy: actor,
+}, { timestamps: true, collection: 'mt_items' });
+
+const poLineSchema = new Schema({
+	lineNo: { type: Number, required: true },
+	/** The part (stock types); description is what is printed. */
+	itemCode: { type: String, default: '' },
+	description: { type: String, required: true },
+	/** The machine it is for; blank = for stock (stock types) or an old register PO. */
+	assetId: { type: String, default: '' },
+	machineName: { type: String, default: '' },
+	qty: { type: Number, required: true },
+	unit: { type: String, default: '' },
+	rate: { type: Number, required: true },
+	/** Filled by bills (and, from the register, lines that had an invoice number). */
+	billedQty: { type: Number, default: 0 },
+	receivedQty: { type: Number, default: 0 },
+	invoiceNos: { type: [String], default: [] },
+}, { _id: false });
+
+export const poSchema = new Schema({
+	poNo: { type: String, required: true, unique: true },
+	plant: { type: String, enum: PLANT_CODES, required: true },
+	/** Financial year (26-27) and number in it, per plant. */
+	fy: { type: String, required: true },
+	seq: { type: Number, required: true },
+	date: { type: String, required: true },
+	/** null on POs brought in from the register, which had no type. */
+	type: { type: String, enum: [...PO_TYPE_CODES, null], default: null },
+	supplierId: { type: String, default: '' },
+	/** The supplier as printed on this PO. */
+	supplier: {
+		name: String, address1: String, address2: String, address3: String, city: String, state: String, pin: String, gstin: String,
+	},
+	billTo: { type: String, default: '' },
+	shipTo: { type: String, default: '' },
+	lines: { type: [poLineSchema], default: [] },
+	discount: { type: Number, default: 0 },
+	packing: { type: Number, default: 0 },
+	freight: { type: Number, default: 0 },
+	/** Rates in % on (basic − discount + packing + freight). */
+	cgst: { type: Number, default: 0 },
+	sgst: { type: Number, default: 0 },
+	igst: { type: Number, default: 0 },
+	paymentTerms: { type: String, default: '' },
+	deliveryTerms: { type: String, default: '' },
+	otherTerms: { type: String, default: '' },
+	total: { type: Number, default: 0 },
+	/** Closed by hand (with a reason); otherwise open until every line is billed. */
+	closed: { type: Boolean, default: false },
+	closedAt: { type: Date, default: null },
+	closedBy: actor,
+	closeReason: { type: String, default: '' },
+	/** 'register': brought in from the Excel register; 'app': made here. */
+	source: { type: String, enum: ['register', 'app'], default: 'app' },
+	/** Set once anything is done to it here, so a later register import leaves it alone. */
+	touched: { type: Boolean, default: false },
+	createdBy: actor,
+	updatedBy: actor,
+}, { timestamps: true, collection: 'mt_pos' });
+poSchema.index({ plant: 1, fy: 1, seq: -1 });
+poSchema.index({ supplierId: 1, date: -1 });
+poSchema.index({ 'lines.assetId': 1 });
+
 export let Machine = null;
 export let Ticket = null;
 export let WaOutbox = null;
@@ -235,6 +326,9 @@ export let MachineType = null;
 export let User = null;
 export let Counter = null;
 export let Audit = null;
+export let Supplier = null;
+export let Item = null;
+export let PurchaseOrder = null;
 
 let connection = null;
 let connecting = null;
@@ -267,7 +361,10 @@ export async function ready() {
 		Audit = connection.model('MtAudit', auditSchema);
 		Ticket = connection.model('MtTicket', ticketSchema);
 		WaOutbox = connection.model('MtWaOutbox', waOutboxSchema);
-		await Promise.all([Machine, Department, MachineType, User, Counter, Audit, Ticket, WaOutbox].map((m) => m.init()));
+		Supplier = connection.model('MtSupplier', supplierSchema);
+		Item = connection.model('MtItem', itemSchema);
+		PurchaseOrder = connection.model('MtPurchaseOrder', poSchema);
+		await Promise.all([Machine, Department, MachineType, User, Counter, Audit, Ticket, WaOutbox, Supplier, Item, PurchaseOrder].map((m) => m.init()));
 		await seedDefaults();
 	})();
 	try {
