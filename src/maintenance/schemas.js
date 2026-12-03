@@ -280,6 +280,42 @@ export const poBody = poFields.refine((b) => b.date <= new Date(Date.now() + 330
 export const poUpdateBody = poFields.omit({ plant: true, date: true });
 export const closePoBody = z.object({ reason: text(300).min(3, 'Say why the PO is closed.') });
 
+// ── bills ───────────────────────────────────────────────────────────────
+
+export const billIdParam = z.object({ id: z.string().trim().toUpperCase().regex(/^BL-(PAN|AHM)-\d{4,}$/, 'Not a bill id.') });
+export const billUploadBody = z.object({ plant: z.enum(PLANT_CODES, { message: 'Choose the plant the bill is for.' }) });
+export const billsQuery = z.object({
+	plant: z.enum(PLANT_CODES).optional(),
+	poNo: z.string().trim().toUpperCase().refine((k) => parsePoNo(k), 'Not a PO number.').optional(),
+	assetId: z.string().trim().toUpperCase().regex(ASSET_ID_PATTERN).optional(),
+});
+const amount = z.coerce.number().min(-1e10).max(1e10);
+const billMap = z.union([
+	z.null(),
+	z.object({ kind: z.literal('po'), poNo: z.string().trim().toUpperCase(), poLine: z.coerce.number().int().positive(), assetId: z.union([z.literal(''), z.string().trim().toUpperCase().regex(ASSET_ID_PATTERN)]).default('') }),
+	z.object({ kind: z.literal('machine'), assetId: z.string().trim().toUpperCase().regex(ASSET_ID_PATTERN, 'Not a machine ID.') }),
+]);
+export const billSaveBody = z.object({
+	supplierId: z.union([z.literal(''), z.string().regex(/^[a-f0-9]{24}$/i)]).optional(),
+	billNo: optText(60),
+	billDate: z.union([z.literal(''), z.iso.date()]).optional(),
+	currency: z.enum(PO_CURRENCIES).optional(),
+	discount: amount.optional(), packing: amount.optional(), freight: amount.optional(), otherCharges: amount.optional(),
+	cgst: amount.optional(), sgst: amount.optional(), igst: amount.optional(), roundOff: amount.optional(), total: amount.optional(),
+	lines: z.array(z.object({
+		lineNo: z.coerce.number().int().positive().optional(),
+		description: text(800).min(1, 'Every line needs a description.'),
+		hsn: optText(20),
+		qty: z.coerce.number().min(0).max(1e8),
+		unit: optText(20),
+		rate: amount,
+		amount: amount.optional(),
+		gstRate: z.union([z.null(), z.coerce.number().min(0).max(100)]).optional(),
+		map: billMap.default(null),
+	})).max(200).optional(),
+});
+export const cancelBillBody = z.object({ reason: text(300).min(3, 'Say why the bill is cancelled.') });
+
 export function parse(schema, value) {
 	const result = schema.safeParse(value ?? {});
 	if (!result.success) {

@@ -129,6 +129,17 @@ Replaces the Excel register "Manual PO 26-27 Kolkata". Admin only (`CAN.purchase
 - **Register import** (`POST /pos/import`, preview then apply): Supplier Master + PO Data; a line with an Invoice No counts as billed. Re-runnable: POs made or changed here (`source: 'app'` or `touched`) are left alone, register ones are refreshed.
 - **The printed page**: PO Format INR layout (logo, header, supplier, bill/ship to with the live-location links, 14-row item table, sums, amount in words, special instructions, empty signature box: signed by hand).
 
+## Bills (Manu, 3 Dec 2026)
+
+The admin uploads a supplier's bill (PDF, or photos of its pages: up to 10 files, 15 MB each, stored in R2 under `maintenance-bills/<plant>/`). Code: `services/bills.js` (flow), `services/bill-ai.js` (Claude). Model `MAINT_BILL_MODEL`, default `CLAUDE_MODEL_STRONG` (claude-opus-5-5), through `lib/claude.js`.
+
+1. **Read** (`readBill`, structured output): supplier and GSTIN, CDC's GSTIN on the bill, bill no. and date, PO numbers printed, item lines (freight, packing, discount, round-off kept out of the lines), taxes, total, a machine named per line. Runs in the background after the upload (status `reading`); a reading still going after 10 minutes counts as interrupted.
+2. **Supplier**: by GSTIN, else by name; otherwise the admin picks one or adds it from what was read.
+3. **Match** (`matchLines`): each line against the supplier's pending PO lines in the plant (and POs printed on the bill), then the plant's machines; the model gives a confidence 0–100. For a PO line with no machine it may also name the machine.
+4. **Decide** (`decideMatches`, no model): applied only at **95 or more and** when the checks agree: the PO line is one of the candidates and still has the quantity pending; the machine is in the plant. Otherwise the answer is kept as a suggestion (Use button). Flags: more than pending, rate above the PO's.
+5. **Review** (`PUT /bills/:id`): every field and match can be corrected; warnings for a bill addressed to the other plant's GSTIN, the same bill no. from the supplier already submitted, totals that do not add up.
+6. **Submit**: every line on a PO line or a machine (bills only for machines in the tool); a PO line with no machine needs one chosen unless its PO is a stock PO. Adds each line's qty to its PO line's billed qty (PO → Part billed / Billed) and the bill no. to its invoice numbers; duplicate bill no. from the same supplier refused. **Cancel** takes the quantities back off; **Discard** drops an unsubmitted upload.
+
 ## The register sheet
 
 `GET /sheet` gives every register machine (with its asset ID) plus every ERP machine not yet in the register (no ID; department and type guessed; old Tangra machines and "Outsource" with Load = N). On upload:
@@ -141,7 +152,7 @@ Replaces the Excel register "Manual PO 26-27 Kolkata". Admin only (`CAN.purchase
 
 ## Mongo collections (database `MAINT_DB_NAME`)
 
-Purchase orders add `mt_suppliers`, `mt_items` (parts list) and `mt_pos`.
+Purchase orders add `mt_suppliers`, `mt_items` (parts list), `mt_pos` and `mt_bills`.
 
 
 `mt_machines`, `mt_departments`, `mt_machine_types`, `mt_users`, `mt_counters` (asset ID and ticket sequences), `mt_audit` (every change, with field-by-field before/after), `mt_tickets`, `mt_wa_outbox` (the WhatsApp messages: new and closed tickets to the groups, assignments to engineers, and whether each went out).

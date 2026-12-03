@@ -12,6 +12,8 @@ import { fyOf, formatPoNo, parsePoNo, poTotals, gstSplit, inr, usd, rupeesInWord
 import { parseRegister } from './services/po-import.js';
 import { buildPoPdf, poDate } from './services/po-pdf.js';
 import { PDFDocument, PDFName } from 'pdf-lib';
+import { decideMatches, billChecks } from './services/bill-ai.js';
+import { billKeyOf } from './services/bills.js';
 
 test('asset IDs are PLANT-DEPT-NNN and match the pattern', () => {
 	assert.equal(formatAssetId('PAN', 'PRT', 1), 'PAN-PRT-001');
@@ -586,4 +588,47 @@ test('a USD PO reads like the USD sheet of the register', async () => {
 	assert.equal((await PDFDocument.load(await buildPoPdf(po))).getPageCount(), 1);
 	assert.equal(PO_PLANTS.AHM.gstin, '24AABCC2946B1Z8');
 	assert.ok(PO_PLANTS.AHM.ready && PO_PLANTS.AHM.addresses.length === 1);
+});
+
+// ── bills ───────────────────────────────────────────────────────────────
+
+test('a bill line is matched only at 95 or more and when the checks agree', () => {
+	const lines = [
+		{ description: 'Worm Gear', qty: 2, rate: 810 },
+		{ description: 'Worm Gear', qty: 1, rate: 900 },
+		{ description: 'Gripper spring', qty: 4, rate: 100 },
+		{ description: 'Service visit', qty: 1, rate: 3000 },
+		{ description: 'Roller', qty: 1, rate: 50 },
+		{ description: 'Belt', qty: 1, rate: 10 },
+	];
+	const candidates = new Map([
+		['PO/CDC-K/298/26-27#1', { poNo: 'PO/CDC-K/298/26-27', line: 1, qtyPending: 2, rate: 810, assetId: '', machineName: '' }],
+		['PO/CDC-K/299/26-27#2', { poNo: 'PO/CDC-K/299/26-27', line: 2, qtyPending: 4, rate: 125.5, assetId: 'PAN-PRT-001', machineName: 'CD 102' }],
+	]);
+	const machines = new Map([['PAN-PRT-001', 'CD 102']]);
+	const out = decideMatches(lines, [
+		{ line: 1, poNo: 'PO/CDC-K/298/26-27', poLine: 1, assetId: 'PAN-PRT-001', confidence: 98, reason: 'same item' },
+		{ line: 2, poNo: 'PO/CDC-K/298/26-27', poLine: 1, confidence: 97, reason: 'same item again' },
+		{ line: 3, poNo: 'PO/CDC-K/299/26-27', poLine: 2, confidence: 90, reason: 'probably' },
+		{ line: 4, assetId: 'pan-prt-001', confidence: 96, reason: 'bill names CD 102' },
+		{ line: 5, poNo: 'PO/CDC-K/1/26-27', poLine: 1, confidence: 99, reason: 'made up' },
+		{ line: 6, assetId: 'PAN-XYZ-009', confidence: 99, reason: 'not a machine here' },
+	], candidates, machines);
+	assert.deepEqual(out.map((x) => [x.kind, x.applied]), [['po', true], ['po', false], ['po', false], ['machine', true], ['', false], ['', false]]);
+	assert.match(out[1].flags.join(), /More than the PO has pending \(0 left\)/, 'the first line already took the 2 pending');
+	assert.match(out[1].flags.join(), /above the PO rate/);
+	assert.equal(out[2].applied, false, '90 is not sure enough');
+	assert.equal(out[3].assetId, 'PAN-PRT-001');
+	assert.equal(out[0].assetId, 'PAN-PRT-001', 'a PO line with no machine takes the one the bill names');
+	assert.equal(out[2].assetId, 'PAN-PRT-001', "a PO line's own machine stays"); 
+	assert.match(out[4].reason, /not one of this supplier's pending lines/);
+});
+
+test('bill sums: lines, charges and taxes against the total', () => {
+	const ok = billChecks({ lines: [{ qty: 2, rate: 810, amount: 1620 }], freight: 500, igst: 381.6, roundOff: 0.4, total: 2502 });
+	assert.deepEqual([ok.lineSum, ok.taxable, ok.totalOk, ok.badLines], [1620, 2120, true, 0]);
+	const off = billChecks({ lines: [{ qty: 2, rate: 810, amount: 1700 }], total: 1620 });
+	assert.equal(off.totalOk, false);
+	assert.equal(off.badLines, 1);
+	assert.equal(billKeyOf(' al/26-27 / 0120 '), 'AL26270120');
 });

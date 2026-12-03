@@ -322,6 +322,83 @@ poSchema.index({ plant: 1, fy: 1, seq: -1 });
 poSchema.index({ supplierId: 1, date: -1 });
 poSchema.index({ 'lines.assetId': 1 });
 
+// ── bills ───────────────────────────────────────────────────────────────
+
+/** Where a bill line goes: a PO line, or a machine (Manu: bills only for machines in the tool). */
+const billMapSchema = new Schema({
+	kind: { type: String, enum: ['po', 'machine', ''], default: '' },
+	poNo: { type: String, default: '' },
+	poLine: { type: Number, default: null },
+	/** The machine: the PO line's, or chosen for a PO line that has none, or the direct one. */
+	assetId: { type: String, default: '' },
+	machineName: { type: String, default: '' },
+	/** ai: applied by the matching (95+ and checks agreed); admin: chosen or confirmed on the review page. */
+	by: { type: String, enum: ['ai', 'admin', ''], default: '' },
+	confidence: { type: Number, default: null },
+	reason: { type: String, default: '' },
+}, { _id: false });
+
+const billLineSchema = new Schema({
+	lineNo: { type: Number, required: true },
+	description: { type: String, required: true },
+	hsn: { type: String, default: '' },
+	qty: { type: Number, default: 0 },
+	unit: { type: String, default: '' },
+	rate: { type: Number, default: 0 },
+	amount: { type: Number, default: 0 },
+	gstRate: { type: Number, default: null },
+	machineHint: { type: String, default: '' },
+	map: { type: billMapSchema, default: () => ({}) },
+	/** The model's answer when it was not applied (below 95, or a check failed), for the admin to accept or not. */
+	suggested: { type: billMapSchema, default: null },
+	flags: { type: [String], default: [] },
+}, { _id: false });
+
+export const billSchema = new Schema({
+	billId: { type: String, required: true, unique: true },
+	plant: { type: String, enum: PLANT_CODES, required: true },
+	/** reading → review → submitted (or cancelled); failed when the reading did not work; discarded. */
+	status: { type: String, enum: ['reading', 'review', 'failed', 'submitted', 'cancelled', 'discarded'], default: 'reading' },
+	error: { type: String, default: '' },
+	files: { type: [new Schema({ key: String, name: String, type: { type: String }, size: Number }, { _id: false })], default: [] },
+	supplierId: { type: String, default: '' },
+	/** As read from the bill (and corrected), for adding a new supplier from it. */
+	supplier: { name: String, gstin: String, address: String, city: String, state: String, pin: String },
+	supplierMatch: { type: String, default: '' },
+	buyerGstin: { type: String, default: '' },
+	billNo: { type: String, default: '' },
+	billKey: { type: String, default: '' },
+	billDate: { type: String, default: '' },
+	currency: { type: String, default: 'INR' },
+	poRefs: { type: [String], default: [] },
+	lines: { type: [billLineSchema], default: [] },
+	discount: { type: Number, default: 0 },
+	packing: { type: Number, default: 0 },
+	freight: { type: Number, default: 0 },
+	otherCharges: { type: Number, default: 0 },
+	cgst: { type: Number, default: 0 },
+	sgst: { type: Number, default: 0 },
+	igst: { type: Number, default: 0 },
+	roundOff: { type: Number, default: 0 },
+	total: { type: Number, default: 0 },
+	aiNotes: { type: String, default: '' },
+	/** What the model returned, kept as it was, for checking later. */
+	read: { type: Schema.Types.Mixed, default: null },
+	model: { type: String, default: '' },
+	readAt: { type: Date, default: null },
+	submittedAt: { type: Date, default: null },
+	submittedBy: actor,
+	cancelledAt: { type: Date, default: null },
+	cancelledBy: actor,
+	cancelReason: { type: String, default: '' },
+	createdBy: actor,
+	updatedBy: actor,
+}, { timestamps: true, collection: 'mt_bills' });
+billSchema.index({ status: 1, createdAt: -1 });
+billSchema.index({ supplierId: 1, billKey: 1 });
+billSchema.index({ 'lines.map.poNo': 1 });
+billSchema.index({ 'lines.map.assetId': 1 });
+
 export let Machine = null;
 export let Ticket = null;
 export let WaOutbox = null;
@@ -333,6 +410,7 @@ export let Audit = null;
 export let Supplier = null;
 export let Item = null;
 export let PurchaseOrder = null;
+export let Bill = null;
 
 let connection = null;
 let connecting = null;
@@ -368,7 +446,8 @@ export async function ready() {
 		Supplier = connection.model('MtSupplier', supplierSchema);
 		Item = connection.model('MtItem', itemSchema);
 		PurchaseOrder = connection.model('MtPurchaseOrder', poSchema);
-		await Promise.all([Machine, Department, MachineType, User, Counter, Audit, Ticket, WaOutbox, Supplier, Item, PurchaseOrder].map((m) => m.init()));
+		Bill = connection.model('MtBill', billSchema);
+		await Promise.all([Machine, Department, MachineType, User, Counter, Audit, Ticket, WaOutbox, Supplier, Item, PurchaseOrder, Bill].map((m) => m.init()));
 		await seedDefaults();
 	})();
 	try {
