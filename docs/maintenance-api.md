@@ -96,6 +96,7 @@ Every response is JSON; errors are `{ "error": "message", "code": "CODE" }`.
 | GET | `/tickets/:ticketNo` | signed in | `{ ticket (with timeline, target and dueAt), waPosts, machine, canManage, canWork }` |
 | POST | `/tickets/:ticketNo/assign` | admin, coordinator, plant head | `{ userId, target: same-day \| 3-days \| 7-days \| over-7-days }` → `{ ticket, messaged }`; WhatsApp to the engineer |
 | POST | `/tickets/:ticketNo/close` | + engineer | `{ note?, runningAt? }` → `{ ticket, posted }`; posted to the group |
+| POST | `/tickets/:ticketNo/close-time` | admin | `{ closedAt, runningAt? }`: correct a closed ticket's closing time; for a Breakdown also when it ran again (downtime is worked out again). Must be after the report, not in the future; running again between stopped and closed. Shown in the timeline (kind `times`) and the audit; nothing sent on WhatsApp. |
 | POST | `/tickets/:ticketNo/cancel` | admin, coordinator, plant head | `{ reason }` |
 | POST | `/tickets/:ticketNo/note` | + engineer | `{ text }` |
 | POST | `/tickets/:ticketNo/type` | admin, coordinator, plant head | `{ type: Breakdown \| Issue }` |
