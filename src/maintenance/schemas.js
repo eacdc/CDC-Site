@@ -372,6 +372,12 @@ export const adjustBody = z.object({
 	reason: reason('the stock is corrected'),
 });
 export const moveIdParam = z.object({ id: z.string().regex(/^[a-f0-9]{24}$/i, 'Not a stock entry.') });
+export const openingImportBody = z.object({
+	plant: z.enum(PLANT_CODES, { message: 'Choose a plant.' }),
+	date: z.iso.date({ message: 'Enter the count date.' }),
+	fileBase64: z.string().min(10, 'Choose the filled count sheet.').max(20_000_000, 'The sheet is too large.'),
+	apply: z.boolean().default(false),
+});
 export const undoBody = z.object({ reason: reason('it is undone') });
 
 export function parse(schema, value) {

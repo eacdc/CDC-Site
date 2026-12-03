@@ -78,6 +78,7 @@
  *   GET  /stock/receipts?poNo
  *   POST /stock/issues                   a part from the store: { ticketNo } or { plant, assetId?, issuedTo?, note } · GET /stock/issues?ticketNo
  *   POST /stock/opening · POST /stock/adjust (admin) · POST /stock/moves/:id/undo { reason }
+ *   GET  /stock/opening.xlsx?plant      count sheet (parts with nothing in or out) · POST /stock/opening/import { plant, date, fileBase64, apply }
  *   GET  /whatsapp/health                when the maintenance group was last read
  *
  *   GET  /users  POST /users  PUT /users/:id         (admin, coordinator)
@@ -101,7 +102,7 @@ import {
 	erpMachinesQuery, sheetBody, labelsQuery, pmPlanBody, pmDoneBody, pmDueParam, pmQuery,
 	supplierBody, supplierIdParam, poKeyParam, poListQuery, poBody, poUpdateBody, closePoBody,
 	billIdParam, billUploadBody, billsQuery, billSaveBody, cancelBillBody,
-	itemCodeParam, stockQuery, plantQuery, receivableQuery, receiveBody, grnNoParam, issueBody, openingBody, adjustBody, moveIdParam, undoBody,
+	itemCodeParam, stockQuery, plantQuery, receivableQuery, receiveBody, grnNoParam, issueBody, openingBody, adjustBody, moveIdParam, undoBody, openingImportBody,
 	ticketsQuery, ticketNoParam, raiseTicketBody, publicReportBody, assignBody, closeBody, closeTimeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
 } from './schemas.js';
 import {
@@ -128,7 +129,7 @@ import {
 } from './services/bills.js';
 import {
 	stockRegister, partLedger, inStock, receivable, receiveGoods, cancelReceipt, poReceipts, issueStock, ticketParts,
-	addOpening, adjustStock, undoMove, registerWorkbook,
+	addOpening, adjustStock, undoMove, registerWorkbook, openingSheet, importOpening,
 } from './services/stock.js';
 
 const router = Router();
@@ -637,6 +638,19 @@ router.get('/stock/issues', async (req, res) => {
 
 router.post('/stock/issues', requireCan('issueStock'), async (req, res) => {
 	res.status(201).json(await issueStock(req.mt.user, parse(issueBody, req.body)));
+});
+
+// The count sheet: parts with nothing in or out yet, to fill in and import.
+router.get('/stock/opening.xlsx', stockManage, async (req, res) => {
+	const { plant } = parse(plantQuery, req.query);
+	const { buffer } = await openingSheet(req.mt.user, plant);
+	res.set('Content-Disposition', `attachment; filename="opening-count-${plant}.xlsx"`);
+	res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').send(buffer);
+});
+
+router.post('/stock/opening/import', stockManage, async (req, res) => {
+	const { plant, date, fileBase64, apply } = parse(openingImportBody, req.body);
+	res.json(await importOpening(req.mt.user, { plant, date, buffer: Buffer.from(fileBase64, 'base64'), apply }));
 });
 
 router.post('/stock/opening', stockManage, async (req, res) => {
