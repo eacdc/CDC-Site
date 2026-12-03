@@ -483,13 +483,28 @@ export async function supplierLastPaid(site, itemId, { days = LAST_PAID_CAP_DAYS
 }
 
 /**
- * The PO tool counts as "similar" only stock within this share of the ERP's
+ * What the PO tool counts as "similar" stock is narrower than the ERP's
  * buffer tolerances (CompanyMaster BufferGSMMinus/Plus, BufferSizeMinus/Plus),
- * which the buffer proc and the Inventory Summary Tool use in full
- * (Manu, 3 Dec 2026: "half of what is in our sql procedure"). Kolkata's
- * GSM +-10%, size -4%/+18% become +-5%, -2%/+9% here.
+ * which the buffer proc and the Inventory Summary Tool use in full:
+ *   GSM   half the ERP's (Manu, 3 Dec 2026: "half of what is in our sql
+ *         procedure"): +-10% in both plants becomes +-5%;
+ *   size  -1% / +5% of the length and width ordered, in both plants (Manu,
+ *         3 Dec 2026, "for this tool only"), against the ERP's -4%/+18%
+ *         (Kolkata) and -3%/+10% (Ahmedabad).
+ * Both lie inside the ERP's, so filtering the proc's rows is enough.
  */
-export const BUFFER_TOLERANCE_SHARE = 0.5;
+export const GSM_TOLERANCE_SHARE = 0.5;
+export const SIZE_TOLERANCE_PCT = { minus: 1, plus: 5 };
+
+/** The tool's tolerances, in %, from the ERP's. */
+export function poTolerances(erp) {
+  return {
+    gsmMinus: (Number(erp?.gsmMinus) || 0) * GSM_TOLERANCE_SHARE,
+    gsmPlus: (Number(erp?.gsmPlus) || 0) * GSM_TOLERANCE_SHARE,
+    sizeMinus: SIZE_TOLERANCE_PCT.minus,
+    sizePlus: SIZE_TOLERANCE_PCT.plus,
+  };
+}
 
 const toleranceCache = new Map();
 
@@ -511,17 +526,17 @@ async function bufferTolerances(site) {
 }
 
 /**
- * Whether a row of the buffer proc is within `share` of its tolerances of the
- * item being ordered, by the proc's own matching: GSM in range; a sheet's
- * size either way round; a reel's width at 1, 1/2 or 2 times. The item
- * itself always is.
+ * Whether a row of the buffer proc is within the tolerances `tol` (in %, as
+ * poTolerances gives them) of the item being ordered, by the proc's own
+ * matching: GSM in range; a sheet's size either way round; a reel's width at
+ * 1, 1/2 or 2 times. The item itself always is.
  */
-export function withinBuffer(r, ordered, tol, share = BUFFER_TOLERANCE_SHARE) {
+export function withinBuffer(r, ordered, tol) {
   if (Number(r.ItemID) === Number(ordered.ItemID)) return true;
   const eps = 1e-9;
   const inRange = (value, centre, minusPct, plusPct) => {
     const v = Number(value) || 0;
-    return v >= centre - (centre * minusPct * share) / 100 - eps && v <= centre + (centre * plusPct * share) / 100 + eps;
+    return v >= centre - (centre * minusPct) / 100 - eps && v <= centre + (centre * plusPct) / 100 + eps;
   };
   const gsm = Math.round(Number(ordered.GSM) || 0);
   if (!inRange(r.GSM, gsm, tol.gsmMinus, tol.gsmPlus)) return false;
@@ -538,12 +553,12 @@ export function withinBuffer(r, ordered, tol, share = BUFFER_TOLERANCE_SHARE) {
 /**
  * Free stock of this or a similar paper item, from the buffer proc, as the
  * page wants it: one row per item and client tag on the floor, one row per
- * open PO on order. Only rows within BUFFER_TOLERANCE_SHARE of the ERP's
- * tolerances: what the page shows is also what decides approval.
+ * open PO on order. Only rows within the tool's tolerances (poTolerances):
+ * what the page shows is also what decides approval.
  */
 export async function bufferStock(site, row, { clientId = null } = {}) {
   assertSite(site);
-  const tol = await bufferTolerances(site);
+  const tol = poTolerances(await bufferTolerances(site));
   const rows = await query(site, `
     EXEC dbo.GetItemDetailsWithBufferTotal_Manu_v4
       @Quality = @quality, @GSM = @gsm, @SizeW = @sizeW, @SizeL = @sizeL,
