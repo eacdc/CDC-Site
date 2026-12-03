@@ -10,7 +10,8 @@
  *            received quantity goes up. Submitting a bill makes one for its
  *            stock PO lines (a bill means the goods came); Receive goods is
  *            for goods that come before their bill.
- *   out      a part issued against a ticket: used on that ticket's machine
+ *   out      a part issued from the store: against a ticket (used on that
+ *            ticket's machine), or without one, for a machine or a purpose
  *   adjust   a correction after a count, with a reason
  *
  * A part's balance is the sum of its moves not cancelled, and can never go
@@ -19,7 +20,7 @@
  */
 
 import ExcelJS from 'exceljs';
-import { ready, StockMove, Grn, Item, PurchaseOrder, Ticket, nextSeq, audit } from '../db.js';
+import { ready, StockMove, Grn, Item, PurchaseOrder, Ticket, Machine, nextSeq, audit } from '../db.js';
 import { ApiError } from '../errors.js';
 import { PLANTS, poTypeKeepsStock } from '../config.js';
 import { assertPlant } from '../auth.js';
@@ -81,7 +82,7 @@ function presentMove(m, balance) {
 	return {
 		id: String(m._id), plant: m.plant, itemCode: m.itemCode, itemName: m.itemName, unit: m.unit, date: m.date, kind: m.kind, qty: m.qty,
 		grnNo: m.grnNo || '', poNo: m.poNo || '', poLine: m.poLine ?? null, supplierName: m.supplierName || '', rate: m.rate ?? null,
-		ticketNo: m.ticketNo || '', assetId: m.assetId || '', machineName: m.machineName || '', note: m.note || '',
+		ticketNo: m.ticketNo || '', assetId: m.assetId || '', machineName: m.machineName || '', issuedTo: m.issuedTo || '', note: m.note || '',
 		by: m.by?.name || '', at: m.createdAt || null,
 		cancelled: Boolean(m.cancelled), cancelledBy: m.cancelledBy?.name || '', cancelReason: m.cancelReason || '',
 		...(balance !== undefined ? { balance } : {}),
@@ -275,8 +276,39 @@ export async function poReceipts(user, poNo) {
 
 // ── issue against a ticket (out) ───────────────────────────────────────
 
+/**
+ * Issues a part from the store. With a ticket: the plant and machine are the
+ * ticket's, and the ticket's timeline notes it. Without one: the plant is
+ * given, with the machine it is for (optional) and who took it; a machine or
+ * a note saying what it is for is needed, so every issue says where it went.
+ */
+export async function issueStock(user, { ticketNo = '', plant, itemCode, qty, date, assetId = '', issuedTo = '', note = '' }) {
+	if (ticketNo) return issueToTicket(user, { ticketNo, itemCode, qty, date, note, issuedTo });
+	await ready();
+	if (!plant) throw new ApiError(400, 'VALIDATION_FAILED', 'Choose the plant.');
+	assertPlant(user, plant);
+	if (!assetId && !note) throw new ApiError(400, 'VALIDATION_FAILED', 'Without a ticket, choose the machine or write what the part is for.');
+	let machine = null;
+	if (assetId) {
+		machine = await Machine.findOne({ assetId, plant }, { assetId: 1, name: 1 }).lean();
+		if (!machine) throw new ApiError(400, 'UNKNOWN_MACHINE', `No machine ${assetId} in ${PLANTS[plant].name}.`);
+	}
+	const item = await Item.findOne({ code: itemCode }).lean();
+	if (!item) throw new ApiError(400, 'UNKNOWN_ITEM', `No part ${itemCode}.`);
+	const day = date || todayIst();
+	if (day > todayIst()) throw new ApiError(400, 'VALIDATION_FAILED', 'The issue date is in the future.');
+	const bal = await balanceOf(plant, itemCode);
+	if (qty > bal + 1e-9) throw new ApiError(409, 'NOT_ENOUGH_STOCK', `Only ${bal} ${item.unit} of ${item.name} in stock at ${PLANTS[plant].name}.`);
+	const m = await StockMove.create({
+		plant, itemCode, itemName: item.name, unit: item.unit, date: day, kind: 'out', qty: -qty,
+		assetId: machine?.assetId || '', machineName: machine?.name || '', issuedTo, note, by: actorOf(user),
+	});
+	await audit({ user, entity: 'stock', entityId: itemCode, action: 'issued', note: `${qty} ${item.unit} at ${plant}${machine ? ` for ${machine.assetId}` : ''}${issuedTo ? ` to ${issuedTo}` : ''}${note ? `: ${note}` : ''}`.slice(0, 300) });
+	return { move: presentMove(m.toObject()) };
+}
+
 /** Issues a part from stock against a ticket: used on the ticket's machine. Also noted on the ticket's timeline. */
-export async function issueToTicket(user, { ticketNo, itemCode, qty, date, note = '' }) {
+export async function issueToTicket(user, { ticketNo, itemCode, qty, date, note = '', issuedTo = '' }) {
 	await ready();
 	const t = await Ticket.findOne({ ticketNo });
 	if (!t) throw new ApiError(404, 'UNKNOWN_TICKET', `No ticket ${ticketNo}.`);
@@ -290,7 +322,7 @@ export async function issueToTicket(user, { ticketNo, itemCode, qty, date, note 
 	if (qty > bal + 1e-9) throw new ApiError(409, 'NOT_ENOUGH_STOCK', `Only ${bal} ${item.unit} of ${item.name} in stock at ${PLANTS[t.plant].name}.`);
 	const m = await StockMove.create({
 		plant: t.plant, itemCode, itemName: item.name, unit: item.unit, date: day, kind: 'out', qty: -qty,
-		ticketNo, assetId: t.assetId, machineName: t.machineName, note, by: actorOf(user),
+		ticketNo, assetId: t.assetId, machineName: t.machineName, issuedTo, note, by: actorOf(user),
 	});
 	t.updates.push({ kind: 'parts', by: { id: String(user.id), name: user.name, phone: user.mobile || '' }, text: `Part from stock: ${qty} ${item.unit} ${item.name}${note ? ` (${note})` : ''}` });
 	await t.save();

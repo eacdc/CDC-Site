@@ -76,7 +76,7 @@
  *   GET  /stock/receivable?plant&poNo    stock PO lines still to receive
  *   POST /stock/receipts                 goods receipt against a PO (admin) · POST /stock/receipts/:grnNo/cancel
  *   GET  /stock/receipts?poNo
- *   POST /stock/issues                   a part against a ticket · GET /stock/issues?ticketNo
+ *   POST /stock/issues                   a part from the store: { ticketNo } or { plant, assetId?, issuedTo?, note } · GET /stock/issues?ticketNo
  *   POST /stock/opening · POST /stock/adjust (admin) · POST /stock/moves/:id/undo { reason }
  *   GET  /whatsapp/health                when the maintenance group was last read
  *
@@ -127,7 +127,7 @@ import {
 	createBill, listBills, getBill, saveBill, supplierFromBill, rereadBill, submitBill, cancelBill, discardBill, reopenBill, enterByHand,
 } from './services/bills.js';
 import {
-	stockRegister, partLedger, inStock, receivable, receiveGoods, cancelReceipt, poReceipts, issueToTicket, ticketParts,
+	stockRegister, partLedger, inStock, receivable, receiveGoods, cancelReceipt, poReceipts, issueStock, ticketParts,
 	addOpening, adjustStock, undoMove, registerWorkbook,
 } from './services/stock.js';
 
@@ -636,7 +636,7 @@ router.get('/stock/issues', async (req, res) => {
 });
 
 router.post('/stock/issues', requireCan('issueStock'), async (req, res) => {
-	res.status(201).json(await issueToTicket(req.mt.user, parse(issueBody, req.body)));
+	res.status(201).json(await issueStock(req.mt.user, parse(issueBody, req.body)));
 });
 
 router.post('/stock/opening', stockManage, async (req, res) => {
