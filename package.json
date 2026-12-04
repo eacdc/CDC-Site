@@ -8,6 +8,7 @@
     "dev": "node --watch src/server.js",
     "test": "node --test src/lib/claude.test.js src/sql-guard.test.js src/routes-fg-qc.test.js src/routes-pending-dashboard.test.js \"src/supplier-portal/tests/*.test.js\" src/issue-tool/issue-tool.test.js scripts/sign-assets.test.js src/bill-lines/bill-lines.test.js src/lib/purchase-bill-location.test.js src/lib/purchase-bill-dedup.test.js src/maintenance/maintenance.test.js",
     "test:maintenance": "node --test src/maintenance/maintenance.test.js",
+    "test:die-block": "node --test --test-concurrency=1 \"src/die-block/tests/*.test.js\"",
     "maintenance:create-user": "node scripts/maintenance-create-user.js",
     "test:issue-tool": "node --test src/issue-tool/issue-tool.test.js",
     "issue-tool:discover": "node scripts/issue-tool-discover.js",
@@ -81,6 +82,7 @@
     "mongoose": "^8.0.3",
     "mssql": "^11.0.1",
     "multer": "^2.0.2",
+    "mupdf": "^1.28.6",
     "node-cron": "^3.0.3",
     "nodemailer": "^7.0.11",
     "openai": "^6.15.0",
@@ -93,5 +95,8 @@
     "xlsx": "^0.18.5",
     "zod": "^4.4.3"
   },
-  "type": "module"
+  "type": "module",
+  "devDependencies": {
+    "mongodb-memory-server-core": "^10.4.3"
+  }
 }

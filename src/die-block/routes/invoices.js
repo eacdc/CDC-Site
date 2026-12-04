@@ -1,0 +1,358 @@
+/**
+ * Bills: upload a scan, read it, confirm and map, run the checks, pass or hold,
+ * post reasons, reject.
+ */
+
+import { Router } from 'express';
+import { db, oid, jsonable, utcnow, ObjectId } from '../db.js';
+import { h, ApiError } from '../errors.js';
+import { audit } from '../audit.js';
+import { requireRole } from '../auth.js';
+import { saveFile, loadFile, sendBytes } from '../files.js';
+import { financialYear, todayIST } from '../initialise/parse.js';
+import { extract, ExtractionError } from '../bills/extract.js';
+import { normalise, proposeMapping, runChecks, splitPlateLines, BLOCKING } from '../bills/logic.js';
+import { pagesInWorker } from '../measure/worker.js';
+import { storePacket, PASSED, packetName } from '../packet.js';
+import { upload, rateCardFor } from './core.js';
+import { qbool } from './orders.js';
+import { parse, z, isoDate } from '../validate.js';
+
+const router = Router();
+const coordinator = requireRole('coordinator');
+const OPEN = ['draft', 'held'];
+const SCAN_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
+export const ORDER_FIELDS = Object.fromEntries([
+	'order_code', 'tool_type', 'tool_no', 'repeat_no', 'order_date', 'description', 'job_code', 'mis_numbers', 'estimate', 'billing_status',
+	'invoice_id', 'vendor_id', 'cancelled', 'received', 'received_date', 'legacy',
+].map((k) => [k, 1]));
+
+const failedChecks = (inv) => (inv.checks || []).filter((c) => !c.passed);
+const words = (s) => String(s).replace(/_/g, ' ');
+
+async function invoiceFor(id) {
+	const inv = await db().collection('invoices').findOne({ _id: oid(id, 'Bill not found') });
+	if (!inv || inv.legacy) throw new ApiError(404, 'Bill not found');
+	return inv;
+}
+
+/** Open orders of this vendor: what a bill line can be mapped to. */
+async function candidates(vendorId) {
+	return db().collection('orders')
+		.find({ vendor_id: vendorId, billing_status: 'unbilled', cancelled: { $ne: true } }, { projection: ORDER_FIELDS })
+		.sort({ order_date: 1, tool_no: 1 }).toArray();
+}
+
+async function cardsFor(vendor, inv, orders) {
+	const on = inv.invoice_date || todayIST();
+	const types = new Set([...(vendor.tool_types || []), ...Object.values(orders).map((o) => o.tool_type)]);
+	const used = new Set(inv.lines.filter((ln) => ln.order_id && orders[String(ln.order_id)]).map((ln) => orders[String(ln.order_id)].tool_type));
+	const out = {};
+	for (const t of used.size ? used : types) out[t] = await rateCardFor(vendor._id, t, on);
+	return out;
+}
+
+function assignKeys(checks) {
+	const seen = new Map();
+	for (const c of checks) {
+		const k = `${c.code}|${c.line ?? ''}`;
+		seen.set(k, (seen.get(k) || 0) + 1);
+		c.key = `${c.code}-${c.line === null || c.line === undefined ? '' : c.line}-${seen.get(k)}`;
+	}
+}
+
+function orderBrief(o) {
+	const est = o.estimate || {};
+	return {
+		id: String(o._id), order_code: o.order_code, tool_type: o.tool_type, tool_no: o.tool_no ?? null, repeat_no: o.repeat_no || 0,
+		order_date: o.order_date ?? null, description: o.description ?? null, tentative: est.available ? est.total ?? null : null,
+		billing_status: o.billing_status ?? null, cancelled: o.cancelled || false,
+	};
+}
+
+const idOf = (x) => (x instanceof ObjectId ? x : ObjectId.isValid(String(x)) ? new ObjectId(String(x)) : null);
+
+export async function invoiceView(inv) {
+	const d0 = db();
+	const d = jsonable(inv);
+	const v = inv.vendor_id ? await d0.collection('vendors').findOne({ _id: inv.vendor_id }) : null;
+	d.vendor_name = v ? v.name : null;
+	const ids = new Map();
+	for (const ln of inv.lines || []) {
+		for (const x of [ln.order_id, ...(ln.options || [])]) {
+			const id = x ? idOf(x) : null;
+			if (id) ids.set(String(id), id);
+		}
+	}
+	const orders = {};
+	if (ids.size) for (const o of await d0.collection('orders').find({ _id: { $in: [...ids.values()] } }, { projection: ORDER_FIELDS }).toArray()) orders[String(o._id)] = o;
+	const cands = OPEN.includes(inv.status) && inv.vendor_id ? await candidates(inv.vendor_id) : [];
+	for (const o of cands) if (!orders[String(o._id)]) orders[String(o._id)] = o;
+	d.orders = Object.fromEntries(Object.entries(orders).map(([k, o]) => [k, orderBrief(o)]));
+	d.candidate_ids = cands.map((o) => String(o._id));
+	const people = { uploaded_by: inv.uploaded_by, approved_by: inv.approved_by, rejected_by: inv.rejected_by, confirmed_by: inv.extraction?.confirmed_by };
+	for (const [key, uid] of Object.entries(people)) {
+		if (!uid) continue;
+		const u = await d0.collection('users').findOne({ _id: uid }, { projection: { name: 1 } });
+		d[`${key}_name`] = u ? u.name : null;
+	}
+	return d;
+}
+
+// ---------- list and read ----------
+
+router.get('/invoices', h(async (req, res) => {
+	const q = { legacy: { $ne: true } };
+	if (req.query.status) q.status = String(req.query.status);
+	if (req.query.vendor_id) q.vendor_id = oid(String(req.query.vendor_id));
+	const vs = await db().collection('vendors').find({}, { projection: { name: 1 } }).toArray();
+	const names = new Map(vs.map((v) => [String(v._id), v.name]));
+	const list = await db().collection('invoices').find(q, { projection: { 'extraction.raw': 0 } }).sort({ uploaded_at: -1 }).limit(500).toArray();
+	res.json(list.map((inv) => ({
+		id: String(inv._id), vendor_name: names.get(String(inv.vendor_id)) ?? null, invoice_no: inv.invoice_no ?? null, invoice_date: inv.invoice_date ?? null,
+		total: inv.total ?? null, status: inv.status, lines: (inv.lines || []).length, failed: failedChecks(inv).length, uploaded_at: jsonable(inv.uploaded_at ?? null),
+	})));
+}));
+
+router.get('/invoices/:id', h(async (req, res) => {
+	res.json(await invoiceView(await invoiceFor(req.params.id)));
+}));
+
+// ---------- upload and reading ----------
+
+async function buyerName() {
+	const s = await db().collection('settings').findOne({ _id: 'global' });
+	return s?.company?.name || '';
+}
+
+/** Run the reader and store its proposal (fields + mapping). Leaves the bill in draft. */
+async function read(inv, data, contentType, vendor) {
+	let raw = null;
+	let error = null;
+	try {
+		raw = await extract(data, contentType, vendor, await buyerName());
+	} catch (e) {
+		// the reader must never lose the upload
+		error = e instanceof ExtractionError ? e.message : `The invoice reader failed: ${e?.message || e}`;
+	}
+	const upd = { extraction: { raw, error, model: raw?._model ?? null, at: utcnow(), confirmed_by: null, confirmed_at: null } };
+	if (raw) {
+		const fields = normalise(raw);
+		const on = fields.invoice_date || todayIST();
+		const notes = [];
+		for (const t of vendor.tool_types || []) notes.push(...splitPlateLines(fields, await rateCardFor(vendor._id, t, on)));
+		proposeMapping(fields, await candidates(vendor._id));
+		Object.assign(upd, fields);
+		upd.fy = fields.invoice_date ? financialYear(fields.invoice_date) : null;
+		upd.notes = notes;
+		const gstin = String(fields.vendor_gstin_on_bill || '').replace(/\s/g, '').toUpperCase();
+		if (gstin && vendor.gstin && gstin !== vendor.gstin.toUpperCase()) {
+			upd.notes = [...notes, `The GSTIN on the bill (${gstin}) is not ${vendor.name}'s (${vendor.gstin}). Check the vendor.`];
+		}
+	}
+	await db().collection('invoices').updateOne({ _id: inv._id }, { $set: upd });
+}
+
+router.post('/invoices', coordinator, upload.single('file'), h(async (req, res) => {
+	const vendor = await db().collection('vendors').findOne({ _id: oid(String(req.body?.vendor_id || ''), 'Vendor not found') });
+	if (!vendor) throw new ApiError(422, 'Vendor not found');
+	if (!req.file) throw new ApiError(422, 'file: required');
+	const data = req.file.buffer;
+	const isPdf = data.subarray(0, 4).toString('latin1') === '%PDF';
+	const ctype = isPdf ? 'application/pdf' : req.file.mimetype || 'application/octet-stream';
+	if (!SCAN_TYPES.includes(ctype)) throw new ApiError(422, 'Upload the scan as a PDF or an image (JPG or PNG)');
+	const name = req.file.originalname || 'invoice';
+	const scan = await saveFile(data, name, 'invoice_scan', ctype, req.user);
+	const pages = [];
+	if (isPdf) {
+		let pngs = [];
+		try {
+			pngs = await pagesInWorker(data, 110, 6);
+		} catch {
+			pngs = []; // the scan is kept; the screen shows the original instead
+		}
+		for (const [i, png] of pngs.entries()) pages.push((await saveFile(png, `${name}-page${i + 1}.png`, 'preview', 'image/png', req.user))._id);
+	}
+	const inv = {
+		vendor_id: vendor._id, status: 'draft', scan_file: scan._id, scan_pages: pages, scan_type: ctype, invoice_no: null, invoice_date: null, fy: null,
+		po_numbers: [], lines: [], header_charges: [], taxable_value: null, tax: { cgst: 0, sgst: 0, igst: 0 }, round_off: 0, total: null,
+		checks: [], notes: [], legacy: false, uploaded_by: req.user._id, uploaded_at: utcnow(),
+	};
+	inv._id = (await db().collection('invoices').insertOne(inv)).insertedId;
+	await audit(req.user, 'invoice', inv._id, 'upload', null, { vendor_id: vendor._id, scan_file: scan._id });
+	await read(inv, data, ctype, vendor);
+	res.json(await invoiceView(await db().collection('invoices').findOne({ _id: inv._id })));
+}));
+
+router.post('/invoices/:id/extract', coordinator, h(async (req, res) => {
+	const inv = await invoiceFor(req.params.id);
+	if (inv.status !== 'draft') throw new ApiError(409, 'Only a draft bill can be read again');
+	const vendor = await db().collection('vendors').findOne({ _id: inv.vendor_id });
+	const { doc, data } = await loadFile(inv.scan_file);
+	await db().collection('invoices').updateOne({ _id: inv._id }, { $set: { lines: [] } });
+	await read({ ...inv, lines: [] }, data, doc.content_type || inv.scan_type, vendor);
+	res.json(await invoiceView(await db().collection('invoices').findOne({ _id: inv._id })));
+}));
+
+// ---------- confirm, check, pass or hold ----------
+
+const num = z.number().nullish();
+const InvoiceIn = z.object({
+	vendor_id: z.string().nullish(),
+	invoice_no: z.string().trim().min(1),
+	invoice_date: isoDate,
+	po_numbers: z.array(z.string()).default([]),
+	lines: z.array(z.object({
+		description: z.string().default(''),
+		items: z.array(z.object({ label: z.string().default(''), qty: num, unit: z.string().nullish(), rate: num, amount: num, size_cm: z.array(z.number()).nullish() })).default([]),
+		line_total: num,
+		order_id: z.string().nullish(),
+		split_from: z.string().nullish(),
+	})).default([]),
+	header_charges: z.array(z.object({ label: z.string(), amount: num })).default([]),
+	taxable_value: num,
+	cgst: z.number().default(0),
+	sgst: z.number().default(0),
+	igst: z.number().default(0),
+	round_off: z.number().default(0),
+	total: num,
+});
+
+function fieldsFrom(body) {
+	const fields = normalise({ ...body });
+	fields.lines.forEach((ln, i) => {
+		const src = body.lines[i];
+		ln.order_id = src.order_id || null;
+		ln.split_from = src.split_from ?? null;
+		ln.needs_pick = false;
+		ln.options = [];
+	});
+	fields.fy = financialYear(body.invoice_date);
+	return fields;
+}
+
+router.put('/invoices/:id', coordinator, h(async (req, res) => {
+	// Save what the coordinator typed or corrected, without running the checks.
+	const inv = await invoiceFor(req.params.id);
+	if (!OPEN.includes(inv.status)) throw new ApiError(409, `A ${words(inv.status)} bill cannot be changed`);
+	const body = parse(InvoiceIn, req.body);
+	const upd = fieldsFrom(body);
+	if (body.vendor_id && inv.status === 'draft') upd.vendor_id = oid(body.vendor_id, 'Vendor not found');
+	await db().collection('invoices').updateOne({ _id: inv._id }, { $set: upd });
+	res.json(await invoiceView(await db().collection('invoices').findOne({ _id: inv._id })));
+}));
+
+async function evaluate(inv) {
+	const vendor = (await db().collection('vendors').findOne({ _id: inv.vendor_id })) || {};
+	const ids = inv.lines.filter((ln) => ln.order_id).map((ln) => oid(String(ln.order_id), 'Order not found'));
+	const orders = {};
+	if (ids.length) for (const o of await db().collection('orders').find({ _id: { $in: ids } }).toArray()) orders[String(o._id)] = o;
+	const cards = await cardsFor({ ...vendor, _id: inv.vendor_id }, inv, orders);
+	const others = await db().collection('invoices')
+		.find({ vendor_id: inv.vendor_id, _id: { $ne: inv._id }, status: { $ne: 'rejected' } }, { projection: { invoice_no: 1, fy: 1, legacy: 1 } }).toArray();
+	const settings = (await db().collection('settings').findOne({ _id: 'global' })) || {};
+	const checks = runChecks(inv, vendor, cards, orders, others, settings);
+	assignKeys(checks);
+	return checks;
+}
+
+/** A passed bill: each mapped order becomes billed with the invoice's value and counts as received. */
+async function applyToOrders(inv, user, remarks) {
+	for (const ln of inv.lines) {
+		if (!ln.order_id) continue;
+		const o = await db().collection('orders').findOne({ _id: idOf(ln.order_id) });
+		if (!o) continue;
+		const upd = {
+			billing_status: 'billed', invoice_id: inv._id, invoice_line_value: ln.line_total ?? null, invoice_no: inv.invoice_no ?? null,
+			billed_date: inv.invoice_date ?? null, received: true, has_exception: remarks,
+			received_date: o.received ? o.received_date ?? null : inv.invoice_date ?? null,
+		};
+		await db().collection('orders').updateOne({ _id: o._id }, { $set: upd });
+		await audit(user, 'order', o._id, 'billed', { billing_status: o.billing_status ?? null }, upd);
+	}
+}
+
+router.post('/invoices/:id/confirm', coordinator, h(async (req, res) => {
+	// The coordinator confirms the bill and its mapping; the checks run and the bill passes or is held.
+	const inv = await invoiceFor(req.params.id);
+	if (!OPEN.includes(inv.status)) throw new ApiError(409, `A ${words(inv.status)} bill cannot be confirmed again`);
+	const body = parse(InvoiceIn, req.body);
+	const fields = fieldsFrom(body);
+	if (body.vendor_id && inv.status === 'draft') fields.vendor_id = oid(body.vendor_id, 'Vendor not found');
+	Object.assign(inv, fields);
+	const checks = await evaluate(inv);
+	const failed = checks.filter((c) => !c.passed);
+	const status = failed.length ? 'held' : 'passed';
+	const now = utcnow();
+	const upd = { ...fields, lines: inv.lines, checks, status, 'extraction.confirmed_by': req.user._id, 'extraction.confirmed_at': now, checked_at: now };
+	if (status === 'passed') Object.assign(upd, { approved_by: req.user._id, approved_at: now });
+	await db().collection('invoices').updateOne({ _id: inv._id }, { $set: upd });
+	let after = await db().collection('invoices').findOne({ _id: inv._id });
+	if (status === 'passed') {
+		await applyToOrders(after, req.user, false);
+		after = await storePacket(after, req.user);
+	}
+	await audit(req.user, 'invoice', inv._id, 'confirm', null, { status, failed: failed.map((c) => c.key), total: after.total ?? null });
+	res.json(await invoiceView(after));
+}));
+
+router.post('/invoices/:id/reasons', coordinator, h(async (req, res) => {
+	// A reason for each failed check. When every failed check has one, the bill passes with remarks.
+	const body = parse(z.object({ reasons: z.record(z.string(), z.string()) }), req.body);
+	const inv = await invoiceFor(req.params.id);
+	if (inv.status !== 'held') throw new ApiError(409, 'Reasons are posted on a held bill');
+	if (String(inv.uploaded_by) !== String(req.user._id)) throw new ApiError(403, 'Only the coordinator who uploaded this bill can post the reasons');
+	const now = utcnow();
+	const checks = inv.checks;
+	for (const c of checks) {
+		const text = String(body.reasons[c.key || ''] || '').trim();
+		if (c.passed || !text) continue;
+		if (BLOCKING.has(c.code)) {
+			throw new ApiError(409, 'A bill from a vendor with no rate card cannot be released by a reason. An admin must post the rate card, then confirm the bill again.');
+		}
+		if (text.length < 5) throw new ApiError(422, 'Write a proper reason (at least a few words)');
+		Object.assign(c, { reason: text, reason_by: req.user._id, reason_by_name: req.user.name ?? null, reason_at: now });
+	}
+	const open = checks.filter((c) => !c.passed && !c.reason);
+	const upd = { checks };
+	if (!open.length) Object.assign(upd, { status: 'passed_with_remarks', approved_by: req.user._id, approved_at: now });
+	await db().collection('invoices').updateOne({ _id: inv._id }, { $set: upd });
+	let after = await db().collection('invoices').findOne({ _id: inv._id });
+	await audit(req.user, 'invoice', inv._id, 'reasons', null, { reasons: Object.fromEntries(Object.entries(body.reasons).filter(([, v]) => v)), status: after.status });
+	if (after.status === 'passed_with_remarks') {
+		await applyToOrders(after, req.user, true);
+		after = await storePacket(after, req.user);
+	}
+	res.json(await invoiceView(after));
+}));
+
+router.post('/invoices/:id/reject', coordinator, h(async (req, res) => {
+	// Return the bill to the vendor. Its orders stay open for a corrected bill.
+	const body = parse(z.object({ reason: z.string().trim().min(3) }), req.body);
+	const inv = await invoiceFor(req.params.id);
+	if (!OPEN.includes(inv.status)) throw new ApiError(409, `A ${words(inv.status)} bill cannot be rejected`);
+	const upd = { status: 'rejected', rejected_reason: body.reason, rejected_by: req.user._id, rejected_at: utcnow() };
+	await db().collection('invoices').updateOne({ _id: inv._id }, { $set: upd });
+	await audit(req.user, 'invoice', inv._id, 'reject', { status: inv.status }, upd);
+	res.json(await invoiceView(await db().collection('invoices').findOne({ _id: inv._id })));
+}));
+
+// ---------- approval packet ----------
+
+router.get('/invoices/:id/packet', h(async (req, res) => {
+	let inv = await invoiceFor(req.params.id);
+	if (!PASSED.includes(inv.status)) throw new ApiError(409, `A ${words(inv.status)} bill has no approval packet`);
+	if (!inv.packet_file) inv = await storePacket(inv, req.user);
+	const vendor = (await db().collection('vendors').findOne({ _id: inv.vendor_id })) || { name: '' };
+	const { data } = await loadFile(inv.packet_file);
+	sendBytes(res, data, 'application/pdf', packetName(vendor.name, inv), qbool(req.query.inline, 'inline') ?? false);
+}));
+
+router.post('/invoices/:id/packet', coordinator, h(async (req, res) => {
+	// Make the packet again (for example after a PO was made again).
+	const inv = await invoiceFor(req.params.id);
+	if (!PASSED.includes(inv.status)) throw new ApiError(409, `A ${words(inv.status)} bill has no approval packet`);
+	res.json(await invoiceView(await storePacket(inv, req.user)));
+}));
+
+export default router;

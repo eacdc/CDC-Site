@@ -1,0 +1,142 @@
+/**
+ * Test harness: an in-memory MongoDB (mongodb-memory-server-core), a temp
+ * folder for files, and the portal's router on a free local port.
+ *
+ *   const t = await startPortal();   // in before()
+ *   const c = t.client(); await c.login();
+ *   await c.get('/vendors')  ->  { status, body, headers, bytes }
+ *   await t.reset();                 // fresh database for the next test
+ *   await t.stop();                  // in after()
+ */
+
+import express from 'express';
+import { MongoMemoryServer } from 'mongodb-memory-server-core';
+import { MongoClient } from 'mongodb';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** Made-up vendors, rates and company (safe for a public repository). */
+export const TEST_SEED_FILE = fileURLToPath(new URL('./fixtures/test-seed.json', import.meta.url));
+export const TEST_SEED = JSON.parse(readFileSync(TEST_SEED_FILE, 'utf8'));
+export const TEST_CARD = Object.fromEntries(TEST_SEED.rate_cards.map((rc) => [rc.vendor, rc]));
+
+process.env.JWT_SECRET ||= 'test-secret';
+process.env.DIE_BLOCK_ADMIN_EMAIL = 'admin@example.test';
+process.env.DIE_BLOCK_ADMIN_PASSWORD = 'admin-pass-1';
+process.env.DIE_BLOCK_SEED_FILE = TEST_SEED_FILE;
+delete process.env.R2_BUCKET;
+delete process.env.ANTHROPIC_API_KEY;
+
+const { setDb, ready, closeDieBlock } = await import('../db.js');
+const { LocalStorage, setStorage } = await import('../storage.js');
+const { default: router } = await import('../routes.js');
+
+export const ADMIN = { email: 'admin@example.test', password: 'admin-pass-1' };
+
+/**
+ * The real business files (sample keylines, artwork, bills, the register, the real
+ * starting data and the figures expected from them) live in tests/fixtures/private,
+ * which is kept out of git. -> null where they are not present, so those tests skip.
+ */
+const PRIVATE = fileURLToPath(new URL('./fixtures/private/', import.meta.url));
+export const REAL = existsSync(`${PRIVATE}expected.json`) && existsSync(`${PRIVATE}seed.json`)
+	? {
+		dir: PRIVATE,
+		file: (p) => readFileSync(PRIVATE + p),
+		has: (p) => existsSync(PRIVATE + p),
+		seed: JSON.parse(readFileSync(`${PRIVATE}seed.json`, 'utf8')),
+		expected: JSON.parse(readFileSync(`${PRIVATE}expected.json`, 'utf8')),
+		card(vendorKey) {
+			const name = this.expected.vendors[vendorKey];
+			return this.seed.rate_cards.find((rc) => rc.vendor === name);
+		},
+	}
+	: null;
+export const SKIP_REAL = REAL ? false : 'real sample files not in tests/fixtures/private';
+
+export async function startPortal() {
+	const mongod = await MongoMemoryServer.create({ instance: { launchTimeout: 120000 } });
+	const mongo = await MongoClient.connect(mongod.getUri());
+	const dir = await mkdtemp(join(tmpdir(), 'die-block-'));
+	const app = express();
+	app.use(express.json({ limit: '50mb' }));
+	app.use('/api/die-block', router);
+	const server = await new Promise((resolve) => {
+		const s = app.listen(0, '127.0.0.1', () => resolve(s));
+	});
+	const base = `http://127.0.0.1:${server.address().port}/api/die-block`;
+	let n = 0;
+
+	const t = {
+		base,
+		db: null,
+		async reset() {
+			n += 1;
+			t.db = mongo.db(`t${n}`);
+			setDb(t.db);
+			setStorage(new LocalStorage(join(dir, `t${n}`)));
+			await ready();
+			return t.db;
+		},
+		client: () => makeClient(base),
+		async stop() {
+			await new Promise((r) => server.close(r));
+			await closeDieBlock();
+			await mongo.close();
+			await mongod.stop();
+			await rm(dir, { recursive: true, force: true });
+		},
+	};
+	await t.reset();
+	return t;
+}
+
+function makeClient(base) {
+	let token = '';
+	async function call(method, path, body, opts = {}) {
+		const headers = { ...(opts.headers || {}) };
+		if (token && !opts.noAuth) headers.Authorization = `Bearer ${token}`;
+		let payload;
+		if (body instanceof FormData) payload = body;
+		else if (body !== undefined) {
+			headers['Content-Type'] = 'application/json';
+			payload = JSON.stringify(body);
+		}
+		const res = await fetch(base + path, { method, headers, body: payload });
+		const bytes = Buffer.from(await res.arrayBuffer());
+		let json = null;
+		if ((res.headers.get('content-type') || '').includes('json') && bytes.length) json = JSON.parse(bytes.toString('utf8'));
+		return { status: res.status, body: json, bytes, headers: res.headers, text: bytes.toString('utf8') };
+	}
+	const c = {
+		get: (p, o) => call('GET', p, undefined, o),
+		post: (p, b, o) => call('POST', p, b ?? {}, o),
+		put: (p, b, o) => call('PUT', p, b, o),
+		patch: (p, b, o) => call('PATCH', p, b, o),
+		del: (p, o) => call('DELETE', p, undefined, o),
+		async login(email = ADMIN.email, password = ADMIN.password) {
+			const r = await call('POST', '/auth/login', { email, password });
+			if (r.status !== 200) throw new Error(`login ${r.status}: ${r.text}`);
+			token = r.body.token;
+			return r.body.user;
+		},
+		logout() {
+			token = '';
+		},
+		get token() {
+			return token;
+		},
+	};
+	return c;
+}
+
+/** A multipart body: fields plus one file. */
+export function form(fields, file) {
+	const f = new FormData();
+	for (const [k, v] of Object.entries(fields || {})) f.append(k, String(v));
+	if (file) f.append(file.field || 'file', new Blob([file.data], { type: file.type || 'application/octet-stream' }), file.name);
+	return f;
+}

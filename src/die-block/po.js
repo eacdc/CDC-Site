@@ -1,0 +1,263 @@
+/**
+ * The PO sent to the vendor: one A4 page, a two-column table in the style of
+ * today's sheet-made order confirmation. It never shows the tentative value, the
+ * measured rule length or any rate.
+ *
+ * Every PO made is kept as a version on the order (files.po_versions), with the
+ * rows it printed, so an edit makes a new version only when the PO would change.
+ */
+
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { db, utcnow } from './db.js';
+import { ApiError } from './errors.js';
+import { audit } from './audit.js';
+import { saveFile } from './files.js';
+import { roundToHalf } from './money.js';
+
+const FOOTER = 'Please quote this order number on your bill and attach this PO.';
+const TITLES = {
+	die: 'DIE ORDER CONFIRMATION - Packaging Jobs',
+	emboss_block: 'EMBOSS BLOCK ORDER CONFIRMATION',
+	foil_block: 'FOIL BLOCK ORDER CONFIRMATION - Packaging Jobs',
+};
+const NUMBER_LABEL = { die: 'Die No', emboss_block: 'Order No', foil_block: 'Order No' };
+
+/** 2026-11-26 -> 26/11/2026 */
+export function ddmmyyyy(iso) {
+	if (!iso) return '';
+	const s = String(iso).slice(0, 10);
+	return `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}`;
+}
+
+/** India time as dd/mm/yyyy hh:mm. */
+export function istStamp(dt) {
+	const d = new Date(new Date(dt).getTime() + 5.5 * 3600_000).toISOString();
+	return `${ddmmyyyy(d)} ${d.slice(11, 16)}`;
+}
+
+export function numberText(o) {
+	let n = String(o.tool_no !== null && o.tool_no !== undefined ? o.tool_no : o.order_code);
+	if (o.repeat_no) n += ` (RPT ORDER ${o.repeat_no})`;
+	return n;
+}
+
+/** 20.0 -> "20", 18.50 -> "18.5" */
+const fmt = (v) => String(Number(v));
+
+/** Block or plate size including the vendor's border, as the estimate worked it out. */
+export function agreedSize(o) {
+	let size = o.estimate?.size_cm;
+	const spec = o.spec || {};
+	if (!size && spec.width_cm && spec.height_cm) {
+		let w = Number(spec.width_cm) + 2; // border as agreed: 2 cm
+		let hgt = Number(spec.height_cm) + 2;
+		if (o.tool_type === 'emboss_block') {
+			w = roundToHalf(w);
+			hgt = roundToHalf(hgt);
+		}
+		size = { w: Number(w.toFixed(6)), h: Number(hgt.toFixed(6)) };
+	}
+	if (!size) return null;
+	return `${fmt(size.w)} x ${fmt(size.h)} cm (border included)`;
+}
+
+/** The label / value rows printed on the PO. Also used to tell whether an edit changed the PO. */
+export function poRows(o, vendorName) {
+	const t = o.tool_type;
+	const spec = o.spec || {};
+	const rows = [
+		[NUMBER_LABEL[t], numberText(o)],
+		['Order Code', o.order_code],
+		['Order Date', ddmmyyyy(o.order_date)],
+		['Supplier Name', vendorName],
+		['Descriptions', o.description || ''],
+	];
+	if (t === 'die') {
+		const ups = o.ups ? `${o.ups}${o.ups_mixed ? ' MIXED' : ''}` : o.ups_text || '';
+		rows.push(['Machine', spec.machine || ''], ['BOARD GSM', spec.board || ''], ['Emboss', spec.emboss || ''], ['Wood Size', spec.wood_size || ''], ['Ups', ups]);
+		for (const [label, key] of [['Pertinax', 'pertinax'], ['Nick', 'nick']]) if (spec[key]) rows.push([label, spec[key]]);
+	} else {
+		rows.push([t === 'emboss_block' ? 'Plate Size (male and female)' : 'Block Size', agreedSize(o) || '']);
+		if (t === 'foil_block') rows.push(['Pieces', String(spec.pieces || '')], ['Thickness', spec.thickness || ''], ['Metal', spec.metal || '']);
+		if (o.ups) rows.push(['Ups', String(o.ups)]);
+	}
+	if (o.plan_date) rows.push(['Plan Date', ddmmyyyy(o.plan_date)]);
+	if (o.remarks) rows.push(['Remarks', o.remarks]);
+	return rows;
+}
+
+export function poFilename(o) {
+	const desc = String(o.description || o.order_code).replace(/[\\/:*?"<>|\r\n]+/g, '-').trim();
+	return `PO OF ${desc}`.slice(0, 180) + '.pdf';
+}
+
+/**
+ * The city on the PO: the company's city for the main plant (the first on the
+ * Settings plant list), the plant's own name for any other plant.
+ */
+export function cityFor(o, company, plants = []) {
+	const plant = String(o.plant || '').trim().toLowerCase();
+	const main = String(plants[0] || '').trim().toLowerCase();
+	if (plant && main && plant !== main) return plant.replace(/\b[a-z]/g, (c) => c.toUpperCase());
+	return String(company.city || '').trim();
+}
+
+// ------------------------------------------------------------------ the PDF
+
+/** Only what the standard PDF fonts can print. */
+export function pdfText(s) {
+	return String(s ?? '')
+		.replace(/[‐-―]/g, '-')
+		.replace(/[‘’]/g, "'")
+		.replace(/[“”]/g, '"')
+		.replace(/₹/g, 'Rs')
+		.replace(/[^\x20-\x7e\xa0-\xff\n]/g, '');
+}
+
+/** Words into lines that fit `width` points; a word longer than a line is cut. */
+export function wrap(text, font, size, width) {
+	const out = [];
+	for (const para of pdfText(text).replace(/\r/g, '').split('\n')) {
+		let line = '';
+		for (const word of para.split(/\s+/).filter(Boolean)) {
+			const next = line ? `${line} ${word}` : word;
+			if (font.widthOfTextAtSize(next, size) <= width) {
+				line = next;
+				continue;
+			}
+			if (line) out.push(line);
+			let w = word;
+			while (font.widthOfTextAtSize(w, size) > width && w.length > 1) {
+				let cut = w.length - 1;
+				while (cut > 1 && font.widthOfTextAtSize(w.slice(0, cut), size) > width) cut -= 1;
+				out.push(w.slice(0, cut));
+				w = w.slice(cut);
+			}
+			line = w;
+		}
+		out.push(line);
+	}
+	return out.length ? out : [''];
+}
+
+const MM = 72 / 25.4;
+
+export async function buildPoPdf(o, vendorName, company, version, generatedAt, generatedBy, plants = []) {
+	const doc = await PDFDocument.create();
+	doc.setTitle(poFilename(o).slice(0, -4));
+	doc.setAuthor(pdfText(company.name || ''));
+	doc.setCreator('Die and Block Purchase Portal');
+	doc.setProducer('Die and Block Purchase Portal');
+	const f = {
+		r: await doc.embedFont(StandardFonts.Helvetica),
+		b: await doc.embedFont(StandardFonts.HelveticaBold),
+		bo: await doc.embedFont(StandardFonts.HelveticaBoldOblique),
+	};
+	const page = doc.addPage([595.28, 841.89]); // A4
+	const left = 20 * MM;
+	const width = 595.28 - 40 * MM;
+	const colW = [width * 0.38, width * 0.62];
+	const PAD = { l: 6, r: 6, t: 4, b: 5 };
+	const black = rgb(0, 0, 0);
+
+	// rows: [{ cells: [{ lines, font, size, leading, center }], span }]
+	const head = (text) => ({ span: true, cells: [{ text, font: f.bo, size: 12, leading: 15, center: true }] });
+	const cell = (text, bold = false) => ({ text, font: bold ? f.b : f.r, size: 10.5, leading: 13 });
+	const rows = [head(`${company.name || ''} ${cityFor(o, company, plants)}`.trim()), head(TITLES[o.tool_type])];
+	for (const [label, value] of poRows(o, vendorName)) {
+		rows.push({ cells: [cell(label), cell(value, label === NUMBER_LABEL[o.tool_type] || label === 'Order Code')] });
+	}
+	rows.push({ span: true, footer: true, cells: [cell(FOOTER, true)] });
+
+	for (const row of rows) {
+		row.cells.forEach((c, i) => {
+			const w = (row.span ? width : colW[i]) - PAD.l - PAD.r;
+			c.lines = wrap(c.text, c.font, c.size, w);
+		});
+		row.height = Math.max(...row.cells.map((c) => c.lines.length * c.leading)) + PAD.t + PAD.b;
+	}
+
+	let top = 841.89 - 20 * MM;
+	for (const row of rows) {
+		const y = top - row.height;
+		if (row.footer) page.drawRectangle({ x: left, y, width, height: row.height, color: rgb(1, 0xf3 / 255, 0xc4 / 255) });
+		let x = left;
+		row.cells.forEach((c, i) => {
+			const w = row.span ? width : colW[i];
+			c.lines.forEach((line, k) => {
+				const tw = c.font.widthOfTextAtSize(line, c.size);
+				const tx = c.center ? x + (w - tw) / 2 : x + PAD.l;
+				const baseline = top - PAD.t - k * c.leading - c.size * 0.93;
+				if (line) page.drawText(line, { x: tx, y: baseline, size: c.size, font: c.font, color: black });
+			});
+			x += w;
+		});
+		// grid: the row's box, and the middle line on two-column rows
+		page.drawRectangle({ x: left, y, width, height: row.height, borderColor: black, borderWidth: 0.6 });
+		if (!row.span) page.drawLine({ start: { x: left + colW[0], y }, end: { x: left + colW[0], y: top }, thickness: 0.6, color: black });
+		top = y;
+	}
+	const note = pdfText(`PO version ${version} · generated ${istStamp(generatedAt)} by ${generatedBy}`);
+	page.drawText(note, { x: left, y: top - 4 * MM - 8, size: 8, font: f.r, color: rgb(0.5, 0.5, 0.5) });
+	return Buffer.from(await doc.save());
+}
+
+// ------------------------------------------------------------------ email text
+
+/** Subject and body in the style prepress uses today ("REQ <MACHINE> DIE OF <CLIENT>"). */
+export function emailText(o, vendor, userName) {
+	const spec = o.spec || {};
+	let what;
+	if (o.tool_type === 'die') {
+		// the machine's make in front ("<MAKE> DIE") unless the die is a manual one
+		const make = String(spec.machine || '').trim().split(/\s+/)[0].toUpperCase();
+		what = make && make !== 'MANUAL' && !/^\d/.test(make) ? `${make} DIE` : 'DIE';
+	} else {
+		what = o.tool_type === 'emboss_block' ? 'EMBOSS BLOCK' : 'FOIL BLOCK';
+	}
+	const of = o.client || o.product || o.description || o.order_code;
+	const lines = [
+		'DEAR SIR,',
+		`PLEASE PROCESS THE ATTACHED FILE AS ${what}.`,
+		`THE PO IS ATTACHED FOR THIS JOB. PLEASE QUOTE THE ORDER NUMBER ${o.order_code} AND ATTACH THE PO WITH YOUR BILL.`,
+		`1. ${o.description || o.order_code}`,
+	];
+	if (o.plan_date) lines.push(`REQUIRED BY ${ddmmyyyy(o.plan_date)}`);
+	lines.push('', 'REGARDS', String(userName || '').toUpperCase());
+	return { to: vendor?.email || '', subject: `REQ ${what} OF ${of}`.toUpperCase(), body: lines.join('\n') };
+}
+
+// ------------------------------------------------------------------ versions
+
+export async function vendorOf(o) {
+	return o.vendor_id ? db().collection('vendors').findOne({ _id: o.vendor_id }) : null;
+}
+
+export const vendorName = (o, v) => (v ? v.name : o.vendor_raw || '');
+
+/** Make the next PO version for an order and store it. */
+export async function generatePo(o, user, reason = 'generate') {
+	if (o.cancelled) throw new ApiError(409, 'A cancelled order has no PO');
+	const v = await vendorOf(o);
+	const settings = (await db().collection('settings').findOne({ _id: 'global' })) || {};
+	const versions = o.files?.po_versions || [];
+	const version = Math.max(0, ...versions.map((x) => x.version || 0)) + 1;
+	const now = utcnow();
+	const pdf = await buildPoPdf(o, vendorName(o, v), settings.company || {}, version, now, user.name || '', settings.lists?.plant || []);
+	const f = await saveFile(pdf, poFilename(o), 'po', 'application/pdf', user);
+	const entry = {
+		version, file_id: f._id, generated_at: now, generated_by: user._id, generated_by_name: user.name ?? null, reason,
+		rows: poRows(o, vendorName(o, v)),
+	};
+	await db().collection('orders').updateOne({ _id: o._id }, { $push: { 'files.po_versions': entry } });
+	await audit(user, 'order', o._id, 'po', null, { version, file_id: f._id, reason });
+	return entry;
+}
+
+/** True when what the PO would print differs from the latest version. */
+export async function poChanged(o) {
+	const versions = o.files?.po_versions || [];
+	if (!versions.length) return true;
+	const v = await vendorOf(o);
+	return JSON.stringify(poRows(o, vendorName(o, v))) !== JSON.stringify(versions[versions.length - 1].rows);
+}

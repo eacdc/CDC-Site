@@ -1,0 +1,341 @@
+/**
+ * Orders: create, edit, cancel, mark received, and the pre-fill for a die repeat.
+ *
+ * Numbering: a new order takes the next number of its series (prepress may type
+ * another number as long as no order of that tool type already uses it). A die
+ * repeat keeps the die number and takes the next repeat count. The tentative
+ * value is always worked out here, from the measurement stored when the PDF was
+ * uploaded, the figures the user confirmed, and the vendor's rate card in force
+ * on the order date.
+ */
+
+import { Router } from 'express';
+import { db, oid, jsonable, nextNumber, utcnow } from '../db.js';
+import { h, ApiError } from '../errors.js';
+import { audit } from '../audit.js';
+import { requireRole } from '../auth.js';
+import { estimate, normaliseWoodSize } from '../estimate.js';
+import { orderCode, todayIST } from '../initialise/parse.js';
+import { rateCardFor } from './core.js';
+import { nextRepeatNo, orderStatus } from './orders.js';
+import { generatePo, poChanged } from '../po.js';
+import { parse, z, isoDate } from '../validate.js';
+
+const router = Router();
+const prepress = requireRole('prepress');
+
+const SPEC_KEYS = {
+	die: ['board', 'machine', 'wood_size', 'pertinax', 'nick', 'emboss', 'attached'],
+	emboss_block: ['attached', 'width_cm', 'height_cm'],
+	foil_block: ['attached', 'width_cm', 'height_cm', 'pieces', 'thickness', 'metal'],
+};
+const NUMERIC_SPEC = new Set(['width_cm', 'height_cm', 'pieces']);
+
+const blankToNull = z.string().nullish().transform((v) => (v || '').trim() || null);
+
+const OrderIn = z.object({
+	tool_type: z.enum(['die', 'emboss_block', 'foil_block']),
+	repeat_of: z.number().int().nullish(), // die number being repeated (dies only)
+	tool_no: z.number().int().min(1).nullish(),
+	number_edited: z.boolean().default(false), // prepress typed a number instead of taking the proposed one
+	plant: z.string().default('kolkata'),
+	order_date: isoDate,
+	vendor_id: z.string(),
+	plan_date: isoDate.nullish(),
+	remarks: z.string().default(''),
+	mis_numbers: z.array(z.string().nullable()).default([]).transform((v) => {
+		const out = [];
+		for (const x of v) {
+			for (const part of String(x || '').split(/[,\s&/]+/)) {
+				const p = part.trim().toUpperCase();
+				if (p && !out.includes(p)) out.push(p);
+			}
+		}
+		return out;
+	}),
+	job_code: blankToNull,
+	client: blankToNull,
+	product: blankToNull,
+	ups: z.number().int().min(1).nullish(),
+	ups_mixed: z.boolean().default(false),
+	dimension_mm: z.object({ l: z.number().positive(), b: z.number().positive(), h: z.number().positive().nullish() }).nullish(),
+	spec: z.record(z.string(), z.any()).default({}),
+	description: z.string().min(3).max(500),
+	main_pdf: z.string().nullish(), // file id returned by POST /measure
+	extra_files: z.array(z.string()).default([]),
+	figures: z.record(z.string(), z.any()).default({}), // die: total_in, perforation_in as confirmed by the user
+});
+
+function num(v, name) {
+	if (v === null || v === undefined || v === '') return null;
+	const x = typeof v === 'string' ? (v.trim() ? Number(v) : NaN) : Number(v);
+	if (!Number.isFinite(x)) throw new ApiError(422, `${name} must be a number`);
+	if (x < 0) throw new ApiError(422, `${name} cannot be negative`);
+	return x;
+}
+
+export function cleanSpec(toolType, spec) {
+	const out = {};
+	for (const k of SPEC_KEYS[toolType]) {
+		let v = spec[k];
+		if (NUMERIC_SPEC.has(k)) {
+			v = num(v, k);
+			if (k === 'pieces' && v !== null) v = Math.trunc(v);
+		} else if (typeof v === 'string') {
+			v = v.trim() || null;
+		}
+		out[k] = v === undefined ? null : v;
+	}
+	if (out.wood_size) out.wood_size = normaliseWoodSize(out.wood_size);
+	return out;
+}
+
+async function vendorFor(vendorId) {
+	const v = await db().collection('vendors').findOne({ _id: oid(vendorId, 'Vendor not found') });
+	if (!v) throw new ApiError(422, 'Vendor not found');
+	if (v.active === false) throw new ApiError(422, `${v.name} is not an active vendor`);
+	return v;
+}
+
+async function fileFor(fileId, kinds, what) {
+	if (!fileId) return null;
+	const f = await db().collection('files').findOne({ _id: oid(fileId, `${what} not found`) });
+	if (!f || !kinds.includes(f.kind)) throw new ApiError(422, `${what} not found`);
+	return f;
+}
+
+/** measurement = what the PDF gave (stored at upload) + the figures the user confirmed. */
+export async function buildMeasurementAndEstimate(body, spec, pdf) {
+	const measured = pdf?.measurement ?? null;
+	let used;
+	let figures;
+	let keys;
+	if (body.tool_type === 'die') {
+		used = { total_in: num(body.figures.total_in, 'Total rule'), perforation_in: num(body.figures.perforation_in, 'Perforation') || 0 };
+		if (used.total_in !== null && used.perforation_in > used.total_in) throw new ApiError(422, 'Perforation cannot be more than the total rule length');
+		figures = { ...used, wood_size: spec.wood_size };
+		keys = ['total_in', 'perforation_in'];
+	} else {
+		used = { width_cm: spec.width_cm, height_cm: spec.height_cm };
+		if (body.tool_type === 'foil_block') used.pieces = spec.pieces || 1;
+		figures = { ...used };
+		keys = Object.keys(used);
+	}
+	const corrected = keys.filter((k) => measured === null || measured[k] === null || measured[k] === undefined
+		|| used[k] === null || used[k] === undefined || Math.abs(Number(measured[k]) - Number(used[k])) > 0.005);
+	const method = !measured || [null, undefined, 'none', 'manual'].includes(measured.method) ? 'manual' : measured.method;
+	let measurement = null;
+	if (pdf || Object.values(used).some((v) => v !== null && v !== undefined)) {
+		measurement = {
+			measured, used, corrected_fields: measured ? corrected : [], method,
+			file_id: pdf ? pdf._id : null, preview_id: pdf?.preview_id ?? null,
+		};
+	}
+	let est;
+	if (keys.some((k) => figures[k] === null || figures[k] === undefined)) {
+		est = { lines: [], total: null, available: false, rate_card_id: null, warnings: ['Measurement incomplete, no tentative value.'] };
+	} else {
+		const card = await rateCardFor(oid(body.vendor_id), body.tool_type, body.order_date);
+		est = estimate(card, body.tool_type, figures);
+		est.rate_card_id = card ? card._id : null;
+	}
+	return { measurement, est };
+}
+
+function fields(body, spec, measurement, est, pdf, extras) {
+	return {
+		plant: body.plant, order_date: body.order_date, vendor_id: oid(body.vendor_id), plan_date: body.plan_date || null,
+		remarks: body.remarks.trim(), description: body.description.trim(), mis_numbers: body.mis_numbers,
+		job_code: body.job_code, client: body.client, product: body.product, ups: body.ups ?? null, ups_mixed: body.ups_mixed, ups_text: null,
+		dimension_mm: body.tool_type === 'die' && body.dimension_mm ? { l: body.dimension_mm.l, b: body.dimension_mm.b, h: body.dimension_mm.h ?? null } : null,
+		spec, measurement, estimate: est,
+		'files.main_pdf': pdf ? pdf._id : null, 'files.extra': extras.map((f) => f._id),
+	};
+}
+
+async function takeNumber(body) {
+	const t = body.tool_type;
+	const orders = db().collection('orders');
+	if (body.repeat_of !== null && body.repeat_of !== undefined) {
+		if (t !== 'die') throw new ApiError(422, 'Only dies are ordered as repeats');
+		if (!(await orders.findOne({ tool_type: t, tool_no: body.repeat_of }))) throw new ApiError(404, `There is no die ${body.repeat_of} to repeat`);
+		return [body.repeat_of, await nextRepeatNo(db(), t, body.repeat_of)];
+	}
+	if (body.number_edited && body.tool_no) {
+		if (await orders.findOne({ tool_type: t, tool_no: body.tool_no })) {
+			throw new ApiError(409, `Number ${body.tool_no} is already used. Order a repeat, or pick another number.`);
+		}
+		await db().collection('counters').updateOne({ _id: t }, { $max: { next_value: body.tool_no + 1 } }, { upsert: true });
+		return [body.tool_no, 0];
+	}
+	for (;;) {
+		// skip numbers someone typed by hand
+		const n = await nextNumber(t);
+		if (!(await orders.findOne({ tool_type: t, tool_no: n }, { projection: { _id: 1 } }))) return [n, 0];
+	}
+}
+
+/** A die description carries the number (DIE_1234_...). Keep it in step if the number moved. */
+export function renumberDescription(desc, old, now) {
+	if (old === null || old === undefined || old === now) return desc;
+	return desc.replace(new RegExp(`^DIE_${old}(?![0-9])`, 'i'), `DIE_${now}`);
+}
+
+function editable(o) {
+	if (o.cancelled) throw new ApiError(409, 'A cancelled order cannot be edited');
+	if (o.invoice_id || o.billing_status === 'billed') throw new ApiError(409, 'An invoice is mapped to this order, so it can no longer be edited');
+}
+
+/** Only the fields a person edits, so the audit log shows what changed. */
+function auditView(o) {
+	const keep = ['order_code', 'tool_no', 'order_date', 'vendor_id', 'plan_date', 'remarks', 'description', 'mis_numbers', 'job_code', 'client', 'product',
+		'ups', 'ups_mixed', 'dimension_mm', 'spec', 'files', 'plant', 'received', 'received_date', 'cancelled', 'cancel_reason'];
+	const d = Object.fromEntries(keep.map((k) => [k, o[k] ?? null]));
+	d.measurement_used = o.measurement?.used ?? null;
+	d.tentative = o.estimate?.total ?? null;
+	return d;
+}
+
+/** An order as the screens get it after a save (the PO's printed rows stay on the server). */
+function view(o) {
+	const d = { ...jsonable(o), status: orderStatus(o) };
+	for (const x of d.files?.po_versions || []) delete x.rows;
+	return d;
+}
+
+router.get('/orders/repeat-source', prepress, h(async (req, res) => {
+	// Pre-fill for a die repeat: the latest order of that die number and the repeat count the new one gets.
+	const toolNo = Number(req.query.tool_no);
+	if (!Number.isInteger(toolNo)) throw new ApiError(422, 'tool_no: expected a number');
+	const orders = db().collection('orders');
+	const last = (await orders.findOne({ tool_type: 'die', tool_no: toolNo, cancelled: { $ne: true } }, { sort: { repeat_no: -1, order_date: -1 } }))
+		|| (await orders.findOne({ tool_type: 'die', tool_no: toolNo }, { sort: { repeat_no: -1 } }));
+	if (!last) throw new ApiError(404, `There is no die ${toolNo}`);
+	res.json({ ...jsonable(last), next_repeat_no: await nextRepeatNo(db(), 'die', toolNo) });
+}));
+
+router.post('/orders', prepress, h(async (req, res) => {
+	const body = parse(OrderIn, req.body);
+	await vendorFor(body.vendor_id);
+	const pdf = await fileFor(body.main_pdf, ['keyline', 'artwork'], 'The uploaded PDF');
+	if (!pdf) throw new ApiError(422, 'Upload the main PDF before saving');
+	const extras = [];
+	for (const x of body.extra_files) extras.push(await fileFor(x, ['extra', 'keyline', 'artwork'], 'Extra file'));
+	const spec = cleanSpec(body.tool_type, body.spec);
+	const { measurement, est } = await buildMeasurementAndEstimate(body, spec, pdf);
+	const orders = db().collection('orders');
+
+	for (let attempt = 0; attempt < 5; attempt++) {
+		const [toolNo, repeatNo] = await takeNumber(body);
+		const code = orderCode(body.tool_type, toolNo, repeatNo);
+		if (await orders.findOne({ order_code: code }, { projection: { _id: 1 } })) {
+			if ((body.repeat_of === null || body.repeat_of === undefined) && body.number_edited) throw new ApiError(409, `${code} already exists`);
+			continue;
+		}
+		const flat = fields(body, spec, measurement, est, pdf, extras);
+		const doc = Object.fromEntries(Object.entries(flat).filter(([k]) => !k.startsWith('files.')));
+		doc.description = renumberDescription(doc.description, body.repeat_of ?? body.tool_no, toolNo);
+		const now = utcnow();
+		Object.assign(doc, {
+			tool_type: body.tool_type, tool_no: toolNo, repeat_no: repeatNo, dup_no: 0, order_code: code,
+			files: { main_pdf: flat['files.main_pdf'], extra: flat['files.extra'], po_versions: [] },
+			received: false, received_date: null, billing_status: 'unbilled', invoice_id: null, invoice_line_value: null,
+			cancelled: false, cancel_reason: null, legacy: false, created_by: req.user._id, created_at: now, updated_at: now,
+		});
+		try {
+			doc._id = (await orders.insertOne(doc)).insertedId;
+		} catch (e) {
+			if (e?.code === 11000) {
+				delete doc._id;
+				continue;
+			}
+			throw e;
+		}
+		await audit(req.user, 'order', doc._id, 'create', null, doc);
+		await generatePo(doc, req.user, 'order saved');
+		return res.json(view(await orders.findOne({ _id: doc._id })));
+	}
+	throw new ApiError(409, 'Could not take a free number, please save again');
+}));
+
+router.put('/orders/:id', prepress, h(async (req, res) => {
+	const orders = db().collection('orders');
+	const o = await orders.findOne({ _id: oid(req.params.id, 'Order not found') });
+	if (!o) throw new ApiError(404, 'Order not found');
+	editable(o);
+	const body = parse(OrderIn, req.body);
+	if (body.tool_type !== o.tool_type) throw new ApiError(422, 'The tool type of an order cannot be changed');
+	await vendorFor(body.vendor_id);
+	const pdf = await fileFor(body.main_pdf, ['keyline', 'artwork'], 'The uploaded PDF');
+	if (!pdf && !o.legacy) throw new ApiError(422, 'The main PDF is required');
+	const extras = [];
+	for (const x of body.extra_files) extras.push(await fileFor(x, ['extra', 'keyline', 'artwork'], 'Extra file'));
+	const spec = cleanSpec(body.tool_type, body.spec);
+	const { measurement, est } = await buildMeasurementAndEstimate(body, spec, pdf);
+	const upd = fields(body, spec, measurement, est, pdf, extras);
+	if (o.legacy && !pdf) {
+		delete upd['files.main_pdf'];
+		if (!Object.keys(body.figures).length && !['width_cm', 'height_cm'].some((k) => spec[k])) {
+			delete upd.measurement;
+			delete upd.estimate;
+		}
+	}
+
+	// changing the number: only a first order whose number no other order shares
+	if (body.tool_no && body.tool_no !== o.tool_no) {
+		if (o.repeat_no || o.dup_no) throw new ApiError(422, 'A repeat keeps the number of the die it repeats');
+		if (await orders.findOne({ tool_type: o.tool_type, tool_no: o.tool_no, _id: { $ne: o._id } }, { projection: { _id: 1 } })) {
+			throw new ApiError(422, 'Other orders use this number, so it cannot be changed');
+		}
+		if (await orders.findOne({ tool_type: o.tool_type, tool_no: body.tool_no }, { projection: { _id: 1 } })) throw new ApiError(409, `Number ${body.tool_no} is already used`);
+		upd.tool_no = body.tool_no;
+		upd.order_code = orderCode(o.tool_type, body.tool_no, 0);
+		upd.description = renumberDescription(upd.description, o.tool_no, body.tool_no);
+		await db().collection('counters').updateOne({ _id: o.tool_type }, { $max: { next_value: body.tool_no + 1 } }, { upsert: true });
+	}
+	upd.updated_at = utcnow();
+	upd.updated_by = req.user._id;
+	await orders.updateOne({ _id: o._id }, { $set: upd });
+	let after = await orders.findOne({ _id: o._id });
+	await audit(req.user, 'order', o._id, 'edit', auditView(o), auditView(after));
+	if (!after.legacy && (await poChanged(after))) {
+		await generatePo(after, req.user, 'order edited');
+		after = await orders.findOne({ _id: o._id });
+	}
+	res.json(view(after));
+}));
+
+router.post('/orders/:id/cancel', requireRole('admin'), h(async (req, res) => {
+	const body = parse(z.object({ reason: z.string().trim().min(3).max(500) }), req.body);
+	const orders = db().collection('orders');
+	const o = await orders.findOne({ _id: oid(req.params.id, 'Order not found') });
+	if (!o) throw new ApiError(404, 'Order not found');
+	editable(o);
+	const upd = { cancelled: true, cancel_reason: body.reason, cancelled_by: req.user._id, cancelled_at: utcnow() };
+	await orders.updateOne({ _id: o._id }, { $set: upd });
+	await audit(req.user, 'order', o._id, 'cancel', { cancelled: false }, upd);
+	res.json({ ok: true, status: 'cancelled' });
+}));
+
+router.post('/orders/:id/received', requireRole('prepress', 'coordinator'), h(async (req, res) => {
+	// Mark a tool received by hand before its bill arrives (or undo that).
+	const body = parse(z.object({ received: z.boolean().default(true), received_date: isoDate.nullish() }), req.body);
+	const orders = db().collection('orders');
+	const o = await orders.findOne({ _id: oid(req.params.id, 'Order not found') });
+	if (!o) throw new ApiError(404, 'Order not found');
+	if (o.cancelled) throw new ApiError(409, 'The order is cancelled');
+	if (o.billing_status === 'billed') throw new ApiError(409, 'A passed bill already marks this order received');
+	let upd;
+	if (body.received) {
+		const rd = body.received_date || todayIST();
+		if (o.order_date && rd < o.order_date) throw new ApiError(422, 'The received date is before the order date');
+		upd = { received: true, received_date: rd };
+	} else {
+		upd = { received: false, received_date: null };
+	}
+	await orders.updateOne({ _id: o._id }, { $set: upd });
+	await audit(req.user, 'order', o._id, body.received ? 'received' : 'not_received', { received: o.received ?? null, received_date: o.received_date ?? null }, upd);
+	res.json({ ok: true, ...upd, status: body.received ? 'received' : orderStatus({ ...o, ...upd }) });
+}));
+
+export default router;

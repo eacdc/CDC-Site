@@ -1,0 +1,43 @@
+{
+  "about": "Made-up starting data for the tests: fictional vendors, rates and company. The real data is a private file, never in git.",
+  "settings": {
+    "tolerance_pct": 7.0,
+    "gst_pct": 18.0,
+    "home_state": "Home State",
+    "company": { "name": "Test Company Pvt. Ltd.", "city": "Test City", "address": "1 Test Road, Test City - 100 001", "gstin": "99AAAAA0000A1Z5" },
+    "lists": {
+      "machine": ["CUTTER ONE", "MANUAL DIE"],
+      "wood_size": ["1000X700 MM", "900X600 MM"],
+      "board": ["300 GSM", "350 GSM"],
+      "metal": ["BRASS", "MAGNESIUM"],
+      "block_thickness": ["7 MM"]
+    }
+  },
+  "vendors": [
+    { "name": "Acme Dies", "aliases": ["ACMEDIES", "ACME DIES", "Acme Die Works"], "gstin": "99BBBBB1111B1Z1", "state": "Home State", "address": "2 Die Street, Test City", "email": "dies@example.test", "tool_types": ["die"] },
+    { "name": "Delta Tools", "aliases": ["DELTA TOOLS", "DELTA"], "state": "", "tool_types": ["die"] },
+    { "name": "Beta Plates", "aliases": ["BETA PLATES", "BETAPLATES", "Beta Plate Engravers"], "gstin": "99CCCCC2222C1Z2", "state": "Home State", "address": "3 Plate Lane, Test City", "tool_types": ["emboss_block"] },
+    { "name": "Gamma Foils", "aliases": ["GAMMA FOILS", "Gamma Foil Works"], "gstin": "88DDDDD3333D1Z3", "state": "Other State", "address": "4 Foil Road, Far City", "tool_types": ["foil_block"] }
+  ],
+  "rate_cards": [
+    {
+      "vendor": "Acme Dies", "tool_type": "die", "formula": "die_rule_length", "valid_from": "2026-11-01",
+      "rates": { "rule_per_in": 5.0, "perforation_per_in": 8.0, "corner_clips_per_die": 40.0, "plywood_per_sqft": 100.0 },
+      "boards": { "1000X700 MM": { "w_in": 28, "h_in": 40 } },
+      "special_items": [{ "label": "Capsule", "unit": "piece", "rate": 15.0 }],
+      "header_charges": [{ "label": "Delivery charge", "max": 500.0, "aliases": ["delivery"] }],
+      "item_aliases": { "rule": ["cutting", "creasing", "2pt"], "perforation": ["perforation", "perf"], "corner_clips": ["corner clip"], "plywood": ["plywood", "ply"], "Capsule": ["capsule"] }
+    },
+    {
+      "vendor": "Gamma Foils", "tool_type": "foil_block", "formula": "block_piece_area", "valid_from": "2026-11-01",
+      "rates": { "per_sqcm": 10.0, "border_cm": 2 },
+      "header_charges": [{ "label": "Freight", "max": 1000.0, "aliases": ["freight", "courier"] }],
+      "item_aliases": { "block": ["foil block", "brass", "block"] }
+    },
+    {
+      "vendor": "Beta Plates", "tool_type": "emboss_block", "formula": "plate_extent", "valid_from": "2026-11-01",
+      "rates": { "male_per_sqcm": 1.0, "female_per_sqcm": 2.0, "border_cm": 2, "round_to_cm": 0.5 },
+      "item_aliases": { "male": ["printing block", "male"], "female": ["female", "flexo block"] }
+    }
+  ]
+}

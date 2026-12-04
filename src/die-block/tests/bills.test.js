@@ -1,0 +1,272 @@
+/**
+ * Bills on made-up vendors, rate cards and bills (safe for a public repository):
+ * read, split, map, the 13 checks, pass, hold, reasons, reject.
+ */
+
+import { test, before, after, beforeEach, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { startPortal, form } from './helpers.js';
+import { sampleFoil } from './samples.js';
+import { vendorId, makeUser } from './order-helpers.js';
+import { dieLine, DIE_BILL, PLATE_BILL, FOIL_BILL, dieOrder, plateOrders, foilOrder } from './sample-bills.js';
+import { reader, noReader, uploadBill, bodyFrom, failed, hasFailed } from './bill-helpers.js';
+import { invoiceSerial, normalise, classify, gstState, proposeMapping, splitPlateLines, f } from '../bills/logic.js';
+import { prompt } from '../bills/extract.js';
+import { TEST_CARD } from './helpers.js';
+
+// ---------- pure rules ----------
+
+test('the bill serial without the year', () => {
+	assert.equal(invoiceSerial('A-101/26-27'), '101');
+	assert.equal(invoiceSerial('GF/26-27/412'), '412');
+	assert.equal(invoiceSerial('B-0055/26-27'), '55');
+	assert.equal(invoiceSerial('55'), '55');
+	assert.equal(invoiceSerial('INV/2026-2027/9'), '9');
+	assert.equal(invoiceSerial(''), null);
+});
+
+test('tidying what was read', () => {
+	const n = normalise({ invoice_no: ' X-1 ', invoice_date: '2026-11-31', lines: [{ description: ' a ', items: [{ label: 'r', qty: '2', rate: '1,000.50', amount: '2,001.00' }, { label: 's', amount: 4 }] }], cgst: '9', total: 'Rs 10' });
+	assert.equal(n.invoice_no, 'X-1');
+	assert.equal(n.invoice_date, null); // not a real date
+	assert.equal(n.lines[0].description, 'a');
+	assert.equal(n.lines[0].items[0].rate, 1000.5);
+	assert.equal(n.lines[0].line_total, 2005); // the items' sum when no total is printed
+	assert.deepEqual(n.tax, { cgst: 9, sgst: 0, igst: 0 });
+	assert.equal(n.total, null);
+	assert.equal(f('₹ 1,200'), 1200);
+});
+
+test('classifying billed items by the rate card words', () => {
+	const die = TEST_CARD['Acme Dies'];
+	assert.equal(classify('2pt Cutting & Creasing', die, 4), 'rule');
+	assert.equal(classify('Per Forting', die, 4), null);
+	assert.equal(classify('Perforation rule', die, 4), 'perforation');
+	assert.equal(classify('Capsule', die, 4), 'Capsule');
+	const plate = TEST_CARD['Beta Plates'];
+	assert.equal(classify('Flexo Block female', plate, 1), 'female'); // "male" inside "female" does not count
+	assert.equal(classify('anything', TEST_CARD['Gamma Foils'], 1), 'block'); // one priced row on a one-item card
+	assert.equal(classify('anything', null, 1), null);
+});
+
+test('GST state from the GSTIN, else from the state written down', () => {
+	assert.equal(gstState('19ABCDE1234F1Z5', ''), 'west bengal');
+	assert.equal(gstState('27ABCDE1234F1Z5', 'ignored'), 'maharashtra');
+	assert.equal(gstState('99AAAAA0000A1Z5', 'Home State'), 'home state');
+	assert.equal(gstState('', ''), null);
+	assert.equal(gstState('99AAAAA0000A1Z5', ''), 'code 99');
+});
+
+test('mapping never picks silently between two open orders of one die', () => {
+	const inv = { invoice_date: '2026-11-20', po_numbers: [], lines: [{ description: 'DIE_1201_X', items: [] }] };
+	const cands = [
+		{ _id: 'b', order_code: 'DIE-1201-R1', tool_type: 'die', tool_no: 1201, order_date: '2026-11-25', repeat_no: 1 },
+		{ _id: 'a', order_code: 'DIE-1201', tool_type: 'die', tool_no: 1201, order_date: '2026-11-10', repeat_no: 0 },
+	];
+	proposeMapping(inv, cands);
+	assert.equal(inv.lines[0].order_id, 'a'); // the one dated on or before the bill
+	assert.ok(inv.lines[0].needs_pick);
+	assert.deepEqual(inv.lines[0].options, ['a', 'b']);
+});
+
+test('a plate bill that does not add up is not split', () => {
+	const inv = normalise(structuredClone(PLATE_BILL));
+	inv.lines[0].line_total = 900;
+	const notes = splitPlateLines(inv, TEST_CARD['Beta Plates']);
+	assert.match(notes[0], /Could not split/);
+	assert.equal(inv.lines.length, 2);
+});
+
+test('the reading instructions name the buyer from Settings, never a built-in company', () => {
+	assert.ok(prompt('Test Company Pvt. Ltd.').includes('to Test Company Pvt. Ltd. (the buyer)'));
+	assert.ok(prompt('').includes('the buyer named on the bill'));
+});
+
+// ---------- through the API ----------
+
+describe('bills through the API', () => {
+	let t;
+	before(async () => { t = await startPortal(); });
+	after(async () => { noReader(); await t?.stop(); });
+	beforeEach(async () => { noReader(); await t.reset(); });
+
+	test('a die bill: one line held over the tolerance, released with a reason', async () => {
+		const c = t.client();
+		await c.login();
+		const o1 = await dieOrder(c, 1201);
+		const o2 = await dieOrder(c, 1202);
+		let v = await uploadBill(c, 'Acme Dies', DIE_BILL);
+		assert.equal(v.status, 'draft');
+		assert.equal(v.extraction.error, null);
+		assert.deepEqual(v.lines.map((ln) => ln.order_id), [o1.id, o2.id]); // matched on the die number
+		assert.deepEqual(v.lines.map((ln) => ln.line_total), [2357.78, 2593.78]);
+		assert.ok(v.candidate_ids.includes(o1.id));
+
+		let r = await c.post(`/invoices/${v.id}/confirm`, bodyFrom(v));
+		assert.equal(r.status, 200, r.text);
+		v = r.body;
+		assert.equal(v.status, 'held');
+		assert.deepEqual(failed(v), [['line_variance', 1]]);
+		assert.deepEqual(v.lines.map((ln) => ln.variance_pct), [0, 10]);
+		assert.match(v.checks.find((ch) => !ch.passed).message, /Billed 2,593\.78 is \+10\.0% against the tentative 2,357\.78 \(allowed up to \+7%\)/);
+		assert.equal((await c.get(`/orders/${o2.id}`)).body.billing_status, 'unbilled');
+		assert.equal((await c.get('/invoices?status=held')).body.length, 1);
+
+		const key = v.checks.find((ch) => !ch.passed).key;
+		assert.equal((await c.post(`/invoices/${v.id}/reasons`, { reasons: { [key]: 'ok' } })).status, 422); // too short
+		v = (await c.post(`/invoices/${v.id}/reasons`, { reasons: { [key]: 'Extra rule agreed with prepress' } })).body;
+		assert.equal(v.status, 'passed_with_remarks');
+		assert.equal(v.approved_by_name, 'Admin');
+		const got = (await c.get(`/orders/${o2.id}`)).body;
+		assert.deepEqual([got.status, got.invoice_line_value, got.received_date, got.has_exception, got.invoice.invoice_no], ['billed', 2593.78, '2026-11-28', true, 'A-101/26-27']);
+		assert.equal((await c.post(`/invoices/${v.id}/confirm`, bodyFrom(v))).status, 409); // done
+	});
+
+	test('a plate bill split per order by size and job, which passes; the same bill again is a duplicate', async () => {
+		const c = t.client();
+		await c.login();
+		const [o701, o702] = await plateOrders(c);
+		let v = await uploadBill(c, 'Beta Plates', PLATE_BILL);
+		assert.deepEqual(v.lines.map((ln) => [ln.line_total, ln.order_id]), [[1137.75, o701.id], [1137.75, o702.id]]);
+		assert.match(v.notes[0], /Split into 2 lines/);
+		v = (await c.post(`/invoices/${v.id}/confirm`, bodyFrom(v))).body;
+		assert.equal(v.status, 'passed', JSON.stringify(failed(v)));
+		assert.deepEqual(v.lines.map((ln) => ln.variance_pct), [0, 0]);
+		assert.equal((await c.get(`/orders/${o701.id}`)).body.status, 'billed');
+
+		let v2 = await uploadBill(c, 'Beta Plates', PLATE_BILL);
+		assert.deepEqual(v2.lines.map((ln) => ln.order_id), [null, null]); // billed orders are not offered
+		const b = bodyFrom(v2);
+		b.lines[0].order_id = o701.id;
+		b.lines[1].order_id = o702.id;
+		v2 = (await c.post(`/invoices/${v2.id}/confirm`, b)).body;
+		assert.ok(hasFailed(v2, 'duplicate_invoice') && hasFailed(v2, 'already_billed', 0));
+		const r = await c.post(`/invoices/${v2.id}/reject`, { reason: 'Sent twice by the vendor' });
+		assert.equal(r.body.status, 'rejected');
+		assert.equal(r.body.rejected_by_name, 'Admin');
+		assert.equal((await c.get(`/orders/${o701.id}`)).body.invoice_id, v.id);
+		assert.equal((await c.post(`/invoices/${v2.id}/reject`, { reason: 'again' })).status, 409);
+	});
+
+	test('a foil bill from another state: IGST and freight pass', async () => {
+		const c = t.client();
+		await c.login();
+		const o = await foilOrder(c);
+		let v = await uploadBill(c, 'Gamma Foils', FOIL_BILL);
+		assert.equal(v.lines[0].order_id, o.id); // the PO number printed on the line
+		v = (await c.post(`/invoices/${v.id}/confirm`, bodyFrom(v))).body;
+		assert.equal(v.status, 'passed', JSON.stringify(failed(v)));
+		assert.deepEqual(v.lines.map((ln) => ln.variance_pct), [0]);
+		const codes = new Set(v.checks.map((ch) => ch.code));
+		for (const code of ['gst', 'header_charge', 'line_arithmetic', 'rate_mismatch', 'invoice_arithmetic', 'special_item']) assert.ok(codes.has(code), code);
+	});
+
+	test('a wrong rate, wrong sums, a wrong GST split and charges the card does not allow are caught', async () => {
+		const c = t.client();
+		await c.login();
+		await foilOrder(c);
+		const bad = structuredClone(FOIL_BILL);
+		bad.lines[0].items[0].rate = 12;
+		Object.assign(bad, { cgst: 740.3, sgst: 740.3, igst: 0, total: 9999 });
+		bad.header_charges = [{ label: 'FREIGHT', amount: 1500 }, { label: 'Packing', amount: 100 }];
+		let v = await uploadBill(c, 'Gamma Foils', bad);
+		v = (await c.post(`/invoices/${v.id}/confirm`, bodyFrom(v))).body;
+		for (const [code, line] of [['rate_mismatch', 0], ['line_arithmetic', 0], ['gst', null], ['invoice_arithmetic', null]]) assert.ok(hasFailed(v, code, line), code);
+		const charges = v.checks.filter((ch) => ch.code === 'header_charge' && !ch.passed).map((ch) => ch.message);
+		assert.equal(charges.length, 2);
+		assert.ok(charges.some((m) => m.includes('above the allowed 1,000.00')) && charges.some((m) => m.includes('not a charge the rate card allows')));
+	});
+
+	test('an item the estimate does not cover, an unmapped line, and an order dated after the bill', async () => {
+		const c = t.client();
+		await c.login();
+		const o = await dieOrder(c, 1201);
+		const bill = structuredClone(DIE_BILL);
+		bill.lines = [dieLine(1201, 300), { description: 'Something else', items: [{ label: 'Repair', qty: 1, unit: null, rate: 100, amount: 100, size_cm: null }], line_total: 100 }];
+		bill.lines[0].items.push({ label: 'Capsule', qty: 2, unit: 'Pcs', rate: 15, amount: 30, size_cm: null });
+		bill.invoice_date = '2026-11-20'; // before the order (26 Nov)
+		let v = await uploadBill(c, 'Acme Dies', bill);
+		assert.equal(v.lines[0].order_id, o.id);
+		assert.equal(v.lines[1].order_id, null);
+		v = (await c.post(`/invoices/${v.id}/confirm`, bodyFrom(v))).body;
+		assert.ok(hasFailed(v, 'special_item', 0) && hasFailed(v, 'unmapped_line', 1) && hasFailed(v, 'order_after_invoice', 0));
+		assert.match(v.checks.find((ch) => ch.code === 'special_item' && !ch.passed).message, /Capsule/);
+	});
+
+	test('no rate card blocks release; only the uploader posts reasons; prepress cannot upload', async () => {
+		const c = t.client();
+		await c.login();
+		await makeUser(c, 'co1@example.test', ['coordinator']);
+		await makeUser(c, 'co2@example.test', ['coordinator']);
+		await makeUser(c, 'pp@example.test', ['prepress']);
+		const co1 = t.client();
+		await co1.login('co1@example.test', 'password-1');
+		const bill = structuredClone(DIE_BILL);
+		bill.lines = bill.lines.slice(0, 1);
+		let v = await uploadBill(co1, 'Delta Tools', bill);
+		v = (await co1.post(`/invoices/${v.id}/confirm`, bodyFrom(v))).body;
+		assert.ok(hasFailed(v, 'no_rate_card') && hasFailed(v, 'unmapped_line', 0));
+		assert.ok(v.checks.find((ch) => ch.code === 'no_rate_card').blocking);
+		const reasons = Object.fromEntries(v.checks.filter((ch) => !ch.passed).map((ch) => [ch.key, 'A reason written here']));
+		const co2 = t.client();
+		await co2.login('co2@example.test', 'password-1');
+		assert.equal((await co2.post(`/invoices/${v.id}/reasons`, { reasons })).status, 403);
+		assert.equal((await co1.post(`/invoices/${v.id}/reasons`, { reasons })).status, 409);
+
+		const pp = t.client();
+		await pp.login('pp@example.test', 'password-1');
+		const r = await pp.post('/invoices', form({ vendor_id: await vendorId(c, 'Acme Dies') }, { data: Buffer.from('x'), name: 'bill.jpg', type: 'image/jpeg' }));
+		assert.equal(r.status, 403);
+	});
+
+	test('with no reader set up the bill is typed in by hand; a PDF scan gets page pictures', async () => {
+		const c = t.client();
+		await c.login();
+		const [o] = await plateOrders(c);
+		let v = await uploadBill(c, 'Beta Plates'); // no fake reader, no API key
+		assert.equal(v.status, 'draft');
+		assert.match(v.extraction.error, /ANTHROPIC_API_KEY/);
+		assert.deepEqual(v.lines, []);
+		assert.ok(v.candidate_ids.includes(o.id));
+		const typed = {
+			invoice_no: 'B-60/26-27', invoice_date: '2026-11-25', po_numbers: ['701'],
+			lines: [{ description: 'Plate 20.5 x 18.5 cm (1234)', order_id: o.id, line_total: 1137.75, items: [{ label: 'Male plate', qty: 379.25, rate: 1, amount: 379.25 }, { label: 'Female plate', qty: 379.25, rate: 2, amount: 758.5 }] }],
+			header_charges: [], taxable_value: 1137.75, cgst: 102.4, sgst: 102.4, igst: 0, round_off: 0.45, total: 1343.0,
+		};
+		assert.equal((await c.put(`/invoices/${v.id}`, { ...typed, invoice_no: '' })).status, 422);
+		v = (await c.put(`/invoices/${v.id}`, typed)).body;
+		assert.equal(v.status, 'draft');
+		assert.equal(v.lines[0].order_id, o.id);
+		v = (await c.post(`/invoices/${v.id}/confirm`, typed)).body;
+		assert.equal(v.status, 'passed', JSON.stringify(failed(v)));
+		assert.ok(v.extraction.confirmed_by);
+		assert.equal(v.confirmed_by_name, 'Admin');
+
+		// a PDF scan is kept, with a picture of each page for the screen
+		const r = await c.post('/invoices', form({ vendor_id: await vendorId(c, 'Beta Plates') }, { data: await sampleFoil(), name: 'bill.pdf', type: 'application/pdf' }));
+		assert.equal(r.status, 200, r.text);
+		assert.equal(r.body.scan_type, 'application/pdf');
+		assert.equal(r.body.scan_pages.length, 1);
+		const png = await c.get(`/files/${r.body.scan_pages[0]}`);
+		assert.equal(png.bytes.subarray(0, 4).toString('hex'), '89504e47');
+		const bad = await c.post('/invoices', form({ vendor_id: await vendorId(c, 'Beta Plates') }, { data: Buffer.from('x'), name: 'bill.txt', type: 'text/plain' }));
+		assert.equal(bad.status, 422);
+	});
+
+	test('the reader failing never loses the upload; reading again', async () => {
+		const c = t.client();
+		await c.login();
+		const { setExtractor } = await import('../bills/extract.js');
+		setExtractor(async () => { throw new Error('network down'); });
+		let v = await uploadBill(c, 'Gamma Foils');
+		assert.equal(v.status, 'draft');
+		assert.match(v.extraction.error, /network down/);
+		reader(FOIL_BILL);
+		v = (await c.post(`/invoices/${v.id}/extract`)).body;
+		assert.equal(v.extraction.error, null);
+		assert.equal(v.invoice_no, 'GF/26-27/412');
+		const all = (await c.get('/invoices')).body;
+		assert.equal(all.length, 1);
+		assert.equal(all[0].vendor_name, 'Gamma Foils');
+	});
+});
