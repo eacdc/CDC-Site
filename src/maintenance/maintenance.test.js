@@ -546,6 +546,8 @@ test('a PO is Open, Part billed or Closed (by hand, or fully billed)', () => {
 	assert.equal(poStatus(po([1, 0])), 'Part billed');
 	assert.equal(poStatus(po([2, 1])), 'Closed', 'fully billed closes it');
 	assert.equal(poStatus(po([1, 0], true)), 'Closed');
+	assert.equal(poStatus({ ...po([2, 1]), reopened: true }), 'Part billed', 'a reopened fully billed PO stays open');
+	assert.equal(poStatus({ ...po([2, 1], true), reopened: true }), 'Closed', 'until closed by hand');
 });
 
 test('the register is read into suppliers and POs; invoiced lines count as billed', () => {

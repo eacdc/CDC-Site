@@ -313,6 +313,10 @@ export const poSchema = new Schema({
 	closedAt: { type: Date, default: null },
 	closedBy: actor,
 	closeReason: { type: String, default: '' },
+	/** Reopened after every line was billed in full: it stays open (and takes more bills) until closed by hand. */
+	reopened: { type: Boolean, default: false },
+	reopenedAt: { type: Date, default: null },
+	reopenedBy: actor,
 	/** 'register': brought in from the Excel register; 'app': made here. */
 	source: { type: String, enum: ['register', 'app'], default: 'app' },
 	/** Set once anything is done to it here, so a later register import leaves it alone. */

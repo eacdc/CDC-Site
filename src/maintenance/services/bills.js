@@ -102,9 +102,10 @@ export async function pendingPoLines(plant, supplierId, poRefs = []) {
 		const stock = poTypeKeepsStock(po.type, po.addToStock);
 		for (const l of po.lines) {
 			const pending = Math.round(((l.qty || 0) - (l.billedQty || 0)) * 1000) / 1000;
-			if (pending <= 0) continue;
+			// A reopened PO offers its lines even when they are billed in full.
+			if (pending <= 0 && !po.reopened) continue;
 			out.push({
-				poNo: po.poNo, poDate: po.date, line: l.lineNo, description: l.description, qty: l.qty, qtyPending: pending, unit: l.unit, rate: l.rate,
+				poNo: po.poNo, poDate: po.date, line: l.lineNo, description: l.description, qty: l.qty, qtyPending: Math.max(0, pending), unit: l.unit, rate: l.rate,
 				assetId: l.assetId || '', machineName: l.machineName || '', stock, supplierName: po.supplier?.name || '', sameSupplier: po.supplierId === supplierId,
 			});
 		}

@@ -141,10 +141,11 @@ export function poFullyBilled(po) {
  * Where a PO stands: Closed (by hand, or every line billed in full: Manu,
  * 3 Dec 2026), Part billed, or Open (nothing billed yet). Fully billed is
  * worked out from the lines, not stored, so a bill cancelled or changed
- * opens the PO again by itself.
+ * opens the PO again by itself. A fully billed PO that was reopened stays
+ * open until it is closed by hand.
  */
 export function poStatus(po) {
-	if (po.closed || poFullyBilled(po)) return 'Closed';
+	if (po.closed || (poFullyBilled(po) && !po.reopened)) return 'Closed';
 	return (po.lines || []).some((l) => (l.billedQty || 0) > 0) ? 'Part billed' : 'Open';
 }
 

@@ -102,7 +102,9 @@ export function presentPo(po, { full = false } = {}) {
 		firstLine: po.lines?.[0]?.description || '',
 		closeReason: po.closeReason || '',
 		/** manual: closed by hand; billed: every line billed in full (closed by itself). */
-		closedHow: po.closed ? 'manual' : poFullyBilled(po) ? 'billed' : '',
+		closedHow: po.closed ? 'manual' : poFullyBilled(po) && !po.reopened ? 'billed' : '',
+		/** Reopened although every line is billed in full. */
+		reopenedBilled: !po.closed && Boolean(po.reopened) && poFullyBilled(po),
 	};
 	if (full) {
 		Object.assign(out, {
@@ -113,6 +115,7 @@ export function presentPo(po, { full = false } = {}) {
 			paymentTerms: po.paymentTerms || '', deliveryTerms: po.deliveryTerms || '', otherTerms: po.otherTerms || '',
 			totals,
 			closedAt: po.closedAt || null, closedBy: po.closedBy?.name || '',
+			reopenedAt: po.reopenedAt || null, reopenedBy: po.reopenedBy?.name || '',
 			createdBy: po.createdBy?.name || '', createdAt: po.createdAt || null,
 			editable: !po.closed && !(po.lines || []).some((l) => (l.billedQty || 0) > 0 || (l.receivedQty || 0) > 0),
 		});
@@ -271,8 +274,9 @@ export async function updatePo(user, poNo, body) {
 export async function closePo(user, poNo, reason) {
 	const po = await findPo(user, poNo);
 	if (po.closed) throw new ApiError(409, 'ALREADY_CLOSED', `${poNo} is already closed.`);
-	if (poFullyBilled(po)) throw new ApiError(409, 'ALREADY_CLOSED', `${poNo} is fully billed, so it is closed already.`);
+	if (poFullyBilled(po) && !po.reopened) throw new ApiError(409, 'ALREADY_CLOSED', `${poNo} is fully billed, so it is closed already.`);
 	po.closed = true;
+	po.reopened = false;
 	po.closedAt = new Date();
 	po.closedBy = actorOf(user);
 	po.closeReason = reason;
@@ -282,13 +286,27 @@ export async function closePo(user, poNo, reason) {
 	return presentPo(po.toObject(), { full: true });
 }
 
+/**
+ * Reopens a PO closed by hand, or one closed because every line is billed in
+ * full. Either way it then stays open, and takes more bills, until it is
+ * closed by hand.
+ */
 export async function reopenPo(user, poNo) {
 	const po = await findPo(user, poNo);
-	if (!po.closed) return presentPo(po.toObject(), { full: true });
-	po.closed = false;
-	po.closedAt = null;
-	po.closedBy = null;
-	po.closeReason = '';
+	if (po.closed) {
+		po.closed = false;
+		po.closedAt = null;
+		po.closedBy = null;
+		po.closeReason = '';
+	} else if (!poFullyBilled(po) || po.reopened) {
+		return presentPo(po.toObject(), { full: true });
+	}
+	if (poFullyBilled(po)) {
+		po.reopened = true;
+		po.reopenedAt = new Date();
+		po.reopenedBy = actorOf(user);
+	}
+	po.touched = true;
 	await po.save();
 	await audit({ user, entity: 'po', entityId: poNo, action: 'reopened' });
 	return presentPo(po.toObject(), { full: true });
