@@ -11,7 +11,7 @@ import { vendorId, makeUser } from './order-helpers.js';
 import { dieLine, DIE_BILL, PLATE_BILL, FOIL_BILL, dieOrder, plateOrders, foilOrder } from './sample-bills.js';
 import { reader, noReader, uploadBill, bodyFrom, failed, hasFailed } from './bill-helpers.js';
 import { invoiceSerial, normalise, classify, gstState, proposeMapping, splitPlateLines, f } from '../bills/logic.js';
-import { prompt } from '../bills/extract.js';
+import { prompt, SCHEMA, fromReader } from '../bills/extract.js';
 import { TEST_CARD } from './helpers.js';
 
 // ---------- pure rules ----------
@@ -269,4 +269,22 @@ describe('bills through the API', () => {
 		assert.equal(all.length, 1);
 		assert.equal(all[0].vendor_name, 'Gamma Foils');
 	});
+});
+
+test('the reader schema stays within the API limit of 16 union-typed fields, and blanks come back as null', () => {
+	let unions = 0;
+	(function walk(s) {
+		if (!s || typeof s !== 'object') return;
+		if (Array.isArray(s.anyOf) || Array.isArray(s.type)) unions += 1;
+		for (const v of Object.values(s)) walk(v);
+	})(SCHEMA);
+	assert.ok(unions <= 16, `${unions} union-typed fields`);
+
+	const out = fromReader({
+		vendor_name: 'Acme Dies', vendor_gstin: '', vendor_state: ' ', invoice_no: '7', invoice_date: null, po_numbers: [],
+		lines: [{ description: 'd', line_total: 5, items: [{ label: 'a', qty: 1, unit: '', rate: 5, amount: 5, size_cm: [] }, { label: 'b', qty: 1, unit: 'pcs', rate: 1, amount: 1, size_cm: [2, 3] }] }],
+		header_charges: [], taxable_value: 5, cgst: null, sgst: null, igst: null, round_off: null, total: 5,
+	});
+	assert.deepEqual([out.vendor_name, out.vendor_gstin, out.vendor_state, out.invoice_no], ['Acme Dies', null, null, '7']);
+	assert.deepEqual(out.lines[0].items.map((i) => [i.unit, i.size_cm]), [[null, null], ['pcs', [2, 3]]]);
 });
