@@ -12,8 +12,30 @@
 import { askJson, mediaBlock, ClaudeError } from '../../lib/claude.js';
 import { llmModel, llmApiKey } from '../config.js';
 
+/*
+  The API allows at most 16 fields that can be one of several types (a number
+  or null, say). Numbers keep null for "not printed"; text fields and sizes use
+  "" and [] instead, and fromReader() turns those back into null, so the rest
+  of the portal sees the same shape as before.
+*/
 const NUM = { anyOf: [{ type: 'number' }, { type: 'null' }] };
-const STR = { anyOf: [{ type: 'string' }, { type: 'null' }] };
+const STR = { type: 'string' };
+const TEXT_FIELDS = ['vendor_name', 'vendor_gstin', 'vendor_state', 'invoice_no'];
+
+/** "" -> null for text fields, [] -> null for sizes. */
+export function fromReader(out) {
+	const r = { ...out };
+	for (const k of TEXT_FIELDS) if (typeof r[k] === 'string' && !r[k].trim()) r[k] = null;
+	r.lines = (r.lines || []).map((ln) => ({
+		...ln,
+		items: (ln.items || []).map((it) => ({
+			...it,
+			unit: typeof it.unit === 'string' && !it.unit.trim() ? null : it.unit,
+			size_cm: Array.isArray(it.size_cm) && it.size_cm.length ? it.size_cm : null,
+		})),
+	}));
+	return r;
+}
 
 export const SCHEMA = {
 	type: 'object',
@@ -46,7 +68,7 @@ export const SCHEMA = {
 								unit: STR,
 								rate: NUM,
 								amount: NUM,
-								size_cm: { anyOf: [{ type: 'array', items: { type: 'number' } }, { type: 'null' }] },
+								size_cm: { type: 'array', items: { type: 'number' } },
 							},
 						},
 					},
@@ -73,7 +95,8 @@ export function prompt(buyer) {
 	return `This is a scanned tax invoice from a supplier of cutting dies, emboss blocks or foil blocks to ${who}. Read it and return the data as JSON in the given schema.
 
 Rules:
-- Copy what is printed. Do not calculate, correct or guess. Use null for anything not printed.
+- Copy what is printed. Do not calculate, correct or guess. For anything not printed use null for a
+  number or date, "" for text, and [] for size_cm.
 - Ignore handwriting, rubber stamps, signatures and the buyer's own receipt stamps (for example "Date",
   "Sl. No.", "NON GRN").
 - vendor_* is the supplier (the seller), never the buyer. vendor_state is the supplier's state.
@@ -88,7 +111,7 @@ Rules:
     and the amount in the amount column. An item with no printed quantity or rate, such as Corner Clip(4Pcs)
     or 18mm Plywood-(30x40), has qty null and rate null.
   * A line printed in one row with quantity, rate and amount columns has one item with those values.
-    If a size such as "7.5cm x 12.5cm" is printed for it, give size_cm as [7.5, 12.5]; otherwise null.
+    If a size such as "7.5cm x 12.5cm" is printed for it, give size_cm as [7.5, 12.5]; otherwise [].
   line_total is the line's amount; for a die line with several sub-items, the sum printed or null.
 - header_charges: invoice-level charges that are not goods lines, such as delivery charge or freight
   (keep the label as printed, even if misspelt).
@@ -135,7 +158,7 @@ export async function claudeExtract(data, contentType, vendor, buyer = '') {
 			content: [scan, { type: 'text', text: prompt(buyer) + hint }],
 			feature: 'die-block-bills',
 		});
-		return { ...out, _model: model };
+		return { ...fromReader(out), _model: model };
 	} catch (e) {
 		const msg = friendly(e);
 		if (msg) throw new ExtractionError(msg);
