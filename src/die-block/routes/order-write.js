@@ -20,6 +20,7 @@ import { rateCardFor } from './core.js';
 import { nextRepeatNo, orderStatus } from './orders.js';
 import { generatePo, poChanged } from '../po.js';
 import { parse, z, isoDate } from '../validate.js';
+import { linkAndStore } from '../erp.js';
 
 const router = Router();
 const prepress = requireRole('prepress');
@@ -253,6 +254,7 @@ router.post('/orders', prepress, h(async (req, res) => {
 		}
 		await audit(req.user, 'order', doc._id, 'create', null, doc);
 		await generatePo(doc, req.user, 'order saved');
+		await linkAndStore([doc]);
 		return res.json(view(await orders.findOne({ _id: doc._id })));
 	}
 	throw new ApiError(409, 'Could not take a free number, please save again');
@@ -298,10 +300,11 @@ router.put('/orders/:id', prepress, h(async (req, res) => {
 	await orders.updateOne({ _id: o._id }, { $set: upd });
 	let after = await orders.findOne({ _id: o._id });
 	await audit(req.user, 'order', o._id, 'edit', auditView(o), auditView(after));
-	if (!after.legacy && (await poChanged(after))) {
-		await generatePo(after, req.user, 'order edited');
-		after = await orders.findOne({ _id: o._id });
+	if (!after.legacy && (await poChanged(after))) await generatePo(after, req.user, 'order edited');
+	if (['job_code', 'mis_numbers', 'order_date', 'plant', 'description'].some((k) => JSON.stringify(o[k] ?? null) !== JSON.stringify(after[k] ?? null)) || !o.erp) {
+		await linkAndStore([after]);
 	}
+	after = await orders.findOne({ _id: o._id });
 	res.json(view(after));
 }));
 

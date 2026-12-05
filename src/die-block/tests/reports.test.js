@@ -199,6 +199,6 @@ describe('packet and reports', () => {
 		assert.equal(r1202.getCell(5).value, '50X28X87');
 		const emb = wb.getWorksheet('EMBOSS BLOCK ORDER');
 		assert.deepEqual([emb.getCell(2, 1).value, emb.getCell(2, 11).value], [701, 'B-0055/26-27']);
-		assert.equal((await c.get('/reports')).body.length, 8);
+		assert.equal((await c.get('/reports')).body.length, 9);
 	});
 });

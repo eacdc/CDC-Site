@@ -51,7 +51,7 @@ const billedDate = (o) => o.billed_date || o.legacy_invoice?.date || o.order_dat
 const ORDER_FIELDS = Object.fromEntries([
 	'tool_type', 'tool_no', 'repeat_no', 'dup_no', 'order_code', 'order_date', 'vendor_id', 'vendor_raw', 'description', 'billing_status', 'received',
 	'received_date', 'estimate.total', 'estimate.available', 'invoice_line_value', 'legacy_invoice', 'billed_date', 'invoice_no', 'plant', 'mis_numbers',
-	'job_code', 'cancelled', 'legacy',
+	'job_code', 'cancelled', 'legacy', 'client', 'erp',
 ].map((k) => [k, 1]));
 
 // ---------- the reports ----------
@@ -219,22 +219,59 @@ async function jobCost({ from, to, mis }) {
 	const key = String(mis).trim().toUpperCase();
 	const names = await vendorNames();
 	const rx = `^${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(-|$)`;
-	const q = { $or: [{ mis_numbers: key }, { job_code: key }, { job_code: { $regex: rx } }], cancelled: { $ne: true } };
+	const q = { $or: [{ mis_numbers: key }, { job_code: key }, { job_code: { $regex: rx } }, { 'erp.jobs.job_no': key }, { 'erp.mis_checked': key }], cancelled: { $ne: true } };
 	const rows = [];
 	for (const o of await db().collection('orders').find(q, { projection: ORDER_FIELDS }).sort({ order_date: 1 }).toArray()) {
 		if (!inRange(o.order_date, from, to)) continue;
 		rows.push({
 			tool_type: TOOL_LABELS[o.tool_type], number: numberText(o), order_code: o.order_code, order_date: o.order_date ?? null, vendor: vendorOf(o, names),
-			description: o.description ?? null, tentative: tentativeOf(o), billed: o.invoice_line_value ?? null,
+			description: o.description ?? null, erp_job: erpJobs(o), tentative: tentativeOf(o), billed: o.invoice_line_value ?? null,
 		});
 	}
 	const tents = rows.map((r) => r.tentative).filter((v) => v !== null);
 	return {
 		title: `Tooling cost for ${key}`,
 		columns: [col('tool_type', 'Tool type'), col('number', 'Number'), col('order_code', 'Order code'), col('order_date', 'Ordered', 'date'), col('vendor', 'Vendor'),
-			col('description', 'Description'), col('tentative', 'Tentative', 'money'), col('billed', 'Billed', 'money')],
+			col('description', 'Description'), col('erp_job', 'ERP job card'), col('tentative', 'Tentative', 'money'), col('billed', 'Billed', 'money')],
 		rows,
 		totals: { tool_type: 'Total', tentative: tents.length ? r2(tents.reduce((s, v) => s + v, 0)) : null, billed: r2(rows.reduce((s, r) => s + (r.billed || 0), 0)) },
+	};
+}
+
+/** 'J09476_26_27 (client - job name)' for each linked job card. */
+const erpJobs = (o) => (o.erp?.jobs || []).map((j) => `${j.job_no} (${[j.client, j.job_name].filter(Boolean).join(' - ')})`).join('; ') || null;
+
+const ERP_NOTE = {
+	product: 'Product found in the ERP, but no job card within 90 days of the order',
+	not_found: 'MIS number / job code not found in the ERP',
+	no_numbers: 'No MIS number or job code on the order',
+	error: 'The ERP could not be read',
+	unchecked: 'Not checked yet',
+};
+
+async function erpUnmatched({ from, to }) {
+	const names = await vendorNames();
+	const q = { cancelled: { $ne: true }, order_date: { $gte: '2025-04-01' }, 'erp.status': { $nin: ['job', 'before_erp'] } };
+	const rows = [];
+	for (const o of await db().collection('orders').find(q, { projection: ORDER_FIELDS }).sort({ order_date: -1 }).toArray()) {
+		if (!inRange(o.order_date, from, to)) continue;
+		const status = o.erp?.status || 'unchecked';
+		rows.push({
+			id: String(o._id), order_code: o.order_code, order_date: o.order_date ?? null, tool_type: TOOL_LABELS[o.tool_type], vendor: vendorOf(o, names),
+			mis: (o.mis_numbers || []).join(', ') || null, job_code: o.job_code ?? null, reason: ERP_NOTE[status] || status, description: o.description ?? null,
+		});
+	}
+	const counts = new Map();
+	for (const r of rows) counts.set(r.reason, (counts.get(r.reason) || 0) + 1);
+	return {
+		title: 'Not linked to an ERP job',
+		columns: [col('order_code', 'Order'), col('order_date', 'Ordered', 'date'), col('tool_type', 'Tool type'), col('vendor', 'Vendor'), col('mis', 'MIS'),
+			col('job_code', 'Job code'), col('reason', 'Why'), col('description', 'Description')],
+		rows,
+		link: '/orders/',
+		summary_columns: [col('reason', 'Why'), col('orders', 'Orders', 'int')],
+		summary: [...counts.entries()].map(([reason, orders]) => ({ reason, orders })),
+		note: 'Orders from April 2025 (when the ERP starts). Fix the MIS number or job code on the order and save it, or use "Check ERP again" on the order page.',
 	};
 }
 
@@ -274,6 +311,7 @@ export const REPORTS = {
 	vendor_spend: ['Vendor spend', vendorSpend],
 	job_cost: ['Tooling cost per job', jobCost],
 	repeat_dies: ['Repeat dies', repeatDies],
+	erp_unmatched: ['Not linked to an ERP job', erpUnmatched],
 };
 
 // ---------- Excel ----------

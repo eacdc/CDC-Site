@@ -1,0 +1,221 @@
+/**
+ * Links orders to the job cards of the ERP (IndusEnterprise), read-only.
+ *
+ * Two keys, both written by prepress on the order:
+ *   - the job code "1234-1": job card number 1234 (content 1) of the
+ *     financial year of the order date, ERP JobBookingNo "J01234_26_27";
+ *   - the MIS number "12345": the product code the ERP prints on every job
+ *     card of that product (JobBookingJobCard.RefProductMasterCode). A die is
+ *     usually written with MIS numbers only, so its job card is the one of
+ *     that product booked closest to the order date.
+ *
+ * The ERP starts in April 2025, so older orders are marked "before the ERP".
+ * The result is stored on the order as `erp`:
+ *   { status, jobs: [...], mis_checked, product_jobs, checked_at, error }
+ *   status: job (a job card found), product (the product is in the ERP but no
+ *   job card near the order date), not_found, no_numbers, before_erp, error.
+ *
+ * Tests swap the ERP for a fake with setErpSource().
+ */
+
+import { db } from './db.js';
+
+export const ERP_START = '2025-04-01';
+const NEAR_DAYS = 90; // a job card this close to the order date is the job the tool was ordered for
+const PLANT_DB = { kolkata: 'KOL', ahmedabad: 'AHM' };
+const COMPANY_ID = 2; // job data sits under CompanyID 2 in both ERP databases
+
+// ---------------------------------------------------------------- reading the codes
+
+/** Financial year of a date: '2026-12-01' -> '2026-2027', '2026-03-10' -> '2025-2026'. */
+export function fyearOf(isoDate) {
+	const y = Number(isoDate.slice(0, 4));
+	const start = Number(isoDate.slice(5, 7)) >= 4 ? y : y - 1;
+	return `${start}-${start + 1}`;
+}
+
+export function previousFyear(fy) {
+	const s = Number(fy.slice(0, 4)) - 1;
+	return `${s}-${s + 1}`;
+}
+
+/** '1234-1' -> { no: 1234, content: 1 }; anything else -> null. */
+export function parseJobCode(code) {
+	const m = /^\s*J?0*(\d{1,6})(?:[-_ /](\d{1,2}))?\s*$/i.exec(String(code ?? ''));
+	return m ? { no: Number(m[1]), content: m[2] ? Number(m[2]) : null } : null;
+}
+
+/**
+ * MIS numbers of an order: the ones stored on it plus ranges written in the
+ * description, which the register import keeps as one number
+ * ('MIS_4105-10' is 4105 to 4110; 'DIE_25_4613-18_...' is 4613 to 4618).
+ */
+export function misNumbersOf(order) {
+	const out = new Set((order.mis_numbers || []).map((x) => String(x).trim().toUpperCase()).filter(Boolean));
+	const text = String(order.description || '');
+	const ranges = [];
+	// a number must end at a separator, so a size like 180X170X130 after the MIS numbers is not read as one
+	for (const m of text.matchAll(/MIS[_\s-]*((?:\d{3,6}(?:-\d{1,4})?(?=[_\s&,]|$)[_\s&,]*)+)/gi)) ranges.push(m[1]);
+	const die = /^\s*DIE[_\-\s]*\d+_(\d{3,6}-\d{2,4})_/i.exec(text);
+	if (die) ranges.push(die[1]);
+	for (const seg of ranges) {
+		for (const m of seg.matchAll(/(\d{3,6})(?:-(\d{1,4}))?/g)) {
+			const first = m[1];
+			out.add(first);
+			if (!m[2] || m[2].length < 2 || m[2].length >= first.length) continue; // '1234-1' is a job code, not a range
+			const last = Number(first.slice(0, first.length - m[2].length) + m[2]);
+			if (last > Number(first) && last - Number(first) <= 30) {
+				for (let n = Number(first) + 1; n <= last; n++) out.add(String(n));
+			}
+		}
+	}
+	return [...out].filter((x) => /^\d{3,}$/.test(x));
+}
+
+// ---------------------------------------------------------------- the ERP
+
+async function sqlSource() {
+	if (!process.env.DB_SERVER && !process.env.DB_HOST) throw new Error('the ERP connection (DB_SERVER) is not set up');
+	const { getPool, sql } = await import('../db.js');
+	const cols = `J.JobBookingID AS id, J.JobBookingNo AS job_no, J.MaxJobBookingNo AS no, J.FYear AS fyear,
+		CONVERT(char(10), J.JobBookingDate, 23) AS job_date, J.ClientName AS client, J.JobName AS job_name,
+		J.RefProductMasterCode AS mis, J.OrderQuantity AS qty, ISNULL(J.IsCancel, 0) AS cancelled, ISNULL(J.IsClose, 0) AS closed`;
+	const where = `ISNULL(J.IsDeletedTransaction, 0) = 0 AND J.CompanyID = ${COMPANY_ID}`;
+	const run = async (plant, query, list) => {
+		const key = PLANT_DB[plant];
+		if (!key || !list.length) return [];
+		const pool = await getPool(key);
+		const r = await pool.request().input('list', sql.NVarChar(sql.MAX), list.join(',')).query(query);
+		return r.recordset.map((x) => ({ ...x, plant }));
+	};
+	return {
+		/** keys: ['1234|2026-2027', ...] */
+		jobsByNumber: (plant, keys) => run(plant, `SELECT ${cols} FROM JobBookingJobCard J
+			JOIN (SELECT TRY_CAST(LEFT(value, CHARINDEX('|', value) - 1) AS INT) AS no, SUBSTRING(value, CHARINDEX('|', value) + 1, 20) AS fyear
+				FROM STRING_SPLIT(@list, ',')) K ON K.no = J.MaxJobBookingNo AND K.fyear = J.FYear
+			WHERE ${where}`, keys),
+		jobsByMis: (plant, mis) => run(plant, `SELECT ${cols} FROM JobBookingJobCard J
+			WHERE ${where} AND J.RefProductMasterCode IN (SELECT value FROM STRING_SPLIT(@list, ','))`, mis),
+	};
+}
+
+let source = null;
+
+/** For tests: { jobsByNumber(plant, keys), jobsByMis(plant, mis) }, or null for the real ERP. */
+export function setErpSource(s) {
+	source = s;
+}
+
+async function erp() {
+	return source || (source = await sqlSource());
+}
+
+// ---------------------------------------------------------------- matching
+
+const days = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000;
+
+function jobView(j, how) {
+	return {
+		plant: j.plant, job_booking_id: Number(j.id), job_no: String(j.job_no || '').trim(), job_date: j.job_date,
+		client: j.client || null, job_name: j.job_name || null, mis: j.mis && j.mis !== '0' ? String(j.mis) : null,
+		qty: j.qty == null ? null : Number(j.qty), status: j.cancelled ? 'cancelled' : j.closed ? 'closed' : 'open', matched_by: how,
+	};
+}
+
+/** What an order is linked to, from the job cards fetched for its numbers. Pure, for tests. */
+export function matchOrder(order, byNumber, byMis) {
+	const date = order.order_date;
+	if (!date || date < ERP_START) return { status: 'before_erp', jobs: [], mis_checked: [], product_jobs: 0 };
+	const code = parseJobCode(order.job_code);
+	const mis = misNumbersOf(order);
+	if (!code && !mis.length) return { status: 'no_numbers', jobs: [], mis_checked: [], product_jobs: 0 };
+
+	const jobs = [];
+	if (code) {
+		const fy = fyearOf(date);
+		const hit = byNumber.get(`${code.no}|${fy}`) || byNumber.get(`${code.no}|${previousFyear(fy)}`);
+		if (hit) jobs.push(jobView(hit, 'job_code'));
+	}
+	let productJobs = 0;
+	for (const m of mis) {
+		const cards = (byMis.get(m) || []).filter((j) => !j.cancelled);
+		productJobs += cards.length;
+		if (!cards.length || jobs.some((j) => j.mis === m)) continue;
+		const nearest = cards.reduce((a, b) => (days(b.job_date, date) < days(a.job_date, date) ? b : a));
+		if (days(nearest.job_date, date) <= NEAR_DAYS && !jobs.some((j) => j.job_booking_id === Number(nearest.id))) jobs.push(jobView(nearest, 'mis'));
+	}
+	jobs.sort((a, b) => a.job_date.localeCompare(b.job_date));
+	const status = jobs.length ? 'job' : productJobs ? 'product' : 'not_found';
+	return { status, jobs, mis_checked: mis, product_jobs: productJobs };
+}
+
+/** Fetches the job cards for many orders in a few queries, and matches each order. */
+export async function linkOrders(orders) {
+	const src = await erp();
+	const want = {}; // plant -> { keys:Set, mis:Set }
+	for (const o of orders) {
+		if (!o.order_date || o.order_date < ERP_START) continue;
+		const w = (want[o.plant || 'kolkata'] ||= { keys: new Set(), mis: new Set() });
+		const code = parseJobCode(o.job_code);
+		if (code) {
+			const fy = fyearOf(o.order_date);
+			w.keys.add(`${code.no}|${fy}`);
+			w.keys.add(`${code.no}|${previousFyear(fy)}`);
+		}
+		for (const m of misNumbersOf(o)) w.mis.add(m);
+	}
+	const found = {};
+	for (const [plant, w] of Object.entries(want)) {
+		const byNumber = new Map();
+		const byMis = new Map();
+		const keys = [...w.keys];
+		const mis = [...w.mis];
+		for (let i = 0; i < keys.length; i += 800) {
+			for (const j of await src.jobsByNumber(plant, keys.slice(i, i + 800))) byNumber.set(`${j.no}|${j.fyear}`, j);
+		}
+		for (let i = 0; i < mis.length; i += 800) {
+			for (const j of await src.jobsByMis(plant, mis.slice(i, i + 800))) {
+				const k = String(j.mis).trim();
+				byMis.set(k, [...(byMis.get(k) || []), j]);
+			}
+		}
+		found[plant] = { byNumber, byMis };
+	}
+	const none = { byNumber: new Map(), byMis: new Map() };
+	return orders.map((o) => {
+		const f = found[o.plant || 'kolkata'] || none;
+		return matchOrder(o, f.byNumber, f.byMis);
+	});
+}
+
+/** Link the given orders and store the result on each. Never throws: an ERP failure is stored as status "error". */
+export async function linkAndStore(orders) {
+	const now = new Date();
+	let results;
+	try {
+		results = await linkOrders(orders);
+	} catch (e) {
+		const error = `The ERP could not be read: ${e.message}`;
+		results = orders.map(() => ({ status: 'error', jobs: [], mis_checked: [], product_jobs: 0, error }));
+	}
+	const ops = orders.map((o, i) => ({ updateOne: { filter: { _id: o._id }, update: { $set: { erp: { ...results[i], checked_at: now } } } } }));
+	if (ops.length) await db().collection('orders').bulkWrite(ops, { ordered: false });
+	return results;
+}
+
+/** Job cards for the order form: by job code (in the financial year of the date) or by MIS number. */
+export async function lookupJobs({ plant = 'kolkata', code, mis, date }) {
+	const src = await erp();
+	const d = date || new Date().toISOString().slice(0, 10);
+	if (code) {
+		const c = parseJobCode(code);
+		if (!c) return [];
+		const fy = fyearOf(d);
+		const rows = await src.jobsByNumber(plant, [`${c.no}|${fy}`, `${c.no}|${previousFyear(fy)}`]);
+		return rows.sort((a, b) => String(b.job_date).localeCompare(String(a.job_date))).map((j) => jobView(j, 'job_code'));
+	}
+	const list = misNumbersOf({ mis_numbers: String(mis || '').split(/[,\s&/]+/) });
+	if (!list.length) return [];
+	const rows = (await src.jobsByMis(plant, list)).filter((j) => !j.cancelled);
+	return rows.sort((a, b) => String(b.job_date).localeCompare(String(a.job_date))).slice(0, 20).map((j) => jobView(j, 'mis'));
+}
