@@ -39,6 +39,26 @@ test('first admin, roles, and every create is audited', async () => {
 	assert.equal(await t.db.collection('audit_log').countDocuments({ entity: 'user', action: 'create' }), 1);
 });
 
+test('staff with no email sign in by name; a user with no role can only look', async () => {
+	const c = t.client();
+	await c.login();
+
+	let r = await c.post('/users', { name: 'Sales Two', email: '  Sales   Two ', password: 'viewer-pass-1', roles: [] });
+	assert.equal(r.status, 200, r.text);
+	assert.equal(r.body.email, 'sales two');
+	assert.equal((await c.post('/users', { name: 'Again', email: 'SALES TWO', password: 'viewer-pass-1', roles: [] })).status, 409);
+	assert.equal((await c.post('/users', { name: 'X', email: 'x', password: 'viewer-pass-1', roles: [] })).status, 422);
+	assert.equal((await c.post('/users', { name: 'Bad', email: 'a@b', password: 'viewer-pass-1', roles: [] })).status, 422);
+
+	const v = t.client();
+	assert.equal((await v.post('/auth/login', { email: 'Sales Two', password: 'wrong' })).status, 401);
+	await v.login(' sales  TWO', 'viewer-pass-1');
+	assert.equal((await v.get('/orders')).status, 200);
+	assert.equal((await v.get('/vendors')).status, 200);
+	assert.equal((await v.post('/orders', {})).status, 403);
+	assert.equal((await v.get('/users')).status, 403);
+});
+
 test('an admin cannot remove their own admin role; a password change signs out old sessions', async () => {
 	const c = t.client();
 	const me = await c.login();

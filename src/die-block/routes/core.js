@@ -8,7 +8,7 @@ import multer from 'multer';
 import { db, oid, jsonable, utcnow } from '../db.js';
 import { h, ApiError } from '../errors.js';
 import { audit } from '../audit.js';
-import { requireRole, login, issueSession, issueLinkToken, publicUser, hashPassword } from '../auth.js';
+import { requireRole, login, issueSession, issueLinkToken, publicUser, hashPassword, loginId } from '../auth.js';
 import { parse, z, isoDate, addDays } from '../validate.js';
 import { ROLES, TOOL_TYPES, FORMULAS, MAX_FILE_BYTES } from '../config.js';
 import { saveFile, loadFile, sendBytes } from '../files.js';
@@ -34,7 +34,11 @@ router.post('/auth/logout', (req, res) => res.json({ ok: true }));
 // ---------- users ----------
 
 const roles = z.array(z.enum(ROLES)).transform((v) => [...new Set(v)].sort());
-const email = z.string().trim().toLowerCase().regex(/^[^@\s]+@[^@\s]+\.[^@\s]+$/, 'not an email address');
+/** The login: an email address, or a name for staff who have none. */
+const email = z.string().transform(loginId).pipe(z.string()
+	.min(2, 'give a name or an email address')
+	.max(80)
+	.regex(/^(?:[^@\s]+@[^@\s]+\.[^@\s]+|[^@]+)$/, 'not an email address'));
 
 router.get('/users', admin, h(async (req, res) => {
 	const users = await db().collection('users').find().sort({ name: 1 }).toArray();
@@ -43,7 +47,7 @@ router.get('/users', admin, h(async (req, res) => {
 
 router.post('/users', admin, h(async (req, res) => {
 	const body = parse(z.object({ name: z.string().trim().min(1), email, password: z.string(), roles }), req.body);
-	if (await db().collection('users').findOne({ email: body.email })) throw new ApiError(409, 'A user with this email exists');
+	if (await db().collection('users').findOne({ email: body.email })) throw new ApiError(409, 'A user with this login name or email exists');
 	if (body.password.length < 8) throw new ApiError(422, 'Password must be at least 8 characters');
 	const u = { name: body.name, email: body.email, password_hash: await hashPassword(body.password), roles: body.roles, active: true, created_at: utcnow() };
 	u._id = (await db().collection('users').insertOne(u)).insertedId;
