@@ -27,7 +27,7 @@ test('first admin, roles, and every create is audited', async () => {
 	assert.equal(r.status, 200, r.text);
 	r = await c.post('/users', { name: 'Dup', email: 'PP@example.test', password: 'prepress-1', roles: ['prepress'] });
 	assert.equal(r.status, 409);
-	r = await c.post('/users', { name: 'Short', email: 's@example.test', password: 'short', roles: ['prepress'] });
+	r = await c.post('/users', { name: 'Short', email: 's@example.test', password: 'short', roles: ['admin'] });
 	assert.equal(r.status, 422);
 
 	const pp = t.client();
@@ -51,12 +51,34 @@ test('staff with no email sign in by name; a user with no role can only look', a
 	assert.equal((await c.post('/users', { name: 'Bad', email: 'a@b', password: 'viewer-pass-1', roles: [] })).status, 422);
 
 	const v = t.client();
-	assert.equal((await v.post('/auth/login', { email: 'Sales Two', password: 'wrong' })).status, 401);
-	await v.login(' sales  TWO', 'viewer-pass-1');
+	assert.equal((await v.post('/auth/login', { email: 'Nobody Here', password: '' })).status, 401);
+	await v.login(' sales  TWO', '');
 	assert.equal((await v.get('/orders')).status, 200);
 	assert.equal((await v.get('/vendors')).status, 200);
 	assert.equal((await v.post('/orders', {})).status, 403);
 	assert.equal((await v.get('/users')).status, 403);
+});
+
+test('only admins need a password', async () => {
+	const c = t.client();
+	await c.login();
+	assert.equal((await c.post('/auth/login', { email: 'admin@example.test', password: '' })).status, 401);
+
+	const pp = (await c.post('/users', { name: 'Ravi', email: '', password: '', roles: ['prepress'] }));
+	assert.equal((await c.post('/users', { name: 'Ravi', password: '', roles: ['prepress'] })).status, 422, 'login is required by the server');
+	const u = (await c.post('/users', { name: 'Ravi', email: 'Ravi', roles: ['prepress'] })).body;
+	assert.equal((await t.db.collection('users').findOne({ email: 'ravi' })).password_hash, undefined);
+	const ravi = t.client();
+	await ravi.login('ravi', '');
+	assert.equal((await ravi.get('/auth/me')).status, 200);
+	assert.equal(pp.status, 422);
+
+	assert.equal((await c.patch(`/users/${u.id}`, { roles: ['admin'] })).status, 422);
+	assert.equal((await c.patch(`/users/${u.id}`, { roles: ['admin'], password: 'ravi-admin-1' })).status, 200);
+	assert.equal((await ravi.get('/auth/me')).status, 401, 'setting a password signs out old sessions');
+	assert.equal((await t.client().post('/auth/login', { email: 'Ravi', password: '' })).status, 401);
+	await ravi.login('Ravi', 'ravi-admin-1');
+	assert.equal((await c.post('/users', { name: 'Boss', email: 'boss', password: 'boss-pass-1', roles: ['admin'] })).status, 200);
 });
 
 test('an admin cannot remove their own admin role; a password change signs out old sessions', async () => {

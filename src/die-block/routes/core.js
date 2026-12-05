@@ -8,7 +8,7 @@ import multer from 'multer';
 import { db, oid, jsonable, utcnow } from '../db.js';
 import { h, ApiError } from '../errors.js';
 import { audit } from '../audit.js';
-import { requireRole, login, issueSession, issueLinkToken, publicUser, hashPassword, loginId } from '../auth.js';
+import { requireRole, login, issueSession, issueLinkToken, publicUser, hashPassword, loginId, needsPassword } from '../auth.js';
 import { parse, z, isoDate, addDays } from '../validate.js';
 import { ROLES, TOOL_TYPES, FORMULAS, MAX_FILE_BYTES } from '../config.js';
 import { saveFile, loadFile, sendBytes } from '../files.js';
@@ -46,10 +46,13 @@ router.get('/users', admin, h(async (req, res) => {
 }));
 
 router.post('/users', admin, h(async (req, res) => {
-	const body = parse(z.object({ name: z.string().trim().min(1), email, password: z.string(), roles }), req.body);
+	const body = parse(z.object({ name: z.string().trim().min(1), email, password: z.string().default(''), roles }), req.body);
 	if (await db().collection('users').findOne({ email: body.email })) throw new ApiError(409, 'A user with this login name or email exists');
-	if (body.password.length < 8) throw new ApiError(422, 'Password must be at least 8 characters');
-	const u = { name: body.name, email: body.email, password_hash: await hashPassword(body.password), roles: body.roles, active: true, created_at: utcnow() };
+	const u = { name: body.name, email: body.email, roles: body.roles, active: true, created_at: utcnow() };
+	if (needsPassword(u)) {
+		if (body.password.length < 8) throw new ApiError(422, 'An admin needs a password of at least 8 characters');
+		u.password_hash = await hashPassword(body.password);
+	}
 	u._id = (await db().collection('users').insertOne(u)).insertedId;
 	await audit(req.user, 'user', u._id, 'create', null, u);
 	res.json(publicUser(u));
@@ -74,6 +77,9 @@ router.patch('/users/:id', admin, h(async (req, res) => {
 	}
 	if (String(before._id) === String(req.user._id) && (!(patch.roles || ['admin']).includes('admin') || patch.active === false)) {
 		throw new ApiError(422, 'You cannot remove your own admin role or deactivate yourself');
+	}
+	if (needsPassword({ roles: patch.roles || before.roles }) && !before.password_hash && !patch.password_hash) {
+		throw new ApiError(422, 'Set a password for this user before making them an admin');
 	}
 	await users.updateOne({ _id: before._id }, { $set: patch });
 	const after = await users.findOne({ _id: before._id });

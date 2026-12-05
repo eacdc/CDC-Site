@@ -1,6 +1,7 @@
 /**
- * Sign-in for the Die and Block Portal: name or email + password, roles prepress,
- * coordinator and admin (admin passes every role check).
+ * Sign-in for the Die and Block Portal: name or email, roles prepress,
+ * coordinator and admin (admin passes every role check). Only admins also
+ * give a password; the others sign in with their name alone.
  *
  *   POST /api/die-block/auth/login   { email, password } -> { token, user }
  *   Authorization: Bearer <token>    on every other request
@@ -70,10 +71,14 @@ export function loginId(s) {
 	return String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
+/** Only admins have a password; everyone else signs in with their name alone. */
+export const needsPassword = (user) => (user?.roles || []).includes('admin');
+
 export async function login(email, password) {
 	await ready();
 	const user = await db().collection('users').findOne({ email: loginId(email) });
-	if (!user || user.active === false || !(await verifyPassword(password, user.password_hash))) {
+	if (!user || user.active === false) throw new ApiError(401, 'No active user with this name', 'WRONG_PASSWORD');
+	if (needsPassword(user) && !(await verifyPassword(password, user.password_hash))) {
 		throw new ApiError(401, 'Wrong name or password', 'WRONG_PASSWORD');
 	}
 	return user;
