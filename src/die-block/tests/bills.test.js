@@ -10,7 +10,7 @@ import { sampleFoil } from './samples.js';
 import { vendorId, makeUser } from './order-helpers.js';
 import { dieLine, DIE_BILL, PLATE_BILL, FOIL_BILL, dieOrder, plateOrders, foilOrder } from './sample-bills.js';
 import { reader, noReader, uploadBill, bodyFrom, failed, hasFailed } from './bill-helpers.js';
-import { invoiceSerial, normalise, classify, gstState, proposeMapping, splitPlateLines, f } from '../bills/logic.js';
+import { invoiceSerial, normalise, classify, gstState, proposeMapping, splitPlateLines, reconcileTotals, f } from '../bills/logic.js';
 import { prompt, SCHEMA, fromReader } from '../bills/extract.js';
 import { TEST_CARD } from './helpers.js';
 
@@ -67,6 +67,37 @@ test('mapping never picks silently between two open orders of one die', () => {
 	assert.equal(inv.lines[0].order_id, 'a'); // the one dated on or before the bill
 	assert.ok(inv.lines[0].needs_pick);
 	assert.deepEqual(inv.lines[0].options, ['a', 'b']);
+});
+
+test('an order placed after the bill is not proposed on its own', () => {
+	const inv = { invoice_date: '2026-11-17', po_numbers: [], lines: [{ description: '1201-1_50808_SAMPLE FOIL', items: [] }] };
+	proposeMapping(inv, [{ _id: 'late', order_code: 'FOIL-9', tool_type: 'foil_block', tool_no: 9, order_date: '2026-11-24', mis_numbers: ['50808'], job_code: '1300-1' }]);
+	assert.equal(inv.lines[0].order_id ?? null, null);
+	assert.ok(!inv.lines[0].needs_pick);
+});
+
+test('a bill that prints its amount before tax without the freight, and no round-off', () => {
+	const bill = () => normalise({
+		invoice_no: 'X/1', invoice_date: '2026-11-17',
+		lines: [{ description: 'a', items: [{ label: 'block', amount: 1000.4 }] }, { description: 'b', items: [{ label: 'block', amount: 1000.4 }] }],
+		header_charges: [{ label: 'Fright', amount: 200 }], taxable_value: 2000.8, igst: 396.14, round_off: null, total: 2597,
+	});
+	let inv = bill();
+	const notes = reconcileTotals(inv);
+	assert.equal(inv.taxable_value, 2200.8);
+	assert.equal(inv.round_off, 0.06);
+	assert.equal(notes.length, 2);
+	assert.match(notes[0], /leaves out Fright/);
+
+	inv = bill();
+	inv.total = 2400; // does not add up either way: left for the checks to flag
+	assert.deepEqual(reconcileTotals(inv), []);
+	assert.equal(inv.taxable_value, 2000.8);
+
+	inv = bill();
+	inv.taxable_value = 2200.8; // already includes the freight
+	inv.round_off = 0.06;
+	assert.deepEqual(reconcileTotals(inv), []);
 });
 
 test('a plate bill that does not add up is not split', () => {

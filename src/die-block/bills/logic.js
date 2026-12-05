@@ -105,6 +105,37 @@ export function normalise(raw) {
 	};
 }
 
+/**
+ * Totals some bills print in a way the checks would misread. -> notes for the coordinator.
+ *
+ * - "Total amount before tax" printed without the freight or delivery charge,
+ *   although the GST is charged on both: the taxable value is the lines plus
+ *   the charges (only when the total then adds up).
+ * - A round-off the bill does not print (total 2,597.00 for 2,596.94).
+ */
+export function reconcileTotals(inv) {
+	const notes = [];
+	const lines = inv.lines.reduce((s, ln) => s + (ln.line_total || 0), 0);
+	const charges = inv.header_charges.reduce((s, hc) => s + (hc.amount || 0), 0);
+	const tax = (inv.tax?.cgst || 0) + (inv.tax?.sgst || 0) + (inv.tax?.igst || 0);
+	const total = inv.total;
+	if (charges > 0 && inv.taxable_value !== null && total !== null
+		&& Math.abs(lines - inv.taxable_value) <= ONE_RUPEE && Math.abs(lines + charges - inv.taxable_value) > ONE_RUPEE
+		&& Math.abs(lines + charges + tax + (inv.round_off || 0) - total) <= ONE_RUPEE) {
+		const was = inv.taxable_value;
+		inv.taxable_value = money(lines + charges);
+		notes.push(`The bill's amount before tax (${fmt2(was)}) leaves out ${inv.header_charges.map((hc) => hc.label).join(', ')}, but the tax is charged on it too: taxable value set to ${fmt2(inv.taxable_value)}.`);
+	}
+	if (!inv.round_off && inv.taxable_value !== null && total !== null) {
+		const gap = money(total - inv.taxable_value - tax);
+		if (Math.abs(gap) >= 0.01 && Math.abs(gap) < ONE_RUPEE) {
+			inv.round_off = gap;
+			notes.push(`The bill does not print its round-off: set to ${gap > 0 ? '+' : ''}${fmt2(gap)} so the total adds up.`);
+		}
+	}
+	return notes;
+}
+
 // ---------- item classification ----------
 
 /** Rate-card item code for a billed sub-item, from the card's aliases (whole-word match). */
@@ -176,7 +207,9 @@ export function splitPlateLines(inv, card) {
 		return [`Could not split the bill per order: sizes add up to ${splitTotal.toFixed(2)}, the bill to ${original.toFixed(2)}.`];
 	}
 	inv.lines = newLines;
-	return [`Split into ${newLines.length} lines, one per plate size, at the two plate rates.`];
+	return [newLines.length === 1
+		? 'Read as one plate size at the two plate rates.'
+		: `Split into ${newLines.length} lines, one per plate size, at the two plate rates.`];
 }
 
 // ---------- mapping ----------
@@ -224,6 +257,7 @@ export function proposeMapping(inv, candidates) {
 			candidates.filter((o) => inv.lines.length === 1 && headerPos.size === 1 && headerPos.has(String(o.tool_no))),
 		];
 		let found = [];
+		let tier = -1;
 		for (let i = 0; i < tiers.length; i++) {
 			let t = tiers[i];
 			if (!t.length) continue;
@@ -233,11 +267,15 @@ export function proposeMapping(inv, candidates) {
 				t = inside.length ? inside : t;
 			}
 			found = t;
+			tier = i;
 			break;
 		}
 		const unused = found.filter((o) => !used.has(String(o._id)));
 		const free = unused.length ? unused : found;
 		if (!free.length) continue;
+		// a job or MIS match (not the tool's own number) to orders all placed after
+		// the bill is a later job of the same product: the coordinator picks by hand
+		if (tier >= 3 && !free.some((o) => (o.order_date || '') <= invDate)) continue;
 		const ordered = [...free].sort((a, b) => {
 			const da = a.order_date || '';
 			const db = b.order_date || '';

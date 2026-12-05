@@ -11,7 +11,7 @@ import { requireRole } from '../auth.js';
 import { saveFile, loadFile, sendBytes } from '../files.js';
 import { financialYear, todayIST } from '../initialise/parse.js';
 import { extract, ExtractionError } from '../bills/extract.js';
-import { normalise, proposeMapping, runChecks, splitPlateLines, BLOCKING } from '../bills/logic.js';
+import { normalise, proposeMapping, reconcileTotals, runChecks, splitPlateLines, BLOCKING } from '../bills/logic.js';
 import { pagesInWorker } from '../measure/worker.js';
 import { storePacket, PASSED, packetName } from '../packet.js';
 import { upload, rateCardFor } from './core.js';
@@ -139,7 +139,7 @@ async function read(inv, data, contentType, vendor) {
 	if (raw) {
 		const fields = normalise(raw);
 		const on = fields.invoice_date || todayIST();
-		const notes = [];
+		const notes = reconcileTotals(fields);
 		for (const t of vendor.tool_types || []) notes.push(...splitPlateLines(fields, await rateCardFor(vendor._id, t, on)));
 		proposeMapping(fields, await candidates(vendor._id));
 		Object.assign(upd, fields);
