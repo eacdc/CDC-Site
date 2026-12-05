@@ -1,5 +1,5 @@
 /**
- * Sign-in for the Die and Block Portal: email + password, roles prepress,
+ * Sign-in for the Die and Block Portal: name or email + password, roles prepress,
  * coordinator and admin (admin passes every role check).
  *
  *   POST /api/die-block/auth/login   { email, password } -> { token, user }
@@ -61,11 +61,20 @@ export function issueLinkToken(user) {
 	return { token: sign(user, LINK, LINK_HOURS), expires_at: new Date(Date.now() + LINK_HOURS * 3600_000).toISOString() };
 }
 
+/**
+ * The login ID kept in the user's `email` field: an email address, or a plain
+ * name for staff with no email (they sign in as "Ravi" or "Ravi Kumar").
+ * Case and extra spaces do not matter.
+ */
+export function loginId(s) {
+	return String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
 export async function login(email, password) {
 	await ready();
-	const user = await db().collection('users').findOne({ email: String(email || '').trim().toLowerCase() });
+	const user = await db().collection('users').findOne({ email: loginId(email) });
 	if (!user || user.active === false || !(await verifyPassword(password, user.password_hash))) {
-		throw new ApiError(401, 'Wrong email or password', 'WRONG_PASSWORD');
+		throw new ApiError(401, 'Wrong name or password', 'WRONG_PASSWORD');
 	}
 	return user;
 }
