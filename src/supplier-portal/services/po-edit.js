@@ -140,7 +140,7 @@ export async function deletePo(site, transactionId, { userId, actor, reason }) {
       `, params);
     }
     return h;
-  });
+  }, { deadlockRetries: 3 });
 
   await PoOrder.updateMany(
     { site, 'erp.transactionId': tid, kind: { $ne: 'EDIT' } },
@@ -383,7 +383,7 @@ export async function writePoEdit(site, transactionId, prepared, { userId }) {
     for (const t of rows.taxes) await insertRow(tx, 'ItemPurchaseOrderTaxes', { ...t, TransactionID: tid });
     for (const r of rows.requisitions) await insertRow(tx, 'ItemPurchaseRequisitionDetail', { ...r, TransactionID: tid });
     return { transactionId: tid, voucherNo: head.VoucherNo, voucherDate: head.VoucherDate, fYear: head.FYear };
-  });
+  }, { deadlockRetries: 3 });
 }
 
 function sqlParam(value) {

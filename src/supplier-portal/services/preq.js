@@ -385,7 +385,7 @@ export async function writePreqToErp(site, prepared, { userId }) {
       }
     }
     return { transactionId, voucherNo, voucherDate };
-  });
+  }, { deadlockRetries: 3 });
 }
 
 /** Check, write, and record who did it. With dryRun, the rows it would write. */

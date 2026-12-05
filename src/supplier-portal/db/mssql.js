@@ -233,8 +233,14 @@ export async function queryOne(site, queryText, params = {}, opts = {}) {
  *
  * @param {'KOL'|'AHM'} site
  * @param {(tx: import('mssql').Transaction) => Promise<any>} fn
+ * @param {{deadlockRetries?: number}} [opts]  run `fn` again, in a new
+ *   transaction, up to this many times when it is chosen as a deadlock victim
+ *   (retryOnDeadlock). Only for an `fn` that does nothing outside `tx`.
  */
-export async function withTransaction(site, fn) {
+export async function withTransaction(site, fn, { deadlockRetries = 0 } = {}) {
+  if (deadlockRetries > 0) {
+    return retryOnDeadlock(() => withTransaction(site, fn), { retries: deadlockRetries, label: site });
+  }
   const pool = await db(site, 'write');
   const tx = new sql.Transaction(pool);
   await tx.begin(sql.ISOLATION_LEVEL.READ_COMMITTED);
@@ -258,6 +264,35 @@ export async function withTransaction(site, fn) {
     throw err;
   }
 }
+
+/** SQL Server's "chosen as the deadlock victim" error. */
+export const DEADLOCK_ERROR = 1205;
+
+export function isDeadlock(err) {
+  return Number(err?.number ?? err?.originalError?.info?.number) === DEADLOCK_ERROR;
+}
+
+/**
+ * Run `attempt` again when SQL Server picks it as a deadlock victim (5 Dec
+ * 2026: a PO save lost to an ERP user saving at the same moment). The server
+ * has already rolled the victim's transaction back in full, so running it
+ * again cannot write anything twice. `attempt` must do nothing outside its
+ * transaction. Waits 200-500 ms, then 400-1000 ms, ... between tries.
+ */
+export async function retryOnDeadlock(attempt, { retries = 3, label = '', wait = sleep } = {}) {
+  for (let n = 0; ; n += 1) {
+    try {
+      return await attempt();
+    } catch (err) {
+      if (!isDeadlock(err) || n >= retries) throw err;
+      const ms = Math.round((200 + Math.random() * 300) * (n + 1));
+      console.warn(`[SP][MSSQL] ${label} deadlock victim, trying again in ${ms} ms (${n + 1} of ${retries})`);
+      await wait(ms);
+    }
+  }
+}
+
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 /** Build a request bound to a transaction, with params applied. */
 export function txRequest(tx, params = {}) {

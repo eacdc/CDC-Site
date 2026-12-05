@@ -430,7 +430,7 @@ export async function writePoToErp(site, prepared, { userId }) {
       await insertRow(tx, 'ItemPurchaseRequisitionDetail', { ...r, TransactionID: transactionId });
     }
     return { transactionId, voucherNo, voucherDate, fYear };
-  });
+  }, { deadlockRetries: 3 });
 
   written.duplicateOf = await numberClashes(site, written);
   if (written.duplicateOf.length) {

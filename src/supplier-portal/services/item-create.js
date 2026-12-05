@@ -523,7 +523,7 @@ export async function writeItemToErp(site, prepared, { userId }) {
     const itemId = await insertRow(tx, 'ItemMaster', { ...rows.item, ItemCode: code, MaxItemNo: maxItemNo }, { identity: true });
     for (const d of rows.details) await insertRow(tx, 'ItemMasterDetails', { ...d, ItemID: itemId });
     return { itemId, itemCode: code, itemName: prepared.name };
-  });
+  }, { deadlockRetries: 3 });
 }
 
 /** Check, write, and record who did it. With dryRun, the rows it would write. */
