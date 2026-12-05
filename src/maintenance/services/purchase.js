@@ -209,9 +209,9 @@ async function buildPo(user, body) {
 			machine = machines.get(l.assetId);
 			if (!machine) throw new ApiError(400, 'UNKNOWN_MACHINE', `Line ${n}: no machine ${l.assetId}.`);
 			if (machine.plant !== body.plant) throw new ApiError(400, 'UNKNOWN_MACHINE', `Line ${n}: ${l.assetId} is not in ${PLANTS[body.plant].name}.`);
-		} else if (!stock) {
-			throw new ApiError(400, 'MACHINE_NEEDED', `Line ${n}: choose the machine it is for.`);
 		}
+		// The machine is optional on every PO type (Manu, 5 Dec 2026): a line without
+		// one gets its machine when its bill is matched.
 		const line = {
 			lineNo: n, description: l.description, qty: l.qty, unit: l.unit, rate: l.rate,
 			assetId: machine?.assetId || '', machineName: machine?.name || '', itemCode: '',
