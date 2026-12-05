@@ -4579,6 +4579,71 @@ router.get('/inventory-summary/client-supplied', async (req, res) => {
     }
 });
 
+// Inventory Summary Tool: client-wise monthly stock (max 6 months), grouped by sales person.
+// stockType CDC = CDC-bought stock tagged to client; CLIENT = client-owned stock.
+// Long format: one row per month × client × item. Proc: dbo.GetClientMonthlyStockMovement_Manu.
+router.get('/inventory-summary/client-monthly', async (req, res) => {
+    try {
+        const { database, fromMonth, toMonth, stockType, companyId } = req.query || {};
+        const selectedDatabase = String(database || '').trim().toUpperCase();
+        if (selectedDatabase !== 'KOL' && selectedDatabase !== 'AHM') {
+            return res.status(400).json({ status: false, error: 'Invalid or missing database (must be KOL or AHM)' });
+        }
+
+        const monthRegex = /^(\d{4})-(\d{2})$/;
+        const fm = monthRegex.exec(String(fromMonth || '').trim());
+        const tm = monthRegex.exec(String(toMonth || '').trim());
+        if (!fm || !tm) {
+            return res.status(400).json({ status: false, error: 'Invalid fromMonth/toMonth. Expected YYYY-MM.' });
+        }
+        const span = (Number(tm[1]) * 12 + Number(tm[2])) - (Number(fm[1]) * 12 + Number(fm[2]));
+        if (span < 0) {
+            return res.status(400).json({ status: false, error: 'From month cannot be after To month' });
+        }
+        if (span > 5) {
+            return res.status(400).json({ status: false, error: 'Maximum 6 months can be selected' });
+        }
+
+        const type = String(stockType || 'CDC').trim().toUpperCase();
+        if (type !== 'CDC' && type !== 'CLIENT') {
+            return res.status(400).json({ status: false, error: 'Invalid stockType (must be CDC or CLIENT)' });
+        }
+
+        const companyIdNum = Number(companyId || 2);
+        if (!Number.isInteger(companyIdNum) || companyIdNum <= 0) {
+            return res.status(400).json({ status: false, error: 'Invalid companyId' });
+        }
+
+        const pool = await getPool(selectedDatabase);
+        const result = await pool.request()
+            .input('FromMonth', sql.Date, `${fm[1]}-${fm[2]}-01`)
+            .input('ToMonth', sql.Date, `${tm[1]}-${tm[2]}-01`)
+            .input('StockType', sql.VarChar(10), type)
+            .input('CompanyID', sql.Int, companyIdNum)
+            .execute('dbo.GetClientMonthlyStockMovement_Manu');
+
+        const records = (result.recordset || []).map((row) => ({
+            month: row.MonthKey ?? '',
+            salesPerson: row.SalesPerson ?? 'Unassigned',
+            salesPersonId: row.SalesPersonID ?? 0,
+            clientName: row.ClientName ?? '',
+            clientId: row.ClientID ?? null,
+            itemGroupId: row.ItemGroupID ?? null,
+            itemId: row.ItemID ?? null,
+            itemName: row.ItemName ?? '',
+            openingKg: row.OpeningKG ?? 0,
+            inKg: row.InKG ?? 0,
+            outKg: row.OutKG ?? 0,
+            closingKg: row.ClosingKG ?? 0
+        }));
+
+        return res.json({ status: true, records });
+    } catch (err) {
+        console.error('Inventory summary client-monthly error:', err);
+        return res.status(500).json({ status: false, error: 'Failed to fetch client monthly stock movement' });
+    }
+});
+
 // Inventory Summary Tool: Top 200 PO records where ClientID is null/0
 router.get('/inventory-summary/po-no-client-top200', async (req, res) => {
     try {
