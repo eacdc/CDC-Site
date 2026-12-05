@@ -283,6 +283,9 @@ export async function preparePo(site, body, { orderId = null, edit = null } = {}
     lines,
     totals: { ...totals, wordsErp: erpAmountInWords(totals.net) },
     approvalNeeded: lines.some((l) => l.needsApproval),
+    // POs the buyer has seen and said this one is not a repeat of (DuplicatePo).
+    allowDuplicateOf: (Array.isArray(b.allowDuplicateOf) ? b.allowDuplicateOf : [])
+      .map((v) => String(v).trim()).filter(Boolean).slice(0, 10),
   };
 }
 
@@ -393,6 +396,86 @@ export async function reqLinesHeldByTool(site, { exceptOrderId = null } = {}) {
   return new Set(orders.flatMap((o) => (o.lines || []).flatMap((l) => (l.reqRefs || []).map((r) => r.reqLineId))));
 }
 
+// ── the same PO twice ───────────────────────────────────────────────────────
+
+/**
+ * A new PO is refused when a live PO of the last DUPLICATE_PO_DAYS days has
+ * the same supplier and exactly the same items and quantities (Manu, 5 Dec
+ * 2026, after PO04290 and PO04291 went in 8 minutes apart, identical). The
+ * buyer may still save it, once told which PO it repeats: the screen sends
+ * that PO's number back in allowDuplicateOf. ERP-made POs count too.
+ */
+export const DUPLICATE_PO_DAYS = 7;
+
+export class DuplicatePo extends Error {
+  constructor(duplicates) {
+    const list = duplicates.map((d) => `${d.voucherNo} (saved ${d.savedAt || d.voucherDate})`).join(', ');
+    super(`Not saved: ${list} already orders the same items and quantities from this supplier. `
+      + 'If that is this order, it is already in the ERP. If this is a second order, press "It is a second order".');
+    this.status = 409;
+    this.code = 'DUPLICATE_PO';
+    this.duplicates = duplicates;
+  }
+}
+
+/** One line's key: item and quantity ordered, to 2 decimals. */
+const lineKey = (itemId, qty) => `${Number(itemId)}:${(Math.round(Number(qty) * 100) / 100).toFixed(2)}`;
+
+/**
+ * The POs among `rows` (one per PO line: TransactionID, VoucherNo,
+ * VoucherDate, CreatedDate, ItemID, PurchaseOrderQuantity) whose lines are
+ * exactly `lines` ({ itemId, poQty }), no more and no fewer.
+ */
+export function matchingPos(lines, rows) {
+  const want = lines.map((l) => lineKey(l.itemId, l.poQty)).sort().join('|');
+  const byPo = new Map();
+  for (const r of rows) {
+    const id = String(r.TransactionID);
+    if (!byPo.has(id)) byPo.set(id, { head: r, keys: [] });
+    byPo.get(id).keys.push(lineKey(r.ItemID, r.PurchaseOrderQuantity));
+  }
+  return [...byPo.values()].filter((p) => p.keys.sort().join('|') === want).map(({ head: r }) => ({
+    transactionId: String(r.TransactionID),
+    voucherNo: String(r.VoucherNo || '').trim(),
+    voucherDate: r.VoucherDate ? new Date(r.VoucherDate).toISOString().slice(0, 10) : null,
+    // The ERP keeps India's clock time in a datetime; the driver reads it as UTC.
+    savedAt: r.CreatedDate ? new Date(r.CreatedDate).toISOString().slice(0, 16).replace('T', ' ') : null,
+  }));
+}
+
+/** Live POs that this one repeats. `run(text, params)` is a query on a pool or a transaction. */
+export async function duplicatePos(run, prepared) {
+  const ids = [...new Set(prepared.lines.map((l) => Number(l.itemId)))];
+  if (!ids.length) return [];
+  const since = new Date(erpToday());
+  since.setUTCDate(since.getUTCDate() - DUPLICATE_PO_DAYS);
+  const rows = await run(`
+    SELECT M.TransactionID, M.VoucherNo, M.VoucherDate, M.CreatedDate, D.ItemID, D.PurchaseOrderQuantity
+    FROM ItemTransactionMain M
+    JOIN ItemTransactionDetail D ON D.TransactionID = M.TransactionID AND ISNULL(D.IsDeletedTransaction,0) = 0
+    WHERE M.VoucherID = @po AND M.CompanyID = @companyId AND M.LedgerID = @ledgerId
+      AND ISNULL(M.IsDeletedTransaction,0) = 0
+      AND M.VoucherDate >= @since
+      AND M.TransactionID IN (
+        SELECT D2.TransactionID FROM ItemTransactionDetail D2
+        WHERE D2.ItemID = @firstItem AND ISNULL(D2.IsDeletedTransaction,0) = 0)
+  `, {
+    po: { type: sql.Int, value: VOUCHER.PURCHASE_ORDER },
+    companyId: { type: sql.Int, value: COMPANY_ID },
+    ledgerId: { type: sql.BigInt, value: prepared.supplier.ledgerId },
+    since: { type: sql.Date, value: since },
+    firstItem: { type: sql.BigInt, value: ids[0] },
+  });
+  const allowed = new Set(prepared.allowDuplicateOf || []);
+  return matchingPos(prepared.lines, rows).filter((d) => !allowed.has(d.voucherNo));
+}
+
+/** Throws DuplicatePo when this PO repeats one not yet confirmed as different. */
+export async function refuseDuplicate(run, prepared) {
+  const dups = await duplicatePos(run, prepared);
+  if (dups.length) throw new DuplicatePo(dups);
+}
+
 // ── writing ─────────────────────────────────────────────────────────────────
 
 /**
@@ -418,6 +501,9 @@ export async function writePoToErp(site, prepared, { userId }) {
     const { maxVoucherNo, voucherNo } = await allocateVoucherNo(tx, {
       voucherId: VOUCHER.PURCHASE_ORDER, fYear, suffix, table: 'ItemTransactionMain',
     });
+    // After the number lock, so a second save of the same PO, from a
+    // double press or a second tab, waits for the first and then sees it.
+    await refuseDuplicate((text, params) => txQuery(tx, text, params), prepared);
     const transactionId = await insertRow(tx, 'ItemTransactionMain',
       { ...rows.header, MaxVoucherNo: maxVoucherNo, VoucherNo: voucherNo }, 'TransactionID');
     for (const d of rows.details) {

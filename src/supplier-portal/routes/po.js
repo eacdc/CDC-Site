@@ -229,7 +229,10 @@ router.post('/erp/:transactionId/delete', async (req, res, next) => {
 /** A refusal the buyer can act on goes back as itself, with every problem listed. */
 function sendError(res, next, err) {
   if (err.status && err.status < 500) {
-    return res.status(err.status).json({ error: err.message, problems: err.problems || undefined });
+    return res.status(err.status).json({
+      error: err.message, problems: err.problems || undefined,
+      code: err.code || undefined, duplicates: err.duplicates || undefined,
+    });
   }
   return next(err);
 }

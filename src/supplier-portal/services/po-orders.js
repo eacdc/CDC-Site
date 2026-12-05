@@ -22,7 +22,7 @@
 import { query, assertSite, sql } from '../db/mssql.js';
 import { ensureSupplierPortalReady, PoOrder, AuditLog } from '../db/mongo.js';
 import { COMPANY_ID, VOUCHER } from '../config/constants.js';
-import { preparePo, writePoToErp, erpRows } from './po-save.js';
+import { preparePo, writePoToErp, erpRows, refuseDuplicate } from './po-save.js';
 import { loadPoForEdit, editBasis, writePoEdit, editSummary, poLocks } from './po-edit.js';
 import { erpWritesEnabled } from './erp-receiving.js';
 import { financialYearFor } from './erp-voucher.js';
@@ -77,6 +77,8 @@ export async function createOrder(site, body, actor) {
   });
 
   if (prepared.approvalNeeded) {
+    // Asked now, before the approval page is printed; asked again when it is written.
+    await refuseDuplicate((text, params) => query(site, text, params), prepared);
     await doc.save();
     // In full: the screen makes the approval page from it straight away.
     return toOrderJson(doc.toObject(), { full: true });
