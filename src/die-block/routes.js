@@ -27,6 +27,8 @@
  *        /invoices/:id/reasons (the uploader only), /invoices/:id/reject   (coordinator)
  *   GET  /invoices/:id/packet[?inline=] (approval packet of a passed bill), POST (make it again)
  *   GET  /reports, /reports/:name[?date_from&date_to&mis&format=xlsx], /reports/register.xlsx
+ *   GET  /erp/jobs?code=|mis= (ERP job cards), POST /orders/:id/erp (prepress, coordinator),
+ *        POST /erp/link-all (admin): orders linked to the ERP's job cards, see erp.js
  */
 
 import { Router } from 'express';
@@ -41,6 +43,7 @@ import measure from './routes/measure.js';
 import po from './routes/po.js';
 import invoices from './routes/invoices.js';
 import reports from './routes/reports.js';
+import erp from './routes/erp.js';
 
 const router = Router();
 
@@ -63,6 +66,7 @@ router.use(measure);
 router.use(po);
 router.use(invoices);
 router.use(reports);
+router.use(erp);
 
 router.use((req, res) => res.status(404).json({ detail: 'Not found', code: 'NOT_FOUND' }));
 router.use(errorHandler);

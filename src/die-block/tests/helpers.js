@@ -29,10 +29,32 @@ process.env.DIE_BLOCK_ADMIN_PASSWORD = 'admin-pass-1';
 process.env.DIE_BLOCK_SEED_FILE = TEST_SEED_FILE;
 delete process.env.R2_BUCKET;
 delete process.env.ANTHROPIC_API_KEY;
+delete process.env.DB_SERVER; // never the real ERP from tests
+delete process.env.DB_HOST;
 
 const { setDb, ready, closeDieBlock } = await import('../db.js');
 const { LocalStorage, setStorage } = await import('../storage.js');
 const { default: router } = await import('../routes.js');
+const { setErpSource } = await import('../erp.js');
+
+/**
+ * A made-up ERP: tests put job cards in fakeErp.jobs, each
+ * { id, job_no, no, fyear, job_date, client, job_name, mis, qty, cancelled, closed, plant? }.
+ * fakeErp.fail = true makes every read fail, as an unreachable ERP would.
+ */
+export const fakeErp = {
+	jobs: [],
+	fail: false,
+	async jobsByNumber(plant, keys) {
+		if (this.fail) throw new Error('connection refused');
+		return this.jobs.filter((j) => (j.plant || 'kolkata') === plant && keys.includes(`${j.no}|${j.fyear}`)).map((j) => ({ ...j, plant }));
+	},
+	async jobsByMis(plant, mis) {
+		if (this.fail) throw new Error('connection refused');
+		return this.jobs.filter((j) => (j.plant || 'kolkata') === plant && mis.includes(String(j.mis))).map((j) => ({ ...j, plant }));
+	},
+};
+setErpSource(fakeErp);
 
 export const ADMIN = { email: 'admin@example.test', password: 'admin-pass-1' };
 
@@ -78,6 +100,8 @@ export async function startPortal() {
 			t.db = mongo.db(`t${n}`);
 			setDb(t.db);
 			setStorage(new LocalStorage(join(dir, `t${n}`)));
+			fakeErp.jobs = [];
+			fakeErp.fail = false;
 			await ready();
 			return t.db;
 		},
