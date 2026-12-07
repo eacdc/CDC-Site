@@ -22,7 +22,7 @@
  *   GET  /po/orders/:id                one tool PO, with what its approval page prints
  *   GET  /po/approvals                 tool POs waiting for approval, or approved but not saved
  *   POST /po/orders/:id/approval       upload the signed approval page (field "image"): approves and saves
- *   GET  /po/orders/:id/approval-image a short-lived link to the signed page
+ *   GET  /po/orders/:id/approval-image a short-lived link to the signed page (?download=1 saves it)
  *   POST /po/orders/:id/save           save again a PO whose save failed
  *   POST /po/orders/:id/cancel         drop a PO waiting for approval
  *
@@ -46,10 +46,10 @@ import { itemForm, createItem } from '../services/item-create.js';
 import { poClients, searchJobs } from '../services/po-jobs.js';
 import {
   actorOf, createOrder, getOrder, approvalQueue, approveOrder, retrySave, cancelOrder,
-  approvalImageKey, listOrders, editOrder,
+  approvalImage, listOrders, editOrder,
 } from '../services/po-orders.js';
 import { loadPoForEdit, deletePo, poForPrint } from '../services/po-edit.js';
-import { uploadBuffer, viewUrl } from '../../lib/r2-storage.js';
+import { uploadBuffer, viewUrl, downloadUrl } from '../../lib/r2-storage.js';
 import { erpToday } from '../lib/erp-time.js';
 
 const router = Router();
@@ -183,7 +183,12 @@ router.post('/orders/:id/approval', upload.single('image'), async (req, res, nex
 
 router.get('/orders/:id/approval-image', async (req, res, next) => {
   try {
-    res.json({ url: await viewUrl(await approvalImageKey(req.sp.site, req.params.id), 600) });
+    const { key, fileName } = await approvalImage(req.sp.site, req.params.id);
+    // ?download=1: the link saves the file, named after the PO, instead of opening it.
+    res.json({
+      url: req.query.download ? await downloadUrl(key, fileName, 600) : await viewUrl(key, 600),
+      fileName,
+    });
   } catch (err) { sendError(res, next, err); }
 });
 

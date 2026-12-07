@@ -255,13 +255,53 @@ export async function approvalQueue(site) {
   return docs.map((d) => toOrderJson(d, { full: true }));
 }
 
-/** The signed page's storage key, for a short-lived view link. */
-export async function approvalImageKey(site, id) {
+/** The signed page's storage key, and the name it downloads under. */
+export async function approvalImage(site, id) {
   await ensureSupplierPortalReady();
   const doc = await findOrder(site, id);
   const key = doc.approval?.signedImage?.key;
   if (!key) throw Object.assign(new Error('No signed approval page has been uploaded for this PO.'), { status: 404 });
-  return key;
+  return { key, fileName: signedPageFileName(doc) };
+}
+
+const SIGNED_PAGE_EXTENSION = {
+  'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'application/pdf': 'pdf',
+};
+
+/**
+ * "PO04290_26_27-signed-approval.jpg"; an edit's page adds "-edit-" and the
+ * day it was approved, as one PO can have several. A PO not numbered yet goes
+ * by the tool's reference.
+ */
+export function signedPageFileName(doc) {
+  const image = doc.approval?.signedImage || {};
+  const fromName = String(image.fileName || '').match(/\.([a-z0-9]{2,5})$/i)?.[1]?.toLowerCase();
+  const ext = SIGNED_PAGE_EXTENSION[image.contentType] || fromName || 'jpg';
+  const po = doc.erp?.voucherNo || doc.editOf?.voucherNo || `ref-${String(doc._id).slice(-6).toUpperCase()}`;
+  const edit = doc.kind === 'EDIT'
+    ? `-edit-${new Date(doc.approval?.approvedAt || doc.createdAt).toISOString().slice(0, 10)}`
+    : '';
+  return `${po}-signed-approval${edit}.${ext}`.replace(/[^\w.-]/g, '_');
+}
+
+/**
+ * The signed pages behind each PO in the ERP, its own and its edits', oldest
+ * first: { transactionId: [{ id, edit, approvedAt }] }.
+ */
+export function signedPagesByPo(docs) {
+  const byTid = new Map();
+  for (const d of docs) {
+    if (!d.approval?.signedImage?.key || d.erp?.transactionId == null) continue;
+    const tid = Number(d.erp.transactionId);
+    if (!byTid.has(tid)) byTid.set(tid, []);
+    byTid.get(tid).push(signedPageOf(d));
+  }
+  for (const pages of byTid.values()) pages.sort((a, b) => new Date(a.approvedAt) - new Date(b.approvedAt));
+  return byTid;
+}
+
+function signedPageOf(d) {
+  return { id: String(d._id), edit: d.kind === 'EDIT', approvedAt: d.approval?.approvedAt || d.createdAt };
 }
 
 /**
@@ -302,7 +342,16 @@ export async function listOrders(site, { from, to }) {
   ]);
 
   const toolByTid = new Map(toolDocs.filter((d) => d.erp?.transactionId).map((d) => [Number(d.erp.transactionId), d]));
-  const locks = await poLocks(site, erpRows.filter((r) => !r.IsDeleted).map((r) => r.TransactionID));
+  const [locks, signedDocs] = await Promise.all([
+    poLocks(site, erpRows.filter((r) => !r.IsDeleted).map((r) => r.TransactionID)),
+    // Edits included: an edit approved on a signed page keeps its own page.
+    PoOrder.find({
+      site,
+      'erp.transactionId': { $in: erpRows.map((r) => Number(r.TransactionID)) },
+      'approval.signedImage.key': { $nin: [null, ''] },
+    }).select('kind createdAt approval.approvedAt approval.signedImage.key erp.transactionId').lean(),
+  ]);
+  const signed = signedPagesByPo(signedDocs);
   const rows = erpRows.map((r) => {
     const tool = toolByTid.get(Number(r.TransactionID));
     const tid = Number(r.TransactionID);
@@ -318,6 +367,7 @@ export async function listOrders(site, { from, to }) {
       status: r.IsDeleted ? 'DELETED' : 'SAVED',
       preparedBy: tool?.createdBy?.name || r.UserName || '',
       approvalNeeded: Boolean(tool?.approval?.needed),
+      signedPages: signed.get(tid) || [],
       // Why Edit and Delete are off for this PO; null when it is free to change.
       lockedReason: r.IsDeleted ? 'Deleted.' : (locks.get(tid) || null),
       deletedBy: r.IsDeleted ? (r.DeletedByName || null) : undefined,
@@ -330,7 +380,7 @@ export async function listOrders(site, { from, to }) {
     if (d.erp?.transactionId) continue; // in the ERP but dated outside the range
     const made = new Date(d.createdAt);
     if (made < from || made >= new Date(to.getTime() + 86400000)) continue;
-    rows.push({ ...toOrderJson(d), source: 'Tool' });
+    rows.push({ ...toOrderJson(d), source: 'Tool', signedPages: d.approval?.signedImage?.key ? [signedPageOf(d)] : [] });
   }
   return rows.sort((a, b) => new Date(b.poDate) - new Date(a.poDate) || String(b.voucherNo || '').localeCompare(String(a.voucherNo || '')));
 }
