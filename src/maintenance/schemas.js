@@ -210,7 +210,9 @@ export const assignBody = z.object({
 	/** '' only on a Planned maintenance ticket: just when it is to be done, nobody assigned. */
 	userId: z.union([z.literal(''), z.string().regex(/^[a-f0-9]{24}$/i, 'Choose who to assign it to.')]).default(''),
 	target: z.enum(TICKET_TARGET_CODES, { message: 'Choose when it should be done.' }),
-});
+	/** With target "date": the day it is to be done by. */
+	targetDate: z.iso.date({ message: 'Pick the date it should be done by.' }).optional(),
+}).refine((b) => b.target !== 'date' || b.targetDate, { message: 'Pick the date it should be done by.', path: ['targetDate'] });
 export const closeBody = z.object({
 	note: optText(2000).default(''),
 	runningAt: z.iso.datetime({ offset: true }).optional(),
