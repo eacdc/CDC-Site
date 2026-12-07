@@ -92,7 +92,7 @@ export const SCHEMA = {
 /** The reading instructions. The examples are made up; the buyer's name comes from Settings. */
 export function prompt(buyer) {
 	const who = buyer ? `${buyer} (the buyer)` : 'the buyer named on the bill';
-	return `This is a scanned tax invoice from a supplier of cutting dies, emboss blocks or foil blocks to ${who}. Read it and return the data as JSON in the given schema.
+	return `This is a scanned tax invoice from a supplier of cutting dies, emboss or foil blocks, positive films or foil stamping job work to ${who}. Read it and return the data as JSON in the given schema.
 
 Rules:
 - Copy what is printed. Do not calculate, correct or guess. For anything not printed use null for a
@@ -102,7 +102,8 @@ Rules:
 - vendor_* is the supplier (the seller), never the buyer. vendor_state is the supplier's state.
 - invoice_date as YYYY-MM-DD. Dates on these bills are day first (23-11-26 is 23 November 2026).
 - po_numbers: every PO or order number quoted anywhere on the bill, one entry per number
-  ("PO No:- 101 & 102" gives "101" and "102"; "PO NO 1201/1202" gives "1201" and "1202").
+  ("PO No:- 101 & 102" gives "101" and "102"; "PO NO 1201/1202" gives "1201" and "1202"; a PO number with
+  a year such as "CDC/FOIL-PO/12/26-27" is copied whole).
 - lines: one entry per numbered line of goods. description is the full description text of that line,
   including any extra text printed under it (sizes, job codes, CHNO, PO NO). items are the priced parts:
   * A die line has several priced sub-items under the die name (cutting and creasing rule, perforation or
@@ -110,7 +111,9 @@ Rules:
     unit printed in its text (for example 500 and "inch" from (500" x Per Inch Rs- 5.00)), the rate (5.00)
     and the amount in the amount column. An item with no printed quantity or rate, such as Corner Clip(4Pcs)
     or 18mm Plywood-(30x40), has qty null and rate null.
-  * A line printed in one row with quantity, rate and amount columns has one item with those values.
+  * A line printed in one row with quantity, rate and amount columns has one item with those values
+    (for example a film or die priced by square inch: the square inches as qty, unit "sq inch"; foil stamping
+    priced per impression: the impressions as qty).
     If a size such as "7.5cm x 12.5cm" is printed for it, give size_cm as [7.5, 12.5]; otherwise [].
   line_total is the line's amount; for a die line with several sub-items, the sum printed or null.
 - header_charges: invoice-level charges that are not goods lines, such as delivery charge or freight

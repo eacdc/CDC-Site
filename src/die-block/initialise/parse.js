@@ -1,5 +1,12 @@
 /**
- * Read the Google Sheets register (Die Block Register - Packaging.xlsx) into order rows.
+ * Read a Google Sheets register into order rows. Four workbooks are known:
+ *   - Die Block Register - Packaging.xlsx: dies, emboss and foil blocks (MIS numbers);
+ *   - Die Block Register - Commercial.xlsx: commercial dies, foil and emboss blocks
+ *     (ERP job numbers, priced per square inch);
+ *   - Kongsberg Cutting Register.xlsx: the positive films bought from outside
+ *     (its in-house keyline drawings are skipped);
+ *   - Foil Order System.xlsx: foil stamping job work POs.
+ * The workbook is told apart by its tabs (workbookKind).
  *
  * Pure: no database. Reads only the three data tabs and applies the build
  * spec's cleaning rules. Dates are 'YYYY-MM-DD' strings throughout.
@@ -12,6 +19,7 @@
 import XLSX from 'xlsx';
 import { createHash } from 'node:crypto';
 import { normaliseWoodSize } from '../estimate.js';
+import { money } from '../money.js';
 
 export const TAB_DIE = 'DIE ORDER DATA';
 export const TAB_EMBOSS = 'EMBOSS BLOCK ORDER';
@@ -33,7 +41,39 @@ export const COLS = {
 		received_date: 9, inv_no: 10, inv_val: 11, inv_date: 12, entry_date: 13,
 	},
 };
-export const CODE_PREFIX = { die: 'DIE', emboss_block: 'EMB', foil_block: 'FOIL' };
+/** Commercial register: the tabs share two names with the packaging one, so the workbook is told apart by its emboss tab. */
+const COM_BLOCK = { number: 0, date: 1, job: 2, name: 3, vendor: 4, requested_by: 5, received: 6, plan_date: 7, received_date: 8, rate: 9, sheet_tentative: 10, inv_no: 11, inv_val: 12, entry_date: 13 };
+export const COMMERCIAL_COLS = {
+	com_die: {
+		tab: TAB_DIE, number: 0, date: 1, job: 2, name: 3, vendor: 4, requested_by: 5, received: 6, plan_date: 7, received_date: 8, sq_inch: 9, rate: 10,
+		sheet_tentative: 11, inv_no: 12, inv_val: 13, inv_date: 14, entry_date: 15,
+	},
+	com_foil: { tab: TAB_FOIL, ...COM_BLOCK },
+	com_emboss: { tab: 'EMBOSS BLOCK ORDER DATA', ...COM_BLOCK },
+};
+export const TAB_FILM = 'KEYLINE DRAWING_POSITIVE';
+const FILM_DETAIL = /^\s*F(?:ILM|LIM)\s*$/i;
+const DRAWING_DETAIL = /^\s*DRAWING\s*$/i;
+export const FILM_COLS = {
+	film: {
+		tab: TAB_FILM, number: 0, date: 1, name: 2, detail: 3, vendor: 4, sq_inch: 5, rate: 6, sheet_tentative: 7, inv_no: 8, inv_val: 9, inv_date: 10, entry_date: 11,
+		// films bought from outside: not drawings, not films sent by mail, and not made by anyone who
+		// also makes drawings in this sheet (the in-house operators)
+		inHouse: (at) => (DRAWING_DETAIL.test(s(at('detail')) || '') ? s(at('vendor')) : null),
+		keep: (at, inHouse) => {
+			const who = (s(at('vendor')) || '').toUpperCase();
+			return FILM_DETAIL.test(s(at('detail')) || '') && !!who && who !== 'MAIL' && !inHouse.has(who);
+		},
+	},
+};
+export const TAB_FOIL_WORK = 'Data';
+export const FOIL_WORK_COLS = {
+	po: 0, vendor: 2, job: 5, client: 6, name: 7, sales_person: 8, foil_type: 9, foil_colour: 10, foil_description: 11,
+	quantity: 13, ups: 14, rate: 15, amount: 16, date: 17, delivery_date: 18, inv_no: 20, inv_val: 21, inv_date: 22, entry_date: 23,
+};
+export const CODE_PREFIX = {
+	die: 'DIE', emboss_block: 'EMB', foil_block: 'FOIL', com_die: 'C-DIE', com_emboss: 'C-EMB', com_foil: 'C-FOIL', film: 'FILM', foil_work: 'FJW',
+};
 const EARLIEST = '2019-01-01';
 const INVOICE_BEFORE_ORDER_DAYS = 3;
 const REPEAT_WORDS = /\b(RPT|RP|REPEAT|RE\s*ORDER|REORDER)\b/i;
@@ -212,6 +252,12 @@ export function parseMisNumbers(name) {
 	return [...new Set(out)];
 }
 
+/** A commercial job written in a name: 'JOB NO-9741_...' or 'J07646_...' -> '9741' / 'J07646'. */
+export function jobNoIn(name) {
+	const m = /\bJOB\s*NO[\s.:-]*J?0*(\d{3,5})(?!\d)/i.exec(name) || /^\s*(J\d{4,6})(?=[_\s]|$)/i.exec(name);
+	return m ? m[1].toUpperCase() : null;
+}
+
 export function parseJobCode(name) {
 	const m = /^\s*(\d{3,5}-\d{1,2})(?=_|\s|$)/.exec(name);
 	return m ? m[1] : null;
@@ -277,19 +323,54 @@ const rowHash = (...parts) => createHash('sha1').update(parts.map((p) => (p === 
 
 export function orderCode(toolType, toolNo, repeatNo = 0, dupNo = 0) {
 	let code = `${CODE_PREFIX[toolType]}-${toolNo}`;
+	if (toolType === 'foil_work') throw new Error('foil job work codes carry the PO year: use foilWorkCode');
 	if (repeatNo) code += `-R${repeatNo}`;
 	if (dupNo) code += `-D${dupNo}`;
 	return code;
 }
 
+/** A foil job work PO: 'FJW-25-26-405' (the year is the one printed on the PO). */
+export function foilWorkCode(fy, n, dupNo = 0) {
+	return `FJW-${fy}-${n}${dupNo ? `-D${dupNo}` : ''}`;
+}
+
+/** 'CDC/FOIL-PO/405/25-26', '002/2020-21', 'CDC/2/2022-23' -> { no: 405, fy: '25-26' }; else null. */
+export function parseFoilPo(text) {
+	const m = /(\d+)\s*\/\s*(?:\d{2})?(\d{2})\s*-\s*(?:\d{2})?(\d{2})\s*$/.exec(String(text ?? ''));
+	return m ? { no: Number(m[1]), fy: `${m[2]}-${m[3]}` } : null;
+}
+
+export const KINDS = {
+	packaging: 'Die Block Register - Packaging',
+	commercial: 'Die Block Register - Commercial',
+	film: 'Kongsberg Cutting Register (positive films)',
+	foil_work: 'Foil Order System (foil job work)',
+};
+
+/** Which register a workbook is, from its tabs. */
+export function workbookKind(wb) {
+	if (wb.SheetNames.includes(TAB_FILM)) return 'film';
+	const data = wb.Sheets[TAB_FOIL_WORK];
+	if (data && /^\s*PO\s*NO/i.test(String(data.A1?.v ?? ''))) return 'foil_work';
+	if (wb.SheetNames.includes(COMMERCIAL_COLS.com_emboss.tab)) return 'commercial';
+	return 'packaging';
+}
+
+const LAYOUTS = { packaging: COLS, commercial: COMMERCIAL_COLS, film: FILM_COLS };
+
 /**
- * -> { orders, issues, tabs: {tool_type: {tool_type, tab, rows_read, will_import, warnings, rejected,
- *      max_number, next_number}}, vendorNames: Map(raw -> count) }
+ * -> { kind, orders, issues, tabs: {tool_type: {tool_type, tab, rows_read, will_import, warnings, rejected,
+ *      skipped, max_number, next_number, next_by_fy?}}, vendorNames: Map(raw -> count) }
  */
 export function parseWorkbook(data, today) {
 	const wb = readWorkbook(data);
-	const res = { orders: [], issues: [], tabs: {}, vendorNames: new Map() };
-	for (const [toolType, c] of Object.entries(COLS)) {
+	const kind = workbookKind(wb);
+	const res = { kind, orders: [], issues: [], tabs: {}, vendorNames: new Map() };
+	if (kind === 'foil_work') {
+		parseFoilWork(wb.Sheets[TAB_FOIL_WORK], today, res);
+		return res;
+	}
+	for (const [toolType, c] of Object.entries(LAYOUTS[kind])) {
 		if (!wb.SheetNames.includes(c.tab)) {
 			res.issues.push({ tool_type: toolType, row: 0, severity: 'rejected', reason: `tab '${c.tab}' not found`, order_code: null });
 			res.tabs[toolType] = tabReport(toolType, c.tab);
@@ -302,7 +383,7 @@ export function parseWorkbook(data, today) {
 
 function tabReport(toolType, tab) {
 	return {
-		tool_type: toolType, tab, rows_read: 0, will_import: 0, warnings: 0, rejected: 0, max_number: 0,
+		tool_type: toolType, tab, rows_read: 0, will_import: 0, warnings: 0, rejected: 0, skipped: 0, max_number: 0,
 		get next_number() { return this.max_number + 1; },
 	};
 }
@@ -311,6 +392,14 @@ function parseTab(ws, toolType, c, today, res) {
 	const rep = (res.tabs[toolType] = tabReport(toolType, c.tab));
 	const width = Math.max(...Object.values(c).filter((x) => typeof x === 'number')) + 1;
 	const at = (row, key) => (c[key] === undefined ? null : row[c[key]] ?? null);
+	const byJob = c.job !== undefined; // commercial: the job number has its own column, there are no MIS numbers
+	const inHouse = new Set();
+	if (c.inHouse) {
+		for (const [, row] of sheetRows(ws, width)) {
+			const who = c.inHouse((k) => at(row, k));
+			if (who) inHouse.add(who.toUpperCase());
+		}
+	}
 	const parsed = [];
 	const tabIssues = [];
 	const issue = (row, severity, reason) => tabIssues.push({ tool_type: toolType, row, severity, reason, order_code: null });
@@ -319,6 +408,10 @@ function parseTab(ws, toolType, c, today, res) {
 		const name = s(at(row, 'name'));
 		if (!name) continue; // blank or formula-only rows below the data
 		rep.rows_read += 1;
+		if (c.keep && !c.keep((k) => at(row, k), inHouse)) {
+			rep.skipped += 1;
+			continue;
+		}
 		if (name.toUpperCase().startsWith('TEST')) {
 			issue(rown, 'rejected', `test row '${name}' skipped`);
 			rep.rejected += 1;
@@ -349,8 +442,14 @@ function parseTab(ws, toolType, c, today, res) {
 
 		const [ups, upsText, upsMixed] = cleanUps(at(row, 'ups'));
 		const dimText = s(at(row, 'dimension'));
-		const spec = { attached: (s(at(row, 'attached')) || '').toUpperCase().replace(/ /g, '') || null };
-		if (spec.attached) spec.attached = spec.attached.includes('MFG') ? 'PDF & MFG' : spec.attached;
+		let spec;
+		if (COLS[toolType]) {
+			spec = { attached: (s(at(row, 'attached')) || '').toUpperCase().replace(/ /g, '') || null };
+			if (spec.attached) spec.attached = spec.attached.includes('MFG') ? 'PDF & MFG' : spec.attached;
+		} else {
+			const [sq] = cleanMoney(at(row, 'sq_inch'));
+			spec = { requested_by: s(at(row, 'requested_by')), sq_inch: sq && sq > 0 ? sq : null };
+		}
 		if (toolType === 'die') {
 			const up = (k) => (s(at(row, k)) || '').toUpperCase() || null;
 			Object.assign(spec, {
@@ -379,7 +478,8 @@ function parseTab(ws, toolType, c, today, res) {
 		if (!received) receivedDate = null;
 		parsed.push({
 			tool_type: toolType, row: rown, tool_no: toolNo, repeat_no: 0, dup_no: 0, order_code: '',
-			order_date: orderDate, description: name, mis_numbers: parseMisNumbers(name), job_code: parseJobCode(name),
+			order_date: orderDate, description: name, mis_numbers: byJob ? [] : parseMisNumbers(name),
+			job_code: byJob ? s(at(row, 'job')) : parseJobCode(name) ?? jobNoIn(name),
 			ups, ups_text: upsText, ups_mixed: upsMixed,
 			dimension_mm: toolType === 'die' ? cleanDimension(dimText) : null, dimension_text: dimText,
 			spec, vendor_raw: vendorRaw, plan_date: planDate, received, received_date: receivedDate,
@@ -460,4 +560,94 @@ function numberRepeats(rows, toolType, issues) {
 	}
 	const codeByRow = new Map(rows.map((o) => [o.row, o.order_code]));
 	for (const i of issues) if (i.order_code === null && codeByRow.has(i.row)) i.order_code = codeByRow.get(i.row);
+}
+
+/** A date typed as text, '18/09/2020', as the sheet's date cells read. */
+function typedDate(v) {
+	const m = typeof v === 'string' ? /^\s*(\d{1,2})\/(\d{1,2})\/(\d{4})\s*$/.exec(v) : null;
+	if (!m) return v;
+	const d = new Date(Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1])));
+	return d.getUTCDate() === Number(m[1]) ? new XDate(Number(m[3]), Number(m[2]), Number(m[1])) : v;
+}
+
+/** Foil Order System: one row per PO. Numbers start again each year, so the code carries the PO's year. */
+function parseFoilWork(ws, today, res) {
+	const c = FOIL_WORK_COLS;
+	const toolType = 'foil_work';
+	const rep = (res.tabs[toolType] = tabReport(toolType, TAB_FOIL_WORK));
+	rep.max_by_fy = {};
+	const width = Math.max(...Object.values(c)) + 1;
+	const issue = (row, severity, reason, code = null) => res.issues.push({ tool_type: toolType, row, severity, reason, order_code: code });
+	const seen = new Map();
+	for (const [rown, row] of sheetRows(ws, width)) {
+		const at = (k) => row[c[k]] ?? null;
+		const name = s(at('name'));
+		const poText = s(at('po'));
+		if (!name && !poText) continue;
+		rep.rows_read += 1;
+		const issues = [];
+		const [orderDate, why] = cleanDate(typedDate(at('date')), today);
+		if (why) issues.push(`order ${why}; imported with a blank date`);
+		const po = parseFoilPo(poText);
+		const fy = po?.fy || financialYear(orderDate);
+		let code;
+		if (po) {
+			const k = foilWorkCode(fy, po.no);
+			const n = (seen.get(k) || 0) + 1;
+			seen.set(k, n);
+			code = foilWorkCode(fy, po.no, n > 1 ? n : 0);
+			if (n > 1) issues.push(`PO ${poText} appears again; imported as duplicate D${n}`);
+			if (orderDate) {
+				const ofy = financialYear(orderDate);
+				rep.max_by_fy[ofy] = Math.max(rep.max_by_fy[ofy] || 0, po.no);
+			}
+			rep.max_number = Math.max(rep.max_number, po.no);
+		} else {
+			code = `FJW-X-${rowHash(orderDate, name, rown)}`;
+			issues.push(poText ? `PO number '${poText}' not read` : 'no PO number');
+		}
+		const num = (k) => cleanMoney(at(k))[0];
+		const [deliveryDate] = cleanDate(at('delivery_date'), plusYear(today));
+		const [invVal] = cleanMoney(at('inv_val'));
+		const [invDate] = cleanDate(at('inv_date'), today);
+		// the old rows repeat the PO serial in the bill column with no amount or date: not a bill
+		const invNo = s(at('inv_no')) && (invVal !== null || invDate) ? s(at('inv_no')) : null;
+		const quantity = num('quantity');
+		const ups = num('ups');
+		const rate = num('rate');
+		const amount = num('amount');
+		const vendorRaw = s(at('vendor'));
+		if (vendorRaw) res.vendorNames.set(vendorRaw, (res.vendorNames.get(vendorRaw) || 0) + 1);
+		res.orders.push({
+			tool_type: toolType, row: rown, tool_no: po ? po.no : null, repeat_no: 0, dup_no: 0, order_code: code,
+			order_date: orderDate, description: name || poText, mis_numbers: [], job_code: s(at('job')),
+			ups: ups ? Math.trunc(ups) : null, ups_text: null, ups_mixed: false, dimension_mm: null, dimension_text: null,
+			spec: {
+				sales_person: s(at('sales_person')), foil_type: s(at('foil_type')), foil_colour: s(at('foil_colour')),
+				foil_description: s(at('foil_description')), quantity, rate, delivery_date: deliveryDate,
+			},
+			vendor_raw: vendorRaw, plan_date: deliveryDate, received: false, received_date: null,
+			inv_no: invNo, inv_val: invNo ? invVal : null, inv_date: invNo ? invDate : null,
+			legacy_data: { row: rown, po_no: poText, entry_date: s(at('entry_date')), amount },
+			number_text: poText,
+			extra: { client: s(at('client')), po_no: poText, po_fy: fy, estimate: foilWorkEstimate(quantity, ups, rate, amount) },
+		});
+		for (const msg of issues) issue(rown, 'warning', msg, code);
+	}
+	rep.will_import = res.orders.length;
+	rep.warnings = new Set(res.issues.filter((i) => i.severity === 'warning').map((i) => i.row)).size;
+}
+
+/** The agreed amount of a foil job work PO: quantity x ups x rate per impression. */
+export function foilWorkEstimate(quantity, ups, rate, amount = null) {
+	const q = Number(quantity);
+	const u = Number(ups || 1);
+	const r = Number(rate);
+	if (!(q > 0) || !(r > 0)) return { lines: [], total: amount ?? null, available: amount !== null && amount !== undefined, warnings: [] };
+	const qty = q * u;
+	const total = money(qty * r);
+	return {
+		lines: [{ code: 'foil_work', label: 'Foil stamping', qty, unit: 'impression', rate: r, amount: total }],
+		total, available: true, warnings: [],
+	};
 }

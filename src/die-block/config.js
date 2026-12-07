@@ -25,14 +25,29 @@
  * Tokens are signed with the backend's JWT_SECRET.
  */
 
-export const TOOL_TYPES = ['die', 'emboss_block', 'foil_block'];
-export const TOOL_LABELS = { die: 'Cutting die', emboss_block: 'Emboss block', foil_block: 'Foil block' };
+/**
+ * Order types. The packaging ones (die, emboss_block, foil_block) are measured
+ * from the PDF. The commercial ones and positive films are priced per square
+ * inch. Foil job work is a PO for foil stamping at an agreed rate per piece.
+ * Each type is its own number series.
+ */
+export const PACKAGING_TYPES = ['die', 'emboss_block', 'foil_block'];
+export const SQ_INCH_TYPES = ['com_die', 'com_emboss', 'com_foil', 'film'];
+export const TOOL_TYPES = [...PACKAGING_TYPES, ...SQ_INCH_TYPES, 'foil_work'];
+export const TOOL_LABELS = {
+	die: 'Cutting die', emboss_block: 'Emboss block', foil_block: 'Foil block',
+	com_die: 'Commercial die', com_emboss: 'Commercial emboss block', com_foil: 'Commercial foil block',
+	film: 'Positive film', foil_work: 'Foil job work',
+};
+/** Types whose bills are checked against the order's own agreed amount, not a rate card. */
+export const NO_RATE_CARD_TYPES = new Set(['foil_work']);
 export const ROLES = ['prepress', 'coordinator', 'admin'];
 
 export const FORMULA_DIE = 'die_rule_length';
 export const FORMULA_BLOCK = 'block_piece_area';
 export const FORMULA_PLATE = 'plate_extent';
-export const FORMULAS = [FORMULA_DIE, FORMULA_BLOCK, FORMULA_PLATE];
+export const FORMULA_SQ_INCH = 'per_sq_inch';
+export const FORMULAS = [FORMULA_DIE, FORMULA_BLOCK, FORMULA_PLATE, FORMULA_SQ_INCH];
 
 export function mongoUri() {
 	return process.env.MONGODB_URI_dieBlock || process.env.MONGODB_URI_DIEBLOCK || process.env.MONGODB_URI || '';

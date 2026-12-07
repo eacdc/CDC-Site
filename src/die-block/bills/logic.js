@@ -6,16 +6,17 @@
  * the spec says "off by more than Rs 1".
  */
 
-import { FORMULA_BLOCK, FORMULA_DIE, FORMULA_PLATE } from '../config.js';
+import { FORMULA_BLOCK, FORMULA_DIE, FORMULA_PLATE, FORMULA_SQ_INCH, NO_RATE_CARD_TYPES } from '../config.js';
 import { money } from '../money.js';
 import { pyRound } from '../measure/round.js';
-import { financialYear } from '../initialise/parse.js';
+import { financialYear, parseFoilPo } from '../initialise/parse.js';
 
 const ONE_RUPEE = 1.0;
 export const ESTIMATED = {
 	[FORMULA_DIE]: new Set(['rule', 'perforation', 'corner_clips', 'plywood']),
 	[FORMULA_BLOCK]: new Set(['block']),
 	[FORMULA_PLATE]: new Set(['male', 'female']),
+	[FORMULA_SQ_INCH]: new Set(['sq_inch']),
 };
 export const CHECK_LABELS = {
 	no_rate_card: 'Vendor has a rate card',
@@ -154,7 +155,7 @@ export function classify(label, card, nItems) {
 
 export function cardRate(card, code) {
 	const r = card.rates || {};
-	const byCode = { rule: 'rule_per_in', perforation: 'perforation_per_in', corner_clips: 'corner_clips_per_die', plywood: 'plywood_per_sqft', block: 'per_sqcm', male: 'male_per_sqcm', female: 'female_per_sqcm' };
+	const byCode = { rule: 'rule_per_in', perforation: 'perforation_per_in', corner_clips: 'corner_clips_per_die', plywood: 'plywood_per_sqft', block: 'per_sqcm', male: 'male_per_sqcm', female: 'female_per_sqcm', sq_inch: 'per_sq_inch' };
 	if (byCode[code] && r[byCode[code]] !== undefined) return Number(r[byCode[code]]);
 	for (const s of card.special_items || []) if (String(s.label).toLowerCase() === String(code || '').toLowerCase()) return Number(s.rate);
 	return null;
@@ -214,13 +215,22 @@ export function splitPlateLines(inv, card) {
 
 // ---------- mapping ----------
 
+/** Order codes on a bill: DIE-12, EMB-3-R1, C-DIE-2562, FILM-6160, FJW-25-26-405. */
+const CODE_RX = /(?<![A-Z0-9-])(?:(?:C-)?(?:DIE|EMB|FOIL)-\d+(?:-R\d+)?|FILM-\d+|FJW-\d{2}-\d{2}-\d+)(?!\d)/g;
+
 function hints(desc) {
 	const up = desc.toUpperCase();
+	const noYears = up.replace(/\/\s*(?:\d{2})?\d{2}\s*-\s*\d{2}(?!\d)/g, ' '); // 'PO/405/25-26' -> 'PO/405'
 	return {
-		codes: new Set(up.match(/\b(?:DIE|EMB|FOIL)-\d+(?:-R\d+)?\b/g) || []),
-		dies: new Set([...up.matchAll(/\bDIE[\s_-]*(\d{1,5})(?!\d)/g)].map((m) => Number(m[1]))),
-		pos: [...up.matchAll(/PO\s*(?:NO)?[\s.:-]*([\d][\d\s/&,]*)/g)].flatMap((m) => m[1].split(/[\s/&,]+/).filter(Boolean)),
-		jobs: new Set([...up.matchAll(/(?<![\d.])(\d{4})(?:-\d)?(?![\d.])/g)].map((m) => m[1])),
+		codes: new Set(up.match(CODE_RX) || []),
+		dies: new Set([...up.matchAll(/\bDIE[\s_-]*(?:NO[\s.:-]*)?(\d{1,5})(?!\d)/g)].map((m) => Number(m[1]))),
+		pos: [...noYears.matchAll(/PO\s*(?:NO)?[\s.:/-]*([\d][\d\s/&,]*)/g)].flatMap((m) => m[1].split(/[\s/&,]+/).filter(Boolean)),
+		jobs: new Set([
+			...[...up.matchAll(/(?<![\d.])(\d{4})(?:-\d)?(?![\d.])/g)].map((m) => m[1]),
+			// commercial: 'J07646', 'JOB NO-7646'
+			...[...up.matchAll(/(?<![A-Z0-9])J0*(\d{3,5})(?!\d)/g)].map((m) => m[1]),
+			...[...up.matchAll(/JOB\s*NO[\s.:-]*J?0*(\d{3,5})(?!\d)/g)].map((m) => m[1]),
+		]),
 		mis: new Set([...up.matchAll(/(?<!\d)(\d{5})(?!\d)/g)].map((m) => m[1])),
 	};
 }
@@ -231,15 +241,20 @@ function jobBase(o) {
 		const m = /^\s*(\d{4})(?:-\d)?/.exec(s);
 		if (m) out.add(m[1]);
 	}
+	const j = /^\s*(?:J0*|JOB\s*NO[\s.:-]*J?0*)?(\d{3,5})(?:_\d{2}_\d{2})?\s*$/i.exec(o.job_code || '');
+	if (j) out.add(j[1]);
 	return out;
 }
+
+/** A PO number as the order carries it: 'CDC/FOIL-PO/405/25-26' -> '405', '0042' -> '42'. */
+const poNumber = (p) => String(parseFoilPo(p)?.no ?? p.replace(/^0+/, ''));
 
 const stripZeros = (p) => p.replace(/^0+/, '');
 const intersects = (a, b) => [...a].some((x) => b.has(x));
 
 /** Fill each line's order_id / options. Never chooses silently between several orders of one number. */
 export function proposeMapping(inv, candidates) {
-	const headerPos = new Set((inv.po_numbers || []).map(stripZeros));
+	const headerPos = new Set((inv.po_numbers || []).map(poNumber));
 	const invDate = inv.invoice_date || '9999-12-31';
 	const used = new Set(inv.lines.filter((ln) => ln.order_id).map((ln) => String(ln.order_id)));
 	for (const ln of inv.lines) {
@@ -251,7 +266,7 @@ export function proposeMapping(inv, candidates) {
 		const tiers = [
 			candidates.filter((o) => hh.codes.has(o.order_code)),
 			candidates.filter((o) => linePos.size === 1 && linePos.has(String(o.tool_no))),
-			candidates.filter((o) => o.tool_type === 'die' && hh.dies.has(o.tool_no)),
+			candidates.filter((o) => (o.tool_type === 'die' || o.tool_type === 'com_die') && hh.dies.has(o.tool_no)),
 			candidates.filter((o) => intersects(hh.jobs, jobBase(o))),
 			candidates.filter((o) => intersects(hh.mis, new Set(o.mis_numbers || []))),
 			candidates.filter((o) => inv.lines.length === 1 && headerPos.size === 1 && headerPos.has(String(o.tool_no))),
@@ -337,7 +352,7 @@ export function runChecks(inv, vendor, cards, orders, otherInvoices, settings) {
 	// no_rate_card (per tool type on the bill)
 	let types = [...new Set(inv.lines.map((ln) => orderOf(ln)?.tool_type).filter(Boolean))].sort();
 	if (!types.length) types = Object.keys(cards).sort();
-	for (const t of types) {
+	for (const t of types.filter((x) => !NO_RATE_CARD_TYPES.has(x))) {
 		const ok = cards[t] !== null && cards[t] !== undefined;
 		checks.push(check('no_rate_card', ok, ok ? '' : `No rate card for ${t.replace(/_/g, ' ')} from this vendor on ${invDate}. An admin must post one before this bill can be processed.`));
 	}
@@ -378,7 +393,7 @@ export function runChecks(inv, vendor, cards, orders, otherInvoices, settings) {
 			ln.tentative = tentative;
 			if (tentative === null) {
 				ln.variance_pct = null;
-				checks.push(check('no_estimate', false, `${o.order_code} has no tentative value (no PDF was measured, for example an order from the old register).`, i));
+				checks.push(check('no_estimate', false, `${o.order_code} has no tentative value (no size or amount on the order, for example an order from an old register).`, i));
 			} else {
 				checks.push(check('no_estimate', true, '', i));
 				const billed = ln.line_total || 0;

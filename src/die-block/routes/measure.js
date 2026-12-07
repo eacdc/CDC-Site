@@ -7,7 +7,7 @@ import { requireRole } from '../auth.js';
 import { saveFile } from '../files.js';
 import { measureInWorker } from '../measure/worker.js';
 import { estimate } from '../estimate.js';
-import { TOOL_TYPES } from '../config.js';
+import { PACKAGING_TYPES } from '../config.js';
 import { upload, rateCardFor } from './core.js';
 import { parse, z, isoDate } from '../validate.js';
 
@@ -15,7 +15,7 @@ const router = Router();
 
 router.post('/measure', requireRole('prepress'), upload.single('file'), h(async (req, res) => {
 	const toolType = String(req.body?.tool_type || '');
-	if (!TOOL_TYPES.includes(toolType)) throw new ApiError(422, 'Unknown tool type');
+	if (!PACKAGING_TYPES.includes(toolType)) throw new ApiError(422, 'Only dies and packaging blocks are measured from the PDF');
 	if (!req.file) throw new ApiError(422, 'file: required');
 	let out;
 	try {

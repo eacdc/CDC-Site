@@ -3,7 +3,7 @@
  * Pure functions. Amounts in rupees, before GST and before bill-level charges.
  */
 
-import { FORMULA_DIE, FORMULA_BLOCK, FORMULA_PLATE } from './config.js';
+import { FORMULA_DIE, FORMULA_BLOCK, FORMULA_PLATE, FORMULA_SQ_INCH } from './config.js';
 import { money, roundHalfUp, roundToHalf, sumMoney } from './money.js';
 
 /** '1040X725', '1040 x 724 mm' -> '1040X724 MM'; '940X625MM' -> '940X625 MM'. */
@@ -72,10 +72,23 @@ export function estimatePlate(card, widthCm, heightCm) {
 	return result(lines, [], { size_cm: { w, h: hgt } });
 }
 
+/** Commercial dies and blocks, positive films: square inches x the rate, never below the card's minimum. */
+export function estimateSqInch(card, sqIn) {
+	const r = card.rates;
+	const lines = [line('sq_inch', 'Area', Number(sqIn), 'sq inch', r.per_sq_inch)];
+	const warnings = [];
+	const min = Number(r.minimum || 0);
+	if (min && lines[0].amount < min) {
+		lines[0] = { ...lines[0], amount: money(min) };
+		warnings.push(`Below the minimum charge: ${min}.`);
+	}
+	return result(lines, warnings);
+}
+
 /**
  * Estimate from a rate card and the order's (corrected) figures.
  * die: total_in, perforation_in, wood_size; foil_block: width_cm, height_cm, pieces;
- * emboss_block: width_cm, height_cm.
+ * emboss_block: width_cm, height_cm; per-square-inch types: sq_inch.
  */
 export function estimate(card, toolType, m) {
 	if (!card) return { lines: [], total: null, available: false, warnings: ['The vendor has no rate card for this tool type.'] };
@@ -87,6 +100,7 @@ export function estimate(card, toolType, m) {
 		if (card.formula === FORMULA_DIE) return estimateDie(card, need('total_in'), m.perforation_in || 0, m.wood_size);
 		if (card.formula === FORMULA_BLOCK) return estimateBlock(card, need('width_cm'), need('height_cm'), m.pieces || 1);
 		if (card.formula === FORMULA_PLATE) return estimatePlate(card, need('width_cm'), need('height_cm'));
+		if (card.formula === FORMULA_SQ_INCH) return estimateSqInch(card, need('sq_inch'));
 	} catch (e) {
 		if (e instanceof MissingFigure) return { lines: [], total: null, available: false, warnings: [`Measurement incomplete: '${e.field}'`] };
 		throw e;

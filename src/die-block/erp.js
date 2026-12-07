@@ -39,10 +39,23 @@ export function previousFyear(fy) {
 	return `${s}-${s + 1}`;
 }
 
-/** '1234-1' -> { no: 1234, content: 1 }; anything else -> null. */
+/**
+ * '1234-1' -> { no: 1234, content: 1 }; the ERP's own job card number
+ * 'J01234_26_27' -> { no: 1234, content: null, fyear: '2026-2027' }; anything else -> null.
+ */
 export function parseJobCode(code) {
-	const m = /^\s*J?0*(\d{1,6})(?:[-_ /](\d{1,2}))?\s*$/i.exec(String(code ?? ''));
+	const text = String(code ?? '');
+	const full = /^\s*J0*(\d{1,6})_(\d{2})_(\d{2})\s*$/i.exec(text);
+	if (full) return { no: Number(full[1]), content: null, fyear: `20${full[2]}-20${full[3]}` };
+	const m = /^\s*J?0*(\d{1,6})(?:[-_ /](\d{1,2}))?\s*$/i.exec(text);
 	return m ? { no: Number(m[1]), content: m[2] ? Number(m[2]) : null } : null;
+}
+
+/** The job card keys to look a job code up by: its own year, else the order's year and the one before. */
+export function jobKeys(code, date) {
+	if (code.fyear) return [`${code.no}|${code.fyear}`];
+	const fy = fyearOf(date);
+	return [`${code.no}|${fy}`, `${code.no}|${previousFyear(fy)}`];
 }
 
 /**
@@ -132,8 +145,7 @@ export function matchOrder(order, byNumber, byMis) {
 
 	const jobs = [];
 	if (code) {
-		const fy = fyearOf(date);
-		const hit = byNumber.get(`${code.no}|${fy}`) || byNumber.get(`${code.no}|${previousFyear(fy)}`);
+		const hit = jobKeys(code, date).map((k) => byNumber.get(k)).find(Boolean);
 		if (hit) jobs.push(jobView(hit, 'job_code'));
 	}
 	let productJobs = 0;
@@ -157,11 +169,7 @@ export async function linkOrders(orders) {
 		if (!o.order_date || o.order_date < ERP_START) continue;
 		const w = (want[o.plant || 'kolkata'] ||= { keys: new Set(), mis: new Set() });
 		const code = parseJobCode(o.job_code);
-		if (code) {
-			const fy = fyearOf(o.order_date);
-			w.keys.add(`${code.no}|${fy}`);
-			w.keys.add(`${code.no}|${previousFyear(fy)}`);
-		}
+		if (code) for (const k of jobKeys(code, o.order_date)) w.keys.add(k);
 		for (const m of misNumbersOf(o)) w.mis.add(m);
 	}
 	const found = {};
@@ -210,8 +218,7 @@ export async function lookupJobs({ plant = 'kolkata', code, mis, date }) {
 	if (code) {
 		const c = parseJobCode(code);
 		if (!c) return [];
-		const fy = fyearOf(d);
-		const rows = await src.jobsByNumber(plant, [`${c.no}|${fy}`, `${c.no}|${previousFyear(fy)}`]);
+		const rows = await src.jobsByNumber(plant, jobKeys(c, d));
 		return rows.sort((a, b) => String(b.job_date).localeCompare(String(a.job_date))).map((j) => jobView(j, 'job_code'));
 	}
 	const list = misNumbersOf({ mis_numbers: String(mis || '').split(/[,\s&/]+/) });

@@ -7,6 +7,11 @@
  * value is always worked out here, from the measurement stored when the PDF was
  * uploaded, the figures the user confirmed, and the vendor's rate card in force
  * on the order date.
+ *
+ * Commercial dies and blocks and positive films are priced per square inch
+ * (the PDF is optional). Foil job work is a PO for foil stamping at a rate per
+ * impression agreed on the order; its PO numbers start again each financial
+ * year (CDC/FOIL-PO/406/26-27, code FJW-26-27-406).
  */
 
 import { Router } from 'express';
@@ -15,7 +20,8 @@ import { h, ApiError } from '../errors.js';
 import { audit } from '../audit.js';
 import { requireRole } from '../auth.js';
 import { estimate, normaliseWoodSize } from '../estimate.js';
-import { orderCode, todayIST } from '../initialise/parse.js';
+import { orderCode, todayIST, foilWorkCode, foilWorkEstimate, financialYear } from '../initialise/parse.js';
+import { TOOL_TYPES, PACKAGING_TYPES, SQ_INCH_TYPES } from '../config.js';
 import { rateCardFor } from './core.js';
 import { nextRepeatNo, orderStatus } from './orders.js';
 import { generatePo, poChanged } from '../po.js';
@@ -29,13 +35,16 @@ const SPEC_KEYS = {
 	die: ['board', 'machine', 'wood_size', 'pertinax', 'nick', 'emboss', 'attached'],
 	emboss_block: ['attached', 'width_cm', 'height_cm'],
 	foil_block: ['attached', 'width_cm', 'height_cm', 'pieces', 'thickness', 'metal'],
+	...Object.fromEntries(SQ_INCH_TYPES.map((t) => [t, ['requested_by', 'sq_inch']])),
+	foil_work: ['sales_person', 'foil_type', 'foil_colour', 'foil_description', 'quantity', 'rate', 'delivery_date'],
 };
-const NUMERIC_SPEC = new Set(['width_cm', 'height_cm', 'pieces']);
+const NUMERIC_SPEC = new Set(['width_cm', 'height_cm', 'pieces', 'sq_inch', 'quantity', 'rate']);
+const isPackaging = (t) => PACKAGING_TYPES.includes(t);
 
 const blankToNull = z.string().nullish().transform((v) => (v || '').trim() || null);
 
 const OrderIn = z.object({
-	tool_type: z.enum(['die', 'emboss_block', 'foil_block']),
+	tool_type: z.enum(TOOL_TYPES),
 	repeat_of: z.number().int().nullish(), // die number being repeated (dies only)
 	tool_no: z.number().int().min(1).nullish(),
 	number_edited: z.boolean().default(false), // prepress typed a number instead of taking the proposed one
@@ -88,6 +97,11 @@ export function cleanSpec(toolType, spec) {
 		out[k] = v === undefined ? null : v;
 	}
 	if (out.wood_size) out.wood_size = normaliseWoodSize(out.wood_size);
+	if (toolType === 'foil_work') {
+		if (!(out.quantity > 0)) throw new ApiError(422, 'Quantity: required');
+		if (!(out.rate > 0)) throw new ApiError(422, 'Rate per impression: required');
+		if (out.delivery_date && !/^\d{4}-\d{2}-\d{2}$/.test(out.delivery_date)) throw new ApiError(422, 'Delivery date: expected YYYY-MM-DD');
+	}
 	return out;
 }
 
@@ -111,7 +125,14 @@ export async function buildMeasurementAndEstimate(body, spec, pdf) {
 	let used;
 	let figures;
 	let keys;
-	if (body.tool_type === 'die') {
+	if (body.tool_type === 'foil_work') {
+		return { measurement: null, est: { ...foilWorkEstimate(spec.quantity, body.ups || 1, spec.rate), rate_card_id: null } };
+	}
+	if (SQ_INCH_TYPES.includes(body.tool_type)) {
+		used = { sq_inch: spec.sq_inch };
+		figures = { ...used };
+		keys = ['sq_inch'];
+	} else if (body.tool_type === 'die') {
 		used = { total_in: num(body.figures.total_in, 'Total rule'), perforation_in: num(body.figures.perforation_in, 'Perforation') || 0 };
 		if (used.total_in !== null && used.perforation_in > used.total_in) throw new ApiError(422, 'Perforation cannot be more than the total rule length');
 		figures = { ...used, wood_size: spec.wood_size };
@@ -152,6 +173,16 @@ function fields(body, spec, measurement, est, pdf, extras) {
 		spec, measurement, estimate: est,
 		'files.main_pdf': pdf ? pdf._id : null, 'files.extra': extras.map((f) => f._id),
 	};
+}
+
+/** Foil job work: the next PO number of the order date's financial year. */
+async function takeFoilWorkNumber(body) {
+	const fy = financialYear(body.order_date);
+	const orders = db().collection('orders');
+	for (;;) {
+		const n = await nextNumber(`foil_work:${fy}`);
+		if (!(await orders.findOne({ order_code: foilWorkCode(fy, n) }, { projection: { _id: 1 } }))) return [fy, n];
+	}
 }
 
 async function takeNumber(body) {
@@ -219,7 +250,8 @@ router.post('/orders', prepress, h(async (req, res) => {
 	const body = parse(OrderIn, req.body);
 	await vendorFor(body.vendor_id);
 	const pdf = await fileFor(body.main_pdf, ['keyline', 'artwork'], 'The uploaded PDF');
-	if (!pdf) throw new ApiError(422, 'Upload the main PDF before saving');
+	if (!pdf && isPackaging(body.tool_type)) throw new ApiError(422, 'Upload the main PDF before saving');
+	if (body.repeat_of !== null && body.repeat_of !== undefined && body.tool_type !== 'die') throw new ApiError(422, 'Only dies are ordered as repeats');
 	const extras = [];
 	for (const x of body.extra_files) extras.push(await fileFor(x, ['extra', 'keyline', 'artwork'], 'Extra file'));
 	const spec = cleanSpec(body.tool_type, body.spec);
@@ -227,8 +259,19 @@ router.post('/orders', prepress, h(async (req, res) => {
 	const orders = db().collection('orders');
 
 	for (let attempt = 0; attempt < 5; attempt++) {
-		const [toolNo, repeatNo] = await takeNumber(body);
-		const code = orderCode(body.tool_type, toolNo, repeatNo);
+		let toolNo;
+		let repeatNo = 0;
+		let code;
+		let po = null;
+		if (body.tool_type === 'foil_work') {
+			const [fy, n] = await takeFoilWorkNumber(body);
+			toolNo = n;
+			code = foilWorkCode(fy, n);
+			po = { po_no: `CDC/FOIL-PO/${n}/${fy}`, po_fy: fy };
+		} else {
+			[toolNo, repeatNo] = await takeNumber(body);
+			code = orderCode(body.tool_type, toolNo, repeatNo);
+		}
 		if (await orders.findOne({ order_code: code }, { projection: { _id: 1 } })) {
 			if ((body.repeat_of === null || body.repeat_of === undefined) && body.number_edited) throw new ApiError(409, `${code} already exists`);
 			continue;
@@ -242,6 +285,7 @@ router.post('/orders', prepress, h(async (req, res) => {
 			files: { main_pdf: flat['files.main_pdf'], extra: flat['files.extra'], po_versions: [] },
 			received: false, received_date: null, billing_status: 'unbilled', invoice_id: null, invoice_line_value: null,
 			cancelled: false, cancel_reason: null, legacy: false, created_by: req.user._id, created_at: now, updated_at: now,
+			...(po || {}),
 		});
 		try {
 			doc._id = (await orders.insertOne(doc)).insertedId;
@@ -269,7 +313,7 @@ router.put('/orders/:id', prepress, h(async (req, res) => {
 	if (body.tool_type !== o.tool_type) throw new ApiError(422, 'The tool type of an order cannot be changed');
 	await vendorFor(body.vendor_id);
 	const pdf = await fileFor(body.main_pdf, ['keyline', 'artwork'], 'The uploaded PDF');
-	if (!pdf && !o.legacy) throw new ApiError(422, 'The main PDF is required');
+	if (!pdf && !o.legacy && isPackaging(o.tool_type)) throw new ApiError(422, 'The main PDF is required');
 	const extras = [];
 	for (const x of body.extra_files) extras.push(await fileFor(x, ['extra', 'keyline', 'artwork'], 'Extra file'));
 	const spec = cleanSpec(body.tool_type, body.spec);
@@ -277,7 +321,7 @@ router.put('/orders/:id', prepress, h(async (req, res) => {
 	const upd = fields(body, spec, measurement, est, pdf, extras);
 	if (o.legacy && !pdf) {
 		delete upd['files.main_pdf'];
-		if (!Object.keys(body.figures).length && !['width_cm', 'height_cm'].some((k) => spec[k])) {
+		if (isPackaging(o.tool_type) && !Object.keys(body.figures).length && !['width_cm', 'height_cm'].some((k) => spec[k])) {
 			delete upd.measurement;
 			delete upd.estimate;
 		}
@@ -285,6 +329,7 @@ router.put('/orders/:id', prepress, h(async (req, res) => {
 
 	// changing the number: only a first order whose number no other order shares
 	if (body.tool_no && body.tool_no !== o.tool_no) {
+		if (o.tool_type === 'foil_work') throw new ApiError(422, 'The PO number of foil job work cannot be changed');
 		if (o.repeat_no || o.dup_no) throw new ApiError(422, 'A repeat keeps the number of the die it repeats');
 		if (await orders.findOne({ tool_type: o.tool_type, tool_no: o.tool_no, _id: { $ne: o._id } }, { projection: { _id: 1 } })) {
 			throw new ApiError(422, 'Other orders use this number, so it cannot be changed');
