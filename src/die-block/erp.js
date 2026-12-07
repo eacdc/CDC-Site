@@ -115,6 +115,16 @@ async function sqlSource() {
 			WHERE ${where}`, keys),
 		jobsByMis: (plant, mis) => run(plant, `SELECT ${cols} FROM JobBookingJobCard J
 			WHERE ${where} AND J.RefProductMasterCode IN (SELECT value FROM STRING_SPLIT(@list, ','))`, mis),
+		/** The ERP's clients (ledgers under Sundry Debtors). */
+		clients: (plant) => run(plant, `SELECT DISTINCT LTRIM(RTRIM(L.LedgerName)) AS name FROM LedgerMaster L
+			WHERE L.LedgerGroupID = 1 AND L.CompanyID = ${COMPANY_ID} AND ISNULL(L.IsDeletedTransaction, 0) = 0 AND ISNULL(L.LedgerName, '') <> ''
+				AND '1' IN (SELECT value FROM STRING_SPLIT(@list, ','))`, ['1']),
+		/** The products of a client (by its ledger name), newest first, with their MIS numbers. */
+		productsOf: (plant, client) => run(plant, `SELECT TOP 1000 LTRIM(RTRIM(P.JobName)) AS name, P.RefProductMasterCode AS mis
+			FROM ProductMaster P JOIN LedgerMaster L ON L.LedgerID = P.LedgerID
+			WHERE P.CompanyID = ${COMPANY_ID} AND ISNULL(P.IsDeletedTransaction, 0) = 0 AND ISNULL(P.JobName, '') <> ''
+				AND LTRIM(RTRIM(L.LedgerName)) = (SELECT TOP 1 value FROM STRING_SPLIT(@list, CHAR(31)))
+			ORDER BY P.ProductMasterID DESC`, [client]),
 		/** Open sales order lines of these products that have no job card yet. */
 		salesOrdersByMis: (plant, mis) => run(plant, `SELECT D.OrderBookingDetailsID AS id, D.SalesOrderNo AS so_no,
 				CONVERT(char(10), D.OrderBookingDate, 23) AS so_date, L.LedgerName AS client, D.JobName AS job_name,
@@ -246,6 +256,69 @@ export async function linkAndStore(orders) {
 	const ops = orders.map((o, i) => ({ updateOne: { filter: { _id: o._id }, update: { $set: { erp: { ...results[i], checked_at: now } } } } }));
 	if (ops.length) await db().collection('orders').bulkWrite(ops, { ordered: false });
 	return results;
+}
+
+const CLIENTS_FOR_MS = 10 * 60 * 1000;
+const clientCache = new Map(); // plant -> { at, names }
+
+/**
+ * Clients for the order form's list: the ERP's clients and the names already
+ * written on orders (a client new to the ERP is typed once and then offered).
+ * The ERP part is kept for ten minutes. An unreachable ERP leaves the portal's names.
+ */
+export async function clientList(plant = 'kolkata') {
+	const fromOrders = await db().collection('orders').distinct('client', { client: { $nin: [null, ''] } });
+	let erpNames = [];
+	try {
+		const hit = clientCache.get(plant);
+		if (hit && Date.now() - hit.at < CLIENTS_FOR_MS) erpNames = hit.names;
+		else {
+			const src = await erp();
+			erpNames = src.clients ? (await src.clients(plant)).map((x) => x.name) : [];
+			clientCache.set(plant, { at: Date.now(), names: erpNames });
+		}
+	} catch {
+		erpNames = [];
+	}
+	const seen = new Map();
+	for (const n of [...erpNames, ...fromOrders]) {
+		const name = String(n || '').trim().replace(/\s+/g, ' ');
+		if (name && !seen.has(name.toLowerCase())) seen.set(name.toLowerCase(), name);
+	}
+	return [...seen.values()].sort((a, b) => a.localeCompare(b));
+}
+
+/** For tests: forget the cached client list. */
+export function clearClientCache() {
+	clientCache.clear();
+}
+
+/** A client's products: the ERP's (with MIS numbers) and the product names already written on that client's orders. */
+export async function productList(plant = 'kolkata', client) {
+	const name = String(client || '').trim();
+	if (!name) return [];
+	const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+	const rx = new RegExp(`^\\s*${escaped}\\s*$`, 'i');
+	const fromOrders = await db().collection('orders').aggregate([
+		{ $match: { client: rx, product: { $nin: [null, ''] } } },
+		{ $sort: { order_date: -1 } },
+		{ $group: { _id: { $toUpper: '$product' }, name: { $first: '$product' }, mis: { $first: { $arrayElemAt: ['$mis_numbers', 0] } } } },
+		{ $limit: 500 },
+	]).toArray();
+	let erpRows = [];
+	try {
+		const src = await erp();
+		erpRows = src.productsOf ? await src.productsOf(plant, name) : [];
+	} catch {
+		erpRows = [];
+	}
+	const seen = new Map();
+	for (const p of [...erpRows.map((x) => ({ name: x.name, mis: x.mis, source: 'erp' })), ...fromOrders.map((x) => ({ name: x.name, mis: x.mis, source: 'portal' }))]) {
+		const n = String(p.name || '').trim().replace(/\s+/g, ' ');
+		const mis = p.mis && /^\d{3,}$/.test(String(p.mis).trim()) ? String(p.mis).trim() : null;
+		if (n && !seen.has(n.toLowerCase())) seen.set(n.toLowerCase(), { name: n, mis, source: p.source });
+	}
+	return [...seen.values()];
 }
 
 /** Job cards for the order form: by job code (in the financial year of the date) or by MIS number. */

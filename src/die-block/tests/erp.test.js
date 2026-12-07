@@ -4,7 +4,7 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { startPortal, fakeErp } from './helpers.js';
 import { dieBody, makeUser } from './order-helpers.js';
-import { fyearOf, parseJobCode, misNumbersOf, matchOrder } from '../erp.js';
+import { fyearOf, parseJobCode, misNumbersOf, matchOrder, clearClientCache } from '../erp.js';
 
 let t;
 before(async () => { t = await startPortal(); });
@@ -149,4 +149,24 @@ test('a sales order whose job card is not made yet', async () => {
 	assert.deepEqual(found.map((j) => [j.job_no, j.status]), [['SL00009_26_27', 'sales_order'], ['J00100_26_27', 'open']]);
 	const rep = (await c.get('/reports/erp_unmatched')).body;
 	assert.equal(rep.rows[0].reason, 'Sales order booked, job card not made yet');
+});
+
+test('the client list and a client\'s products for the order form', async () => {
+	const c = t.client();
+	await c.login();
+	fakeErp.clientNames = ['Sample Client', 'Other Client'];
+	fakeErp.products = [{ client: 'Sample Client', name: 'SAMPLE CARTON', mis: '50808' }, { client: 'Sample Client', name: 'SAMPLE TRAY', mis: '-' }];
+	await c.post('/orders', await dieBody(c, { client: 'New Client Typed', product: 'NEW BOX', mis_numbers: ['50999'] }));
+	await c.post('/orders', await dieBody(c, { tool_no: 2, client: 'Sample Client', product: 'SAMPLE SLEEVE', description: 'DIE_2_X', mis_numbers: ['50777'] }));
+
+	assert.deepEqual((await c.get('/erp/clients')).body, ['New Client Typed', 'Other Client', 'Sample Client'], 'the ERP\'s clients and the ones typed on orders');
+	assert.deepEqual((await c.get('/erp/products?client=Sample%20Client')).body, [
+		{ name: 'SAMPLE CARTON', mis: '50808', source: 'erp' }, { name: 'SAMPLE TRAY', mis: null, source: 'erp' }, { name: 'SAMPLE SLEEVE', mis: '50777', source: 'portal' },
+	]);
+	assert.deepEqual((await c.get('/erp/products?client=new%20client%20typed')).body, [{ name: 'NEW BOX', mis: '50999', source: 'portal' }]);
+	assert.deepEqual((await c.get('/erp/products')).body, []);
+
+	fakeErp.fail = true;
+	clearClientCache();
+	assert.deepEqual((await c.get('/erp/clients')).body, ['New Client Typed', 'Sample Client'], 'an unreachable ERP leaves the portal\'s names');
 });

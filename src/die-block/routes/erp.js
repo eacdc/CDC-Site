@@ -2,6 +2,8 @@
  * The ERP job cards of orders (see ../erp.js). Paths are relative to /api/die-block.
  *
  *   GET  /erp/jobs?code=1234-1|mis=12345[&plant=&date=]   job cards for the order form
+ *   GET  /erp/clients[?plant=]                            client names for the order form's list
+ *   GET  /erp/products?client=..[&plant=]                 that client's products (name, MIS)
  *   POST /orders/:id/erp                                  check one order again
  *   POST /erp/link-all                                    check every order (admin)
  */
@@ -11,7 +13,7 @@ import { db, oid } from '../db.js';
 import { h, ApiError } from '../errors.js';
 import { audit } from '../audit.js';
 import { requireRole } from '../auth.js';
-import { ERP_START, linkAndStore, lookupJobs } from '../erp.js';
+import { ERP_START, linkAndStore, lookupJobs, clientList, productList } from '../erp.js';
 import { qdate } from './orders.js';
 
 const router = Router();
@@ -27,6 +29,14 @@ router.get('/erp/jobs', h(async (req, res) => {
 	} catch (e) {
 		throw new ApiError(503, `The ERP could not be read: ${e.message}`);
 	}
+}));
+
+router.get('/erp/clients', h(async (req, res) => {
+	res.json(await clientList(String(req.query.plant || 'kolkata')));
+}));
+
+router.get('/erp/products', h(async (req, res) => {
+	res.json(await productList(String(req.query.plant || 'kolkata'), String(req.query.client || '')));
 }));
 
 router.post('/orders/:id/erp', requireRole('prepress', 'coordinator'), h(async (req, res) => {
