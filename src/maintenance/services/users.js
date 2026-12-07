@@ -6,13 +6,22 @@
 import bcrypt from 'bcryptjs';
 import { ready, User, audit } from '../db.js';
 import { ApiError } from '../errors.js';
-import { can, PRIVILEGED_ROLES, ROLES } from '../config.js';
+import { can, PRIVILEGED_ROLES, ROLES, VIEW_ONLY_ROLE, nameLoginKey } from '../config.js';
 import { normaliseMobile, isValidMobile, hashPin, publicUser, issueToken } from '../auth.js';
 
 function checkMobile(raw) {
 	const m = normaliseMobile(raw);
 	if (!isValidMobile(m)) throw new ApiError(400, 'VALIDATION_FAILED', 'Enter a 10-digit mobile number.');
 	return m;
+}
+
+/** A view-only user's sign-in name, kept in the mobile field (config.nameLoginKey). */
+async function viewerKey(name, selfId = null) {
+	const key = nameLoginKey(name);
+	if (!/[a-z]/.test(key)) throw new ApiError(400, 'VALIDATION_FAILED', 'A view-only user signs in with their name: it needs letters.');
+	const other = await User.findOne({ mobile: key }, { _id: 1 }).lean();
+	if (other && String(other._id) !== String(selfId)) throw new ApiError(409, 'DUPLICATE', 'A view-only user with this name already exists. Add a surname or initial.');
+	return key;
 }
 
 function checkGrant(actor, role) {
@@ -37,8 +46,13 @@ export async function createUser(actor, body) {
 	await ready();
 	checkGrant(actor, body.role);
 	checkPlants(body.role, body.plants);
-	const mobile = checkMobile(body.mobile);
-	if (await User.exists({ mobile })) throw new ApiError(409, 'DUPLICATE', 'A user with this mobile number already exists.');
+	let mobile;
+	if (body.role === VIEW_ONLY_ROLE) {
+		mobile = await viewerKey(body.name);
+	} else {
+		mobile = checkMobile(body.mobile);
+		if (await User.exists({ mobile })) throw new ApiError(409, 'DUPLICATE', 'A user with this mobile number already exists.');
+	}
 	const u = await User.create({
 		name: body.name,
 		mobile,
@@ -72,7 +86,11 @@ export async function updateUser(actor, id, body) {
 		u[field] = value;
 	};
 	set('name', body.name);
-	if (body.mobile !== undefined) {
+	const role = body.role || u.role;
+	if (role === VIEW_ONLY_ROLE) {
+		// Signs in with the name: the key follows a renamed user.
+		set('mobile', await viewerKey(u.name, u._id));
+	} else if (body.mobile !== undefined || u.role === VIEW_ONLY_ROLE) {
 		const mobile = checkMobile(body.mobile);
 		if (mobile !== u.mobile && await User.exists({ mobile })) throw new ApiError(409, 'DUPLICATE', 'A user with this mobile number already exists.');
 		set('mobile', mobile);

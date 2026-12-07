@@ -1,5 +1,6 @@
 /**
- * Sign-in for the Maintenance Module: mobile number + 4-digit PIN.
+ * Sign-in for the Maintenance Module: mobile number + 4-digit PIN. A
+ * view-only user signs in with their name + PIN instead.
  *
  * Operators and engineers mostly have no ERP login, so the module keeps its
  * own user list (Manu, 1 Dec 2026: "go with your defaults"). Admins and the
@@ -20,7 +21,7 @@ import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import { ready, User } from './db.js';
 import { ApiError } from './errors.js';
-import { ROLES, PLANT_CODES, sessionDays, PIN_MAX_TRIES, PIN_LOCK_MINUTES, can } from './config.js';
+import { ROLES, PLANT_CODES, sessionDays, PIN_MAX_TRIES, PIN_LOCK_MINUTES, can, VIEW_ONLY_ROLE, nameLoginKey } from './config.js';
 
 const TOKEN_KIND = 'maintenance';
 
@@ -59,7 +60,8 @@ export function publicUser(u) {
 	return {
 		id: String(u._id),
 		name: u.name,
-		mobile: u.mobile,
+		// A view-only user's mobile field holds their sign-in name, not a number.
+		mobile: u.role === VIEW_ONLY_ROLE ? '' : u.mobile,
 		role: u.role,
 		roleLabel: ROLES[u.role]?.label || u.role,
 		plants: u.plants || [],
@@ -73,12 +75,14 @@ export function publicUser(u) {
 export async function login({ mobile, pin }) {
 	await ready();
 	const m = normaliseMobile(mobile);
-	if (!isValidMobile(m) || !isValidPin(pin)) {
-		throw new ApiError(400, 'VALIDATION_FAILED', 'Enter your 10-digit mobile number and 4-digit PIN.');
+	// No mobile number but letters: a view-only user's name.
+	const byName = !isValidMobile(m) && /[a-z]/i.test(String(mobile || ''));
+	if ((!isValidMobile(m) && !byName) || !isValidPin(pin)) {
+		throw new ApiError(400, 'VALIDATION_FAILED', 'Enter your 10-digit mobile number (or, for view-only access, your name) and 4-digit PIN.');
 	}
-	const user = await User.findOne({ mobile: m });
-	// Same answer for an unknown number and a wrong PIN.
-	const wrong = new ApiError(401, 'WRONG_PIN', 'Mobile number or PIN is wrong.');
+	const user = byName ? await User.findOne({ mobile: nameLoginKey(mobile), role: VIEW_ONLY_ROLE }) : await User.findOne({ mobile: m });
+	// Same answer for an unknown number or name and a wrong PIN.
+	const wrong = new ApiError(401, 'WRONG_PIN', byName ? 'Name or PIN is wrong.' : 'Mobile number or PIN is wrong.');
 	if (!user || user.active === false) throw wrong;
 	if (user.lockedUntil && user.lockedUntil > new Date()) {
 		const mins = Math.ceil((user.lockedUntil - Date.now()) / 60000);
@@ -131,6 +135,15 @@ export async function authenticate(req, res, next) {
 	} catch (err) {
 		return next(err);
 	}
+}
+
+/** What a view-only user may still send: their own PIN and language, and the tickets Excel (a download). */
+const VIEW_ONLY_WRITES = new Set(['/me/pin', '/me/language', '/tickets/export']);
+
+/** After authenticate: a view-only user can look at everything in their plants and change nothing. */
+export function viewOnlyGuard(req, res, next) {
+	if (req.mt?.user?.role !== VIEW_ONLY_ROLE || req.method === 'GET' || req.method === 'HEAD' || VIEW_ONLY_WRITES.has(req.path)) return next();
+	return next(new ApiError(403, 'VIEW_ONLY', 'You have view-only access: you can look, but not change anything.'));
 }
 
 /** Route guard: the signed-in user's role must allow `action` (config.CAN). */

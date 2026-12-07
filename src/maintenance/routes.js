@@ -91,7 +91,7 @@
 import { Router } from 'express';
 import qr from 'qr-image';
 import multer from 'multer';
-import { login, authenticate, requireCan } from './auth.js';
+import { login, authenticate, requireCan, viewOnlyGuard } from './auth.js';
 import { errorHandler, ApiError } from './errors.js';
 import { ready, Department, MachineType, Machine, audit } from './db.js';
 import {
@@ -200,6 +200,7 @@ router.post('/public/machines/:assetId/report', acceptPhoto, async (req, res) =>
 });
 
 router.use(authenticate);
+router.use(viewOnlyGuard);
 
 router.get('/session', (req, res) => {
 	const { user } = req.mt;
@@ -266,7 +267,7 @@ router.put('/machines/:assetId', requireCan('editMachines'), async (req, res) =>
 router.post('/machines/:assetId/status', async (req, res) => {
 	const { assetId } = parse(assetIdParam, req.params);
 	const { status } = parse(statusBody, req.body);
-	if (['stores', 'purchase'].includes(req.mt.user.role)) throw new ApiError(403, 'NOT_ALLOWED', 'Your role cannot change machine status.');
+	if (['stores', 'purchase', 'viewer'].includes(req.mt.user.role)) throw new ApiError(403, 'NOT_ALLOWED', 'Your role cannot change machine status.');
 	res.json({ machine: await setStatus(req.mt.user, assetId, status) });
 });
 
@@ -464,12 +465,14 @@ router.post('/machine-types', requireCan('editDepartments'), async (req, res) =>
 // ── purchase orders ─────────────────────────────────────────────────────
 
 const buying = requireCan('purchaseOrders');
+/** Looking only: also the view-only role. */
+const seeBuying = requireCan('viewPurchase');
 
-router.get('/po/setup', buying, async (req, res) => {
+router.get('/po/setup', seeBuying, async (req, res) => {
 	res.json(await poSetup(req.mt.user));
 });
 
-router.get('/suppliers', buying, async (req, res) => {
+router.get('/suppliers', seeBuying, async (req, res) => {
 	res.json({ suppliers: await listSuppliers() });
 });
 
@@ -482,11 +485,11 @@ router.put('/suppliers/:id', buying, async (req, res) => {
 	res.json({ supplier: await saveSupplier(req.mt.user, id, parse(supplierBody, req.body)) });
 });
 
-router.get('/items', buying, async (req, res) => {
+router.get('/items', seeBuying, async (req, res) => {
 	res.json({ items: await listItems() });
 });
 
-router.get('/pos', buying, async (req, res) => {
+router.get('/pos', seeBuying, async (req, res) => {
 	res.json(await listPos(req.mt.user, parse(poListQuery, req.query)));
 });
 
@@ -500,7 +503,7 @@ router.post('/pos/import', buying, async (req, res) => {
 	res.json(await importRegister(req.mt.user, Buffer.from(fileBase64, 'base64'), { apply }));
 });
 
-router.get('/pos/:key', buying, async (req, res) => {
+router.get('/pos/:key', seeBuying, async (req, res) => {
 	const { key } = parse(poKeyParam, req.params);
 	res.json({ po: await getPo(req.mt.user, key) });
 });
@@ -510,7 +513,7 @@ router.put('/pos/:key', buying, async (req, res) => {
 	res.json({ po: await updatePo(req.mt.user, key, parse(poUpdateBody, req.body)) });
 });
 
-router.get('/pos/:key/pdf', buying, async (req, res) => {
+router.get('/pos/:key/pdf', seeBuying, async (req, res) => {
 	const { key } = parse(poKeyParam, req.params);
 	const po = await findPo(req.mt.user, key);
 	const pdf = await buildPoPdf(po.toObject());
@@ -545,16 +548,16 @@ router.post('/bills', buying, acceptBillFiles, async (req, res) => {
 	res.status(201).json({ bill: await createBill(req.mt.user, { plant, files: req.files }) });
 });
 
-router.get('/bills', buying, async (req, res) => {
+router.get('/bills', seeBuying, async (req, res) => {
 	res.json(await listBills(req.mt.user, parse(billsQuery, req.query)));
 });
 
-router.get('/bills/:id', buying, async (req, res) => {
+router.get('/bills/:id', seeBuying, async (req, res) => {
 	const { id } = parse(billIdParam, req.params);
 	res.json(await getBill(req.mt.user, id));
 });
 
-router.get('/bills/:id/pdf', buying, async (req, res) => {
+router.get('/bills/:id/pdf', seeBuying, async (req, res) => {
 	const { id } = parse(billIdParam, req.params);
 	const { pdf, filename } = await billPdf(req.mt.user, id);
 	res.set('Content-Disposition', `attachment; filename="${filename}"`);

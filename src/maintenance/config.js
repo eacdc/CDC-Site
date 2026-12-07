@@ -46,8 +46,19 @@ export const ROLES = {
 	operator: { label: 'Operator / supervisor', allPlants: false },
 	stores: { label: 'Stores', allPlants: false },
 	purchase: { label: 'Purchase / accounts', allPlants: true },
+	/** Sees everything in their plants, changes nothing; signs in with name + PIN (Manu, 7 Dec 2026). */
+	viewer: { label: 'View only', allPlants: false },
 };
 export const ROLE_CODES = Object.keys(ROLES);
+export const VIEW_ONLY_ROLE = 'viewer';
+
+/**
+ * A view-only user has no mobile number: their sign-in name is kept in the
+ * mobile field as "name:<name in lower case>", which also keeps names unique.
+ */
+export function nameLoginKey(name) {
+	return `name:${String(name || '').trim().toLowerCase().replace(/\s+/g, ' ')}`;
+}
 
 /** Who may do what in the register. */
 export const CAN = {
@@ -72,8 +83,10 @@ export const CAN = {
 	editTicketTimes: ['admin'],
 	/** Suppliers, the parts list and purchase orders (Manu, 3 Dec 2026: admin only for now, no approval). */
 	purchaseOrders: ['admin'],
+	/** See POs, bills, suppliers and parts without changing them. */
+	viewPurchase: ['admin', 'viewer'],
 	/** See the stock register and a part's ledger. */
-	viewStock: ['admin', 'management', 'coordinator', 'plant_head', 'engineer', 'stores'],
+	viewStock: ['admin', 'management', 'coordinator', 'plant_head', 'engineer', 'stores', 'viewer'],
 	/** Issue a part from stock against a ticket (and undo it): the people who work tickets, and stores. */
 	issueStock: ['admin', 'coordinator', 'plant_head', 'engineer', 'stores'],
 	/** Receive goods against a PO, opening stock, adjustments (admin only for now, like purchase). */

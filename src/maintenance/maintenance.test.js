@@ -732,3 +732,22 @@ test('a PO or bill line can be for General instead of a machine', () => {
 	assert.equal(map({ kind: 'machine', assetId: '' }).success, false);
 	assert.equal(map({ kind: 'po', poNo: 'PO/CDC-K/2/26-27', poLine: 1, assetId: 'GENERAL' }).success, true);
 });
+
+import { nameLoginKey } from './config.js';
+import { viewOnlyGuard } from './auth.js';
+
+test('view-only: signs in by name, can look but not change', () => {
+	assert.equal(nameLoginKey('  Ravi   Kumar '), 'name:ravi kumar');
+	const run = (role, method, path) => {
+		let err = null;
+		viewOnlyGuard({ mt: { user: { role } }, method, path }, null, (e) => { err = e || null; });
+		return err ? err.code : 'ok';
+	};
+	assert.equal(run('viewer', 'GET', '/pos'), 'ok');
+	assert.equal(run('viewer', 'POST', '/tickets/export'), 'ok');
+	assert.equal(run('viewer', 'POST', '/me/pin'), 'ok');
+	assert.equal(run('viewer', 'POST', '/tickets/TK-PAN-0001/close'), 'VIEW_ONLY');
+	assert.equal(run('viewer', 'PUT', '/machines/PAN-PRT-001'), 'VIEW_ONLY');
+	assert.equal(run('viewer', 'DELETE', '/machines/PAN-PRT-001/pm-done/2026-12-01'), 'VIEW_ONLY');
+	assert.equal(run('admin', 'POST', '/pos'), 'ok');
+});
