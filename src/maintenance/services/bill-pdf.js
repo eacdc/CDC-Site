@@ -72,7 +72,8 @@ function wentTo(l) {
 	const m = l.map || {};
 	const out = [];
 	if (m.kind === 'po') out.push([`${m.poNo} line ${m.poLine}`, true]);
-	if (m.assetId) out.push([`${m.assetId} ${m.machineName || ''}`.trim(), m.kind === 'machine']);
+	if (m.assetId === 'GENERAL') out.push([m.machineName || 'General', m.kind === 'machine']);
+	else if (m.assetId) out.push([`${m.assetId} ${m.machineName || ''}`.trim(), m.kind === 'machine']);
 	else if (m.kind === 'po') out.push(['for stock', false]);
 	if (!m.kind) out.push(['not mapped', false]);
 	return out;

@@ -316,6 +316,53 @@ export async function listTickets(user, q = {}) {
 	return { tickets, summary };
 }
 
+/**
+ * The tickets on the Tickets screen as Excel (Manu, 7 Dec 2026): the ones
+ * shown, in the order shown.
+ */
+export async function ticketsWorkbook(user, ticketNos) {
+	await ready();
+	const rows = await Ticket.find({ ticketNo: { $in: ticketNos }, plant: { $in: user.visiblePlants } }, LIST_FIELDS).lean();
+	const byNo = new Map(rows.map((t) => [t.ticketNo, present(t)]));
+	const { default: ExcelJS } = await import('exceljs');
+	const wb = new ExcelJS.Workbook();
+	const ws = wb.addWorksheet('Tickets', { pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
+	const cols = [
+		['Ticket', 15], ['Plant', 11], ['Machine ID', 14], ['Machine', 26], ['Type', 13], ['Plan date', 11], ['Problem', 44], ['Status', 16],
+		['Reported by', 18], ['Reported at', 16], ['Assigned to', 18], ['To be done', 16], ['Started at', 16],
+		['Closed / cancelled at', 18], ['Closed by', 18], ['Running again at', 16], ['Down for (h:mm)', 10], ['Work done / reason', 44],
+	];
+	ws.columns = cols.map(([header, width]) => ({ header, width }));
+	const head = ws.getRow(1);
+	head.font = { bold: true };
+	head.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8EEF5' } };
+	head.alignment = { vertical: 'middle', wrapText: true };
+	// Excel has no time zones: write the India time as it reads.
+	const ist = (d) => (d ? new Date(new Date(d).getTime() + 330 * 60000) : null);
+	const hm = (min) => (min == null ? '' : `${Math.floor(min / 60)}:${String(Math.round(min % 60)).padStart(2, '0')}`);
+	for (const no of ticketNos) {
+		const t = byNo.get(no);
+		if (!t) continue;
+		ws.addRow([
+			t.ticketNo, t.plantName, t.assetId, t.machineName, t.type, t.pmDueDate || '', t.problem || '', t.status,
+			t.reportedBy?.name || '', ist(t.reportedAt), t.assignedTo?.name || '', t.target ? (t.dueAt ? ist(t.dueAt) : t.target.label) : '', ist(t.startedAt),
+			ist(t.closedAt), t.closedBy || '', ist(t.runningAt), t.type === 'Breakdown' ? hm(t.downtimeMinutes) : '',
+			t.status === 'Cancelled' ? t.cancelReason || '' : t.closeNote || '',
+		]);
+	}
+	const thin = { style: 'thin', color: { argb: 'FFB0B7C3' } };
+	ws.eachRow((row, i) => {
+		row.eachCell({ includeEmpty: true }, (c) => {
+			c.border = { top: thin, left: thin, bottom: thin, right: thin };
+			if (i > 1) c.alignment = { vertical: 'top', wrapText: true };
+			if (c.value instanceof Date) c.numFmt = 'dd-mmm-yy hh:mm';
+		});
+	});
+	ws.views = [{ state: 'frozen', ySplit: 1 }];
+	ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: cols.length } };
+	return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
 async function findTicket(user, ticketNo) {
 	await ready();
 	const t = await Ticket.findOne({ ticketNo });

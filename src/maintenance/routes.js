@@ -37,6 +37,7 @@
  *   POST /public/machines/:assetId/report  the QR report form: saves a ticket, posts it to the WhatsApp group (no sign-in)
  *
  *   GET  /tickets                        open (default), closed or all tickets, with counts
+ *   POST /tickets/export                 { ticketNos } the tickets on screen as Excel
  *   POST /tickets                        open a ticket from the screens (or add to the machine's open one)
  *   GET  /tickets/:ticketNo              one ticket with its timeline
  *   POST /tickets/:ticketNo/assign       { userId }
@@ -104,10 +105,10 @@ import {
 	supplierBody, supplierIdParam, poKeyParam, poListQuery, poBody, poUpdateBody, closePoBody,
 	billIdParam, billUploadBody, billsQuery, billSaveBody, cancelBillBody,
 	itemCodeParam, stockQuery, plantQuery, receivableQuery, receiveBody, grnNoParam, issueBody, openingBody, adjustBody, moveIdParam, undoBody, openingImportBody,
-	ticketsQuery, ticketNoParam, raiseTicketBody, publicReportBody, assignBody, closeBody, closeTimeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
+	ticketsQuery, ticketsExportBody, ticketNoParam, raiseTicketBody, publicReportBody, assignBody, closeBody, closeTimeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
 } from './schemas.js';
 import {
-	listTickets, getTicket, raiseTicket, assignTicket, closeTicket, setCloseTime, cancelTicket, noteTicket, setTicketType,
+	listTickets, ticketsWorkbook, getTicket, raiseTicket, assignTicket, closeTicket, setCloseTime, cancelTicket, noteTicket, setTicketType,
 	assignees, machineTickets, publicMachine, reportFromForm,
 } from './services/tickets.js';
 import { whatsappStatus } from './services/wa-post.js';
@@ -366,6 +367,13 @@ router.post('/sheet', async (req, res) => {
 
 router.get('/tickets', async (req, res) => {
 	res.json(await listTickets(req.mt.user, parse(ticketsQuery, req.query)));
+});
+
+router.post('/tickets/export', async (req, res) => {
+	const { ticketNos } = parse(ticketsExportBody, req.body);
+	const buffer = await ticketsWorkbook(req.mt.user, ticketNos);
+	res.set('Content-Disposition', `attachment; filename="tickets-${new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10)}.xlsx"`);
+	res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').send(buffer);
 });
 
 router.post('/tickets', requireCan('raiseTickets'), async (req, res) => {

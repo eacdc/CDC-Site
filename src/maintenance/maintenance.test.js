@@ -717,3 +717,18 @@ test('bill PDF: the mapping page, then each photo on its own page; a bad file ge
 	assert.ok(p1.getHeight() > p1.getWidth(), 'a tall photo on a portrait page');
 	assert.ok(p2.getWidth() > p2.getHeight(), 'a wide photo on a landscape page');
 });
+
+import { poBody, billSaveBody } from './schemas.js';
+
+test('a PO or bill line can be for General instead of a machine', () => {
+	const po = (assetId) => poBody.safeParse({ plant: 'PAN', date: '2026-12-01', type: 'Repairing Charge', supplierId: 'a'.repeat(24), billTo: 'x', shipTo: 'x',
+		lines: [{ description: 'Hand tools', assetId, qty: 1, unit: 'Nos', rate: 10 }] });
+	assert.equal(po('general').data.lines[0].assetId, 'GENERAL');
+	assert.equal(po('PAN-PR-001').data.lines[0].assetId, 'PAN-PR-001');
+	assert.equal(po('').data.lines[0].assetId, '');
+	assert.equal(po('NOT-A-MACHINE').success, false);
+	const map = (m) => billSaveBody.safeParse({ lines: [{ description: 'x', qty: 1, rate: 1, map: m }] });
+	assert.equal(map({ kind: 'machine', assetId: 'GENERAL' }).success, true);
+	assert.equal(map({ kind: 'machine', assetId: '' }).success, false);
+	assert.equal(map({ kind: 'po', poNo: 'PO/CDC-K/2/26-27', poLine: 1, assetId: 'GENERAL' }).success, true);
+});
