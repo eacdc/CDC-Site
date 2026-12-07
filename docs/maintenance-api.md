@@ -103,6 +103,7 @@ Every response is JSON; errors are `{ "error": "message", "code": "CODE" }`.
 | GET | `/assignees?plant=PAN` | admin, coordinator, plant head | people a ticket can be assigned to |
 | GET | `/mis?plant` | admin, coordinator, plant head, view only | weekly MIS, last and this week (Mon–Sun IST): assigned within 3 hours, closed within the tentative time, extensions, backlogs; admin also gets `link` |
 | GET | `/public/mis.csv?key=…&plant` | no sign-in (the key) | the MIS as CSV for Google Sheets `=IMPORTDATA(link)` |
+| GET | `/public/mis-data.csv?key=…&plant` | no sign-in (the key) | the tickets behind the MIS, one row each, with how each counted in each week (admin's `/mis` gives `dataLink`) |
 | GET | `/whatsapp/health` | signed in | WhatsApp sending: set up or not, messages waiting, failed in the last 24 h, last sent |
 | GET/POST | `/users` | admin, coordinator | list / add |
 | PUT | `/users/:id` | admin, coordinator | edit, reset PIN, switch off |

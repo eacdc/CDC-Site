@@ -15,7 +15,7 @@ import { PDFDocument, PDFName } from 'pdf-lib';
 import { decideMatches, billChecks, netRate, lineNet } from './services/bill-ai.js';
 import { billKeyOf } from './services/bills.js';
 import { registerRows, monthOf } from './services/stock.js';
-import { weekStart, weekNumbers, misCsv, deficit } from './services/mis.js';
+import { weekStart, weekNumbers, misCsv, deficit, dataRows, misDataCsv } from './services/mis.js';
 import { setTarget, firstDateAt } from './services/tickets.js';
 
 test('asset IDs are PLANT-DEPT-NNN and match the pattern', () => {
@@ -824,4 +824,33 @@ test('moving the to-be-done date later needs a reason; same choice keeps the dat
 	assert.equal(t.firstTargetAt.toISOString(), now.toISOString());
 	// to "More than 7 days" (no date) is an extension too
 	assert.throws(() => setTarget(t, user, { target: 'over-7-days' }, later), (e) => e.code === 'EXTENSION_REASON');
+});
+
+test('MIS raw data: one row per ticket counted, saying how it counted each week', () => {
+	const now = new Date('2026-12-10T06:00:00Z');
+	const cur = weekStart(now);
+	const last = new Date(cur.getTime() - 7 * 86400000);
+	const h = (iso) => new Date(iso);
+	const rows = [
+		{ ticketNo: 'TK-PAN-0001', plant: 'PAN', assetId: 'PAN-PRT-001', machineName: 'Heidelberg', type: 'Breakdown', status: 'Closed',
+			reportedAt: h('2026-12-03T04:00:00Z'), firstTargetAt: h('2026-12-03T05:30:00Z'), closedAt: h('2026-12-08T10:00:00Z'),
+			target: { dueAt: h('2026-12-08T18:29:59.999Z') },
+			extensions: [{ at: h('2026-12-05T06:00:00Z'), fromText: 'Same day', toText: 'By 08 Dec', reason: 'Waiting, for the part' }] },
+		// raised 1 hour ago, no date yet: not counted anywhere yet
+		{ ticketNo: 'TK-PAN-0002', plant: 'PAN', assetId: 'PAN-PRT-002', type: 'Issue', status: 'Open', reportedAt: h('2026-12-10T05:00:00Z') },
+	];
+	const out = dataRows(rows, [last, cur], now);
+	assert.equal(out.length, 1);
+	const r = out[0];
+	assert.equal(r.reportedAt, '2026-12-03 09:30');
+	assert.equal(r.hoursToDate, '1:30');
+	assert.equal(r.assignLast, 'Yes');
+	assert.equal(r.assignThis, '');
+	assert.equal(r.closeLast, '');
+	assert.equal(r.closeThis, 'Yes');
+	assert.equal(r.extendedTimes, 1);
+	assert.equal(r.backlogLast, '');
+	const csv = misDataCsv(out);
+	assert.match(csv, /^Ticket,Plant,Machine ID,/);
+	assert.match(csv, /"2026-12-05 11:30 Same day → By 08 Dec: Waiting, for the part"/);
 });
