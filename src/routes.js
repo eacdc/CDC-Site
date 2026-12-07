@@ -4579,7 +4579,7 @@ router.get('/inventory-summary/client-supplied', async (req, res) => {
     }
 });
 
-// Inventory Summary Tool: client-wise monthly stock (max 6 months), grouped by sales person.
+// Inventory Summary Tool: client-wise monthly stock (max 12 months), grouped by sales person.
 // stockType CDC = CDC-bought stock tagged to client; CLIENT = client-owned stock.
 // Long format: one row per month × client × item. Proc: dbo.GetClientMonthlyStockMovement_Manu.
 router.get('/inventory-summary/client-monthly', async (req, res) => {
@@ -4600,8 +4600,8 @@ router.get('/inventory-summary/client-monthly', async (req, res) => {
         if (span < 0) {
             return res.status(400).json({ status: false, error: 'From month cannot be after To month' });
         }
-        if (span > 5) {
-            return res.status(400).json({ status: false, error: 'Maximum 6 months can be selected' });
+        if (span > 11) {
+            return res.status(400).json({ status: false, error: 'Maximum 12 months can be selected' });
         }
 
         const type = String(stockType || 'CDC').trim().toUpperCase();
