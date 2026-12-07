@@ -320,6 +320,12 @@ test('targets: due at the end of the day in India, N days after assigning', () =
 	assert.equal(dueAtFor('same-day', new Date('2026-12-02T18:20:00Z')).toISOString(), '2026-12-02T18:29:59.999Z');
 	assert.equal(dueAtFor('same-day', new Date('2026-12-02T18:40:00Z')).toISOString(), '2026-12-03T18:29:59.999Z');
 	assert.equal(targetLabel('3-days'), 'Within 3 days');
+	// A picked date: due by the end of that day, India time.
+	assert.equal(dueAtFor('date', at, '2026-12-10').toISOString(), '2026-12-10T18:29:59.999Z');
+	assert.equal(dueAtFor('date', at, ''), null);
+	assert.equal(targetLabel('date', dueAtFor('date', at, '2026-12-10')), 'By 10 Dec');
+	assert.equal(assignBody.safeParse({ target: 'date' }).success, false, 'a specific date needs the date');
+	assert.equal(assignBody.parse({ target: 'date', targetDate: '2026-12-10' }).targetDate, '2026-12-10');
 	assert.equal(targetText('Within 3 days', dueAtFor('3-days', at)), 'Within 3 days (by 05 Dec)');
 	assert.equal(targetText('Same day', dueAtFor('same-day', at), { sameDay: true }), 'Same day (today, 02 Dec)');
 	assert.equal(targetText('More than 7 days', null), 'More than 7 days');

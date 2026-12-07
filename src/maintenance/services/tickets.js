@@ -26,7 +26,7 @@
 import { ready, Machine, Ticket, User, Department, nextSeq, audit } from '../db.js';
 import { ApiError } from '../errors.js';
 import {
-	reportPost, closedPost, assignedMessage, stoppedMessage, storeTicketPhoto, photoUrl, send, postsFor, groupFor, dmTo, targetText, fmtWhen,
+	reportPost, closedPost, assignedMessage, stoppedMessage, storeTicketPhoto, photoUrl, send, postsFor, groupFor, dmTo, targetText, fmtWhen, fmtDay,
 } from './wa-post.js';
 import { can, PLANTS, CAN, ROLES, OPEN_TICKET_STATUSES, TICKET_TARGETS, PM_TICKET } from '../config.js';
 import { pendingDueDates, todayIst } from './pm-dates.js';
@@ -97,7 +97,12 @@ const IST_MS = (5 * 60 + 30) * 60000;
  * The due time for a target chosen at `from`: the end of the day (India
  * time) `days` days later; null for a target without a due date.
  */
-export function dueAtFor(code, from = new Date()) {
+export function dueAtFor(code, from = new Date(), date = '') {
+	if (code === 'date') {
+		// The end of the picked day, India time.
+		const [y, m, d] = String(date).split('-').map(Number);
+		return y && m && d ? new Date(Date.UTC(y, m - 1, d, 23, 59, 59, 999) - IST_MS) : null;
+	}
 	const target = TICKET_TARGETS.find((x) => x.code === code);
 	if (!target || target.days == null) return null;
 	const ist = new Date(new Date(from).getTime() + IST_MS);
@@ -105,8 +110,26 @@ export function dueAtFor(code, from = new Date()) {
 	return new Date(endOfDayIst - IST_MS);
 }
 
-export function targetLabel(code) {
+export function targetLabel(code, dueAt = null) {
+	if (code === 'date' && dueAt) return `By ${fmtDay(dueAt)}`;
 	return TICKET_TARGETS.find((x) => x.code === code)?.label || '';
+}
+
+/** "Within 3 days (by 05 Dec)", "Same day (today, 02 Dec)", "By 10 Dec". */
+function whenText(code, dueAt) {
+	if (code === 'date') return targetLabel(code, dueAt);
+	return targetText(targetLabel(code), dueAt, { sameDay: code === 'same-day' });
+}
+
+/** The due time for an assignment; a picked date must be from today to a year ahead. */
+function dueFor(target, targetDate, now) {
+	const dueAt = dueAtFor(target, now, targetDate);
+	if (target === 'date') {
+		if (!dueAt) throw new ApiError(400, 'VALIDATION_FAILED', 'Pick the date it should be done by.');
+		if (dueAt < now) throw new ApiError(400, 'VALIDATION_FAILED', 'The date is in the past. Pick today or a later day.');
+		if (dueAt - now > 366 * 86400000) throw new ApiError(400, 'VALIDATION_FAILED', 'Pick a date within a year.');
+	}
+	return dueAt;
 }
 
 const SYSTEM = { id: 'system', name: 'System' };
@@ -139,7 +162,7 @@ export async function refreshMachineStatus(assetId, { by = SYSTEM, at = new Date
 
 function presentTarget(x) {
 	if (!x?.code) return null;
-	return { code: x.code, label: targetLabel(x.code), dueAt: x.dueAt || null, setBy: x.setBy?.name || '', setAt: x.setAt || null };
+	return { code: x.code, label: targetLabel(x.code, x.dueAt), dueAt: x.dueAt || null, setBy: x.setBy?.name || '', setAt: x.setAt || null };
 }
 
 function present(t, { full = false } = {}) {
@@ -468,16 +491,16 @@ async function saveWith(user, t, action, note = '') {
  * TICKET_TARGETS code), and sends them the ticket on WhatsApp. Assigning again
  * changes the engineer and/or the target and messages the engineer again.
  */
-export async function assignTicket(user, ticketNo, { userId = '', target }) {
+export async function assignTicket(user, ticketNo, { userId = '', target, targetDate = '' }) {
 	const t = await findTicket(user, ticketNo);
 	assertOpen(t);
 	if (!userId) {
 		// Planned maintenance: assigning is optional, so the to-be-done time can be set on its own.
 		if (t.type !== PM_TICKET) throw new ApiError(400, 'VALIDATION_FAILED', 'Choose who to assign it to.');
 		const now = new Date();
-		const dueAt = dueAtFor(target, now);
+		const dueAt = dueFor(target, targetDate, now);
 		t.target = { code: target, dueAt, setBy: actorOf(user), setAt: now };
-		const when = targetText(targetLabel(target), dueAt, { sameDay: target === 'same-day' });
+		const when = whenText(target, dueAt);
 		t.updates.push({ at: now, kind: 'note', by: personOf(user), text: `To be done: ${when}` });
 		await saveWith(user, t, 'target', when);
 		return { ticket: present(t.toObject(), { full: true }), messaged: 'not-needed' };
@@ -489,12 +512,12 @@ export async function assignTicket(user, ticketNo, { userId = '', target }) {
 		throw new ApiError(400, 'NOT_THEIR_PLANT', `${person.name} does not work at ${PLANTS[t.plant].name}.`);
 	}
 	const now = new Date();
-	const dueAt = dueAtFor(target, now);
+	const dueAt = dueFor(target, targetDate, now);
 	t.assignedTo = { id: String(person._id), name: person.name };
 	t.assignedAt = now;
 	t.target = { code: target, dueAt, setBy: actorOf(user), setAt: now };
 	if (t.status === 'Open') t.status = 'Assigned';
-	const when = targetText(targetLabel(target), dueAt, { sameDay: target === 'same-day' });
+	const when = whenText(target, dueAt);
 	t.updates.push({ at: now, kind: 'assigned', by: personOf(user), text: `Assigned to ${person.name}, to be done: ${when}` });
 	await saveWith(user, t, 'assigned', `${person.name}; ${when}`);
 

@@ -166,6 +166,8 @@ export const TICKET_TARGETS = [
 	{ code: '3-days', label: 'Within 3 days', days: 3 },
 	{ code: '7-days', label: 'Within 7 days', days: 7 },
 	{ code: 'over-7-days', label: 'More than 7 days', days: null },
+	/** A date picked on a calendar (Manu, 7 Dec 2026): due by the end of that day. */
+	{ code: 'date', label: 'Specific date', days: null },
 ];
 export const TICKET_TARGET_CODES = TICKET_TARGETS.map((x) => x.code);
 
