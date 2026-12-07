@@ -48,6 +48,8 @@
  *   POST /tickets/:ticketNo/note         { text }
  *   POST /tickets/:ticketNo/type         { type: Breakdown | Issue }
  *   GET  /assignees?plant=PAN            who a ticket can be given to
+ *   GET  /mis?plant                      the weekly MIS numbers (last and this week), and the sheet link for admin
+ *   GET  /public/mis.csv?key=…&plant     the same as CSV for Google Sheets' IMPORTDATA (no sign-in: the key)
  *
  * Purchase orders (admin): PO numbers go in URLs with _ for / (PO_CDC-K_298_26-27).
  *   GET  /po/setup                       types, addresses, next PO number per plant
@@ -95,7 +97,7 @@ import { login, authenticate, requireCan, viewOnlyGuard } from './auth.js';
 import { errorHandler, ApiError } from './errors.js';
 import { ready, Department, MachineType, Machine, audit } from './db.js';
 import {
-	PLANTS, ROLES, STATUSES, MANUAL_STATUSES, CRITICALITY, KINDS, LANGUAGES, CAN, can, ASSET_ID_PATTERN,
+	PLANTS, PLANT_CODES, ROLES, STATUSES, MANUAL_STATUSES, CRITICALITY, KINDS, LANGUAGES, CAN, can, ASSET_ID_PATTERN,
 	TICKET_TYPES, TICKET_STATUSES, TICKET_TARGETS,
 } from './config.js';
 import {
@@ -112,6 +114,7 @@ import {
 	assignees, machineTickets, publicMachine, reportFromForm,
 } from './services/tickets.js';
 import { whatsappStatus } from './services/wa-post.js';
+import { misWeeks, misCsv, misKey, misKeyOk } from './services/mis.js';
 import {
 	listMachines, getMachine, createMachine, updateMachine, setStatus, setCriticality, retireMachine, restoreMachine,
 	machinesForLabels, qrUrl,
@@ -197,6 +200,14 @@ router.post('/public/machines/:assetId/report', acceptPhoto, async (req, res) =>
 	}
 	const out = await reportFromForm({ assetId, ...body, photo: req.file?.buffer || null });
 	res.status(201).json(out);
+});
+
+// The weekly MIS for the Google Sheet. No sign-in: the key in the link is the
+// permission, and it shows only counts.
+router.get('/public/mis.csv', async (req, res) => {
+	if (!misKeyOk(req.query.key)) throw new ApiError(404, 'NOT_FOUND', 'Not found.');
+	const plant = PLANT_CODES.includes(String(req.query.plant || '')) ? String(req.query.plant) : '';
+	res.type('text/csv').send(misCsv(await misWeeks({ plant })));
 });
 
 router.use(authenticate);
@@ -400,6 +411,18 @@ router.post('/tickets/:ticketNo/close-time', ...ticketAction('editTicketTimes', 
 router.post('/tickets/:ticketNo/cancel', ...ticketAction('manageTickets', cancelBody, (u, no, b) => cancelTicket(u, no, b.reason)));
 router.post('/tickets/:ticketNo/note', ...ticketAction('workTickets', noteBody, (u, no, b) => noteTicket(u, no, b.text)));
 router.post('/tickets/:ticketNo/type', ...ticketAction('manageTickets', ticketTypeBody, (u, no, b) => setTicketType(u, no, b.type)));
+
+router.get('/mis', async (req, res) => {
+	const user = req.mt.user;
+	if (!can(user.role, 'manageTickets') && user.role !== 'viewer') throw new ApiError(403, 'NOT_ALLOWED', 'Your role cannot see the MIS.');
+	const plant = PLANT_CODES.includes(String(req.query.plant || '')) ? String(req.query.plant) : '';
+	const out = await misWeeks({ plant });
+	if (user.role === 'admin') {
+		const proto = String(req.headers['x-forwarded-proto'] || req.protocol).split(',')[0];
+		out.link = `${proto}://${req.get('host')}${req.baseUrl}/public/mis.csv?key=${misKey()}`;
+	}
+	res.json(out);
+});
 
 router.get('/assignees', requireCan('manageTickets'), async (req, res) => {
 	const { plant } = parse(assigneesQuery, req.query);

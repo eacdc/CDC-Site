@@ -94,13 +94,15 @@ Every response is JSON; errors are `{ "error": "message", "code": "CODE" }`.
 | GET | `/tickets` | signed in | `?view=open\|closed\|all&plant&type&assetId&mine&overdue&search` → `{ tickets, summary }` |
 | POST | `/tickets` | admin, coordinator, plant head, engineer | `{ assetId, type, problem }` → `{ ticket, posted }`; posted to the group |
 | GET | `/tickets/:ticketNo` | signed in | `{ ticket (with timeline, target and dueAt), waPosts, machine, canManage, canWork }` |
-| POST | `/tickets/:ticketNo/assign` | admin, coordinator, plant head | `{ userId, target: same-day \| 3-days \| 7-days \| over-7-days }` → `{ ticket, messaged }`; WhatsApp to the engineer |
+| POST | `/tickets/:ticketNo/assign` | admin, coordinator, plant head | `{ userId, target: same-day \| 3-days \| 7-days \| over-7-days \| date, targetDate?, reason? }` → `{ ticket, messaged }`; WhatsApp to the engineer. Keeping the same target keeps the date; moving the date later needs `reason`, else 400 `EXTENSION_REASON` |
 | POST | `/tickets/:ticketNo/close` | + engineer | `{ note?, runningAt? }` → `{ ticket, posted }`; posted to the group |
 | POST | `/tickets/:ticketNo/close-time` | admin | `{ closedAt, runningAt? }`: correct a closed ticket's closing time; for a Breakdown also when it ran again (downtime is worked out again). Must be after the report, not in the future; running again between stopped and closed. Shown in the timeline (kind `times`) and the audit; nothing sent on WhatsApp. |
 | POST | `/tickets/:ticketNo/cancel` | admin, coordinator, plant head | `{ reason }` |
 | POST | `/tickets/:ticketNo/note` | + engineer | `{ text }` |
 | POST | `/tickets/:ticketNo/type` | admin, coordinator, plant head | `{ type: Breakdown \| Issue }` |
 | GET | `/assignees?plant=PAN` | admin, coordinator, plant head | people a ticket can be assigned to |
+| GET | `/mis?plant` | admin, coordinator, plant head, view only | weekly MIS, last and this week (Mon–Sun IST): assigned within 3 hours, closed within the tentative time, extensions, backlogs; admin also gets `link` |
+| GET | `/public/mis.csv?key=…&plant` | no sign-in (the key) | the MIS as CSV for Google Sheets `=IMPORTDATA(link)` |
 | GET | `/whatsapp/health` | signed in | WhatsApp sending: set up or not, messages waiting, failed in the last 24 h, last sent |
 | GET/POST | `/users` | admin, coordinator | list / add |
 | PUT | `/users/:id` | admin, coordinator | edit, reset PIN, switch off |

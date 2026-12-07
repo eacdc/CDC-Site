@@ -121,6 +121,47 @@ function whenText(code, dueAt) {
 	return targetText(targetLabel(code), dueAt, { sameDay: code === 'same-day' });
 }
 
+/**
+ * When the ticket first got a to-be-done time: stored since 7 Dec 2026, and
+ * read from the timeline for older tickets.
+ */
+export function firstDateAt(t) {
+	if (t.firstTargetAt) return new Date(t.firstTargetAt);
+	let first = null;
+	for (const u of t.updates || []) {
+		if (u.kind === 'assigned' || (u.kind === 'note' && /^To be done:/.test(u.text || ''))) {
+			if (!first || new Date(u.at) < first) first = new Date(u.at);
+		}
+	}
+	return first || (t.target?.setAt ? new Date(t.target.setAt) : null);
+}
+
+/**
+ * Sets the to-be-done time. Keeping the same choice (say, assigning someone
+ * else) keeps the date already given; moving the date later is an extension
+ * and needs a reason, kept on the ticket for the MIS.
+ */
+export function setTarget(t, user, { target, targetDate = '', reason = '' }, now = new Date()) {
+	const old = t.target?.code ? t.target : null;
+	const same = old && old.code === target && target !== 'date';
+	const dueAt = same ? old.dueAt || null : dueFor(target, targetDate, now);
+	const when = whenText(target, dueAt);
+	let extension = null;
+	if (old?.dueAt && (!dueAt || new Date(dueAt) > new Date(old.dueAt))) {
+		const was = whenText(old.code, old.dueAt);
+		const why = String(reason || '').trim();
+		if (!why) {
+			throw new ApiError(400, 'EXTENSION_REASON', `This moves the date later: ${was} → ${when}. Say why it is being extended.`, { from: was, to: when });
+		}
+		extension = { at: now, by: actorOf(user), from: old.dueAt, to: dueAt, fromText: was, toText: when, reason: why.slice(0, 300) };
+		t.extensions = [...(t.extensions || []), extension];
+	}
+	if (!t.firstTargetAt) t.firstTargetAt = firstDateAt(t) || now;
+	if (!same) t.target = { code: target, dueAt, setBy: actorOf(user), setAt: now };
+	const said = extension ? ` (extended from ${extension.fromText}. Reason: ${extension.reason})` : '';
+	return { dueAt, when, said };
+}
+
 /** The due time for an assignment; a picked date must be from today to a year ahead. */
 function dueFor(target, targetDate, now) {
 	const dueAt = dueAtFor(target, now, targetDate);
@@ -179,6 +220,8 @@ function present(t, { full = false } = {}) {
 		pmDueDate: t.pmDueDate || '',
 		status: t.status,
 		open,
+		/** How many times the to-be-done date was moved later. */
+		extendedTimes: (t.extensions || []).length,
 		problem: t.problem,
 		source: t.source,
 		reportedBy: t.reportedBy || {},
@@ -360,7 +403,7 @@ export async function ticketsWorkbook(user, ticketNos) {
 	const ws = wb.addWorksheet('Tickets', { pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
 	const cols = [
 		['Ticket', 15], ['Plant', 11], ['Machine ID', 14], ['Machine', 26], ['Type', 13], ['Plan date', 11], ['Problem', 44], ['Status', 16],
-		['Reported by', 18], ['Reported at', 16], ['Assigned to', 18], ['To be done', 16], ['Started at', 16],
+		['Reported by', 18], ['Reported at', 16], ['Assigned to', 18], ['To be done', 16], ['Date extended (times)', 10], ['Started at', 16],
 		['Closed / cancelled at', 18], ['Closed by', 18], ['Running again at', 16], ['Down for (h:mm)', 10], ['Work done / reason', 44],
 	];
 	ws.columns = cols.map(([header, width]) => ({ header, width }));
@@ -376,7 +419,7 @@ export async function ticketsWorkbook(user, ticketNos) {
 		if (!t) continue;
 		ws.addRow([
 			t.ticketNo, t.plantName, t.assetId, t.machineName, t.type, t.pmDueDate || '', t.problem || '', t.status,
-			t.reportedBy?.name || '', ist(t.reportedAt), t.assignedTo?.name || '', t.target ? (t.dueAt ? ist(t.dueAt) : t.target.label) : '', ist(t.startedAt),
+			t.reportedBy?.name || '', ist(t.reportedAt), t.assignedTo?.name || '', t.target ? (t.dueAt ? ist(t.dueAt) : t.target.label) : '', t.extendedTimes || '', ist(t.startedAt),
 			ist(t.closedAt), t.closedBy || '', ist(t.runningAt), t.type === 'Breakdown' ? hm(t.downtimeMinutes) : '',
 			t.status === 'Cancelled' ? t.cancelReason || '' : t.closeNote || '',
 		]);
@@ -499,18 +542,16 @@ async function saveWith(user, t, action, note = '') {
  * TICKET_TARGETS code), and sends them the ticket on WhatsApp. Assigning again
  * changes the engineer and/or the target and messages the engineer again.
  */
-export async function assignTicket(user, ticketNo, { userId = '', target, targetDate = '' }) {
+export async function assignTicket(user, ticketNo, { userId = '', target, targetDate = '', reason = '' }) {
 	const t = await findTicket(user, ticketNo);
 	assertOpen(t);
 	if (!userId) {
 		// Planned maintenance: assigning is optional, so the to-be-done time can be set on its own.
 		if (t.type !== PM_TICKET) throw new ApiError(400, 'VALIDATION_FAILED', 'Choose who to assign it to.');
 		const now = new Date();
-		const dueAt = dueFor(target, targetDate, now);
-		t.target = { code: target, dueAt, setBy: actorOf(user), setAt: now };
-		const when = whenText(target, dueAt);
-		t.updates.push({ at: now, kind: 'note', by: personOf(user), text: `To be done: ${when}` });
-		await saveWith(user, t, 'target', when);
+		const { when, said } = setTarget(t, user, { target, targetDate, reason }, now);
+		t.updates.push({ at: now, kind: 'note', by: personOf(user), text: `To be done: ${when}${said}` });
+		await saveWith(user, t, 'target', `${when}${said}`);
 		return { ticket: present(t.toObject(), { full: true }), messaged: 'not-needed' };
 	}
 	const person = await User.findById(userId).lean();
@@ -520,14 +561,12 @@ export async function assignTicket(user, ticketNo, { userId = '', target, target
 		throw new ApiError(400, 'NOT_THEIR_PLANT', `${person.name} does not work at ${PLANTS[t.plant].name}.`);
 	}
 	const now = new Date();
-	const dueAt = dueFor(target, targetDate, now);
+	const { when, said } = setTarget(t, user, { target, targetDate, reason }, now);
 	t.assignedTo = { id: String(person._id), name: person.name };
 	t.assignedAt = now;
-	t.target = { code: target, dueAt, setBy: actorOf(user), setAt: now };
 	if (t.status === 'Open') t.status = 'Assigned';
-	const when = whenText(target, dueAt);
-	t.updates.push({ at: now, kind: 'assigned', by: personOf(user), text: `Assigned to ${person.name}, to be done: ${when}` });
-	await saveWith(user, t, 'assigned', `${person.name}; ${when}`);
+	t.updates.push({ at: now, kind: 'assigned', by: personOf(user), text: `Assigned to ${person.name}, to be done: ${when}${said}` });
+	await saveWith(user, t, 'assigned', `${person.name}; ${when}${said}`);
 
 	let messaged = 'no-mobile';
 	const to = dmTo(person.mobile);

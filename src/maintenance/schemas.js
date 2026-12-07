@@ -215,6 +215,8 @@ export const assignBody = z.object({
 	target: z.enum(TICKET_TARGET_CODES, { message: 'Choose when it should be done.' }),
 	/** With target "date": the day it is to be done by. */
 	targetDate: z.iso.date({ message: 'Pick the date it should be done by.' }).optional(),
+	/** Why the date is moved later; needed when it is. */
+	reason: optText(300),
 }).refine((b) => b.target !== 'date' || b.targetDate, { message: 'Pick the date it should be done by.', path: ['targetDate'] });
 export const closeBody = z.object({
 	note: optText(2000).default(''),
