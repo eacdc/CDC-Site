@@ -220,3 +220,48 @@ test('editing an imported order without a PDF keeps it without a PDF', async () 
 	assert.equal(r.body.files.main_pdf, null);
 	assert.equal(r.body.estimate.available, false);
 });
+
+test('delete: an order entered in the portal, by who entered it or an admin, until it is received or billed', async () => {
+	const { uploadBill } = await import('./bill-helpers.js');
+	const admin = t.client();
+	await admin.login();
+	await makeUser(admin, 'pp1@example.test', ['prepress']);
+	await makeUser(admin, 'pp2@example.test', ['prepress']);
+	const pp1 = t.client();
+	await pp1.login('pp1@example.test', '');
+	const pp2 = t.client();
+	await pp2.login('pp2@example.test', '');
+
+	const first = (await pp1.post('/orders', await dieBody(pp1))).body;
+	const second = (await pp1.post('/orders', await dieBody(pp1, { tool_no: 2, description: 'DIE_2_SAMPLE' }))).body;
+	assert.equal((await pp1.get(`/orders/${second.id}`)).body.can_delete, true);
+	const other = (await pp2.get(`/orders/${second.id}`)).body;
+	assert.deepEqual([other.can_delete, other.delete_block], [false, 'Only the person who entered this order, or an admin, can delete it']);
+	assert.equal((await pp2.del(`/orders/${second.id}`)).status, 409);
+
+	let r = await pp1.del(`/orders/${second.id}`);
+	assert.equal(r.status, 200, r.text);
+	assert.equal((await pp1.get(`/orders/${second.id}`)).status, 404);
+	assert.equal((await pp1.get('/orders/next-number?tool_type=die')).body.tool_no, 2, 'the last number is given out again');
+	assert.equal(await t.db.collection('audit_log').countDocuments({ entity: 'order', action: 'delete' }), 1);
+
+	// on a bill that is not finished yet (bills are uploaded by a coordinator or an admin)
+	await uploadBill(admin, 'Acme Dies', {
+		invoice_no: 'A-1', invoice_date: '2026-11-29', po_numbers: [],
+		lines: [{ description: 'DIE-1 sample', items: [{ label: 'Rule', qty: 100, rate: 4, amount: 400 }], line_total: 400 }],
+		header_charges: [], taxable_value: 400, cgst: 36, sgst: 36, igst: 0, round_off: 0, total: 472,
+	});
+	r = await pp1.del(`/orders/${first.id}`);
+	assert.equal(r.status, 409);
+	assert.match(r.body.detail, /on bill A-1/);
+	await t.db.collection('invoices').updateMany({}, { $set: { status: 'rejected' } });
+
+	await admin.post(`/orders/${first.id}/received`, { received: true, received_date: '2026-11-27' });
+	assert.equal((await admin.del(`/orders/${first.id}`)).status, 409, 'a received order is kept');
+	await admin.post(`/orders/${first.id}/received`, { received: false });
+	assert.equal((await admin.del(`/orders/${first.id}`)).status, 200, 'an admin may delete it');
+
+	await t.db.collection('orders').insertOne({ tool_type: 'die', tool_no: 900, order_code: 'DIE-900', legacy: true, order_date: '2026-11-01' });
+	const legacy = await t.db.collection('orders').findOne({ order_code: 'DIE-900' });
+	assert.equal((await admin.del(`/orders/${legacy._id}`)).status, 409, 'an imported order is cancelled, not deleted');
+});

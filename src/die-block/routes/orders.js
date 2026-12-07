@@ -200,6 +200,22 @@ router.get('/orders/next-number', h(async (req, res) => {
 	res.json({ tool_no: await peekNumber(toolType), repeat_no: 0 });
 }));
 
+/** Why this user cannot delete this order, or null when they can. */
+export function deleteBlock(o, user, onBill) {
+	if (o.legacy) return 'An order imported from the sheet cannot be deleted; cancel it instead';
+	if (!(user.roles || []).includes('admin') && String(o.created_by || '') !== String(user._id)) return 'Only the person who entered this order, or an admin, can delete it';
+	if (o.received) return 'The order is marked received, so it cannot be deleted';
+	if (o.invoice_id || o.billing_status === 'billed') return 'A bill is mapped to this order, so it cannot be deleted';
+	if (onBill) return `The order is on bill ${onBill}, which is not finished yet; take it off the bill first`;
+	return null;
+}
+
+/** The bill in progress (not rejected) that has a line mapped to this order, if any. */
+export async function openBillOf(o) {
+	return db().collection('invoices').findOne({ legacy: { $ne: true }, status: { $ne: 'rejected' }, 'lines.order_id': { $in: [o._id, String(o._id)] } },
+		{ projection: { invoice_no: 1 } });
+}
+
 router.get('/orders/:id', h(async (req, res) => {
 	const d0 = db();
 	const o = await d0.collection('orders').findOne({ _id: oid(req.params.id, 'Order not found') });
@@ -232,6 +248,9 @@ router.get('/orders/:id', h(async (req, res) => {
 	}
 	const audits = await d0.collection('audit_log').find({ entity: 'order', entity_id: req.params.id }, { projection: { before: 0, after: 0 } }).sort({ time: -1 }).toArray();
 	d.audit = audits.map(jsonable);
+	const bill = o.legacy ? null : await openBillOf(o);
+	d.delete_block = deleteBlock(o, req.user, bill ? bill.invoice_no || 'in progress' : null);
+	d.can_delete = !d.delete_block && (req.user.roles || []).some((r) => r === 'admin' || r === 'prepress');
 	res.json(d);
 }));
 

@@ -1,6 +1,12 @@
 /**
  * Orders: create, edit, cancel, mark received, and the pre-fill for a die repeat.
  *
+ * Delete: an order entered in the portal (not one imported from a sheet) can be
+ * deleted by the person who entered it, or an admin, while it is still only
+ * ordered: not received, no bill mapped to it. It is removed for good; the
+ * audit log keeps the whole order. If it held the last number of its series,
+ * that number is given out again.
+ *
  * Numbering: a new order takes the next number of its series (prepress may type
  * another number as long as no order of that tool type already uses it). A die
  * repeat keeps the die number and takes the next repeat count. The tentative
@@ -23,7 +29,7 @@ import { estimate, normaliseWoodSize } from '../estimate.js';
 import { orderCode, todayIST, foilWorkCode, foilWorkEstimate, financialYear } from '../initialise/parse.js';
 import { TOOL_TYPES, PACKAGING_TYPES, SQ_INCH_TYPES } from '../config.js';
 import { rateCardFor } from './core.js';
-import { nextRepeatNo, orderStatus } from './orders.js';
+import { nextRepeatNo, orderStatus, deleteBlock, openBillOf } from './orders.js';
 import { generatePo, poChanged } from '../po.js';
 import { parse, z, isoDate } from '../validate.js';
 import { linkAndStore } from '../erp.js';
@@ -351,6 +357,23 @@ router.put('/orders/:id', prepress, h(async (req, res) => {
 	}
 	after = await orders.findOne({ _id: o._id });
 	res.json(view(after));
+}));
+
+router.delete('/orders/:id', requireRole('prepress'), h(async (req, res) => {
+	const orders = db().collection('orders');
+	const o = await orders.findOne({ _id: oid(req.params.id, 'Order not found') });
+	if (!o) throw new ApiError(404, 'Order not found');
+	const bill = await openBillOf(o);
+	const why = deleteBlock(o, req.user, bill ? bill.invoice_no || 'in progress' : null);
+	if (why) throw new ApiError(409, why);
+	await orders.deleteOne({ _id: o._id });
+	// the last number of its series is given out again
+	if (!o.repeat_no && !o.dup_no && o.tool_no) {
+		const series = o.tool_type === 'foil_work' ? `foil_work:${o.po_fy}` : o.tool_type;
+		await db().collection('counters').updateOne({ _id: series, next_value: o.tool_no + 1 }, { $set: { next_value: o.tool_no } });
+	}
+	await audit(req.user, 'order', o._id, 'delete', o, null);
+	res.json({ ok: true, deleted: o.order_code });
 }));
 
 router.post('/orders/:id/cancel', requireRole('admin'), h(async (req, res) => {

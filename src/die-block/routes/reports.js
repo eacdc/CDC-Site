@@ -242,6 +242,7 @@ async function jobCost({ from, to, mis }) {
 const erpJobs = (o) => (o.erp?.jobs || []).map((j) => `${j.job_no} (${[j.client, j.job_name].filter(Boolean).join(' - ')})`).join('; ') || null;
 
 const ERP_NOTE = {
+	sales_order: 'Sales order booked, job card not made yet',
 	product: 'Product found in the ERP, but no job card within 90 days of the order',
 	not_found: 'MIS number / job code not found in the ERP',
 	no_numbers: 'No MIS number or job code on the order',

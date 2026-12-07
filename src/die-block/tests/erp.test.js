@@ -126,3 +126,27 @@ test('link every order, the report of orders not linked, and tooling cost by ERP
 	assert.deepEqual(rep.rows.map((x) => [x.order_code, x.erp_job]), [['DIE-1', 'J00100_26_27 (Sample Client - SAMPLE CARTON)']]);
 	assert.ok((await c.get('/reports')).body.some((x) => x.key === 'erp_unmatched'));
 });
+
+test('a sales order whose job card is not made yet', async () => {
+	const order = { order_date: '2026-11-26', plant: 'kolkata', job_code: null, mis_numbers: ['50808'], description: '' };
+	const so = { id: 9, so_no: 'SL00009_26_27', so_date: '2026-11-25', client: 'Sample Client', job_name: 'SAMPLE CARTON', mis: '50808', qty: 500 };
+	const old = card({ job_date: '2026-09-01' });
+	let r = matchOrder(order, ...maps([old]), new Map([['50808', [so]]]));
+	assert.deepEqual([r.status, r.jobs.length, r.sales_orders.map((x) => x.so_no)], ['sales_order', 0, ['SL00009_26_27']], 'the new sales order is nearer than the old job card');
+	r = matchOrder(order, ...maps([card({ job_date: '2026-11-26' })]), new Map([['50808', [so]]]));
+	assert.deepEqual([r.status, r.sales_orders.length], ['job', 0], 'once its job card is made, the job card wins');
+	r = matchOrder(order, ...maps([]), new Map([['50808', [{ ...so, so_date: '2026-01-01' }]]]));
+	assert.equal(r.status, 'product', 'a sales order long before the order is only the product');
+
+	const c = t.client();
+	await c.login();
+	fakeErp.salesOrders = [so];
+	fakeErp.jobs = [old];
+	const saved = (await c.post('/orders', await dieBody(c, { mis_numbers: ['50808'], description: 'DIE_1_MIS_50808_SAMPLE' }))).body;
+	assert.equal(saved.erp.status, 'sales_order');
+	assert.equal(saved.erp.sales_orders[0].client, 'Sample Client');
+	const found = (await c.get('/erp/jobs?mis=50808')).body;
+	assert.deepEqual(found.map((j) => [j.job_no, j.status]), [['SL00009_26_27', 'sales_order'], ['J00100_26_27', 'open']]);
+	const rep = (await c.get('/reports/erp_unmatched')).body;
+	assert.equal(rep.rows[0].reason, 'Sales order booked, job card not made yet');
+});

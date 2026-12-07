@@ -40,11 +40,18 @@ const { setErpSource } = await import('../erp.js');
 /**
  * A made-up ERP: tests put job cards in fakeErp.jobs, each
  * { id, job_no, no, fyear, job_date, client, job_name, mis, qty, cancelled, closed, plant? }.
+ * Sales order lines with no job card yet go in fakeErp.salesOrders, each
+ * { id, so_no, so_date, client, job_name, mis, qty, plant? }.
  * fakeErp.fail = true makes every read fail, as an unreachable ERP would.
  */
 export const fakeErp = {
 	jobs: [],
+	salesOrders: [],
 	fail: false,
+	async salesOrdersByMis(plant, mis) {
+		if (this.fail) throw new Error('connection refused');
+		return this.salesOrders.filter((x) => (x.plant || 'kolkata') === plant && mis.includes(String(x.mis))).map((x) => ({ ...x, plant }));
+	},
 	async jobsByNumber(plant, keys) {
 		if (this.fail) throw new Error('connection refused');
 		return this.jobs.filter((j) => (j.plant || 'kolkata') === plant && keys.includes(`${j.no}|${j.fyear}`)).map((j) => ({ ...j, plant }));
@@ -101,6 +108,7 @@ export async function startPortal() {
 			setDb(t.db);
 			setStorage(new LocalStorage(join(dir, `t${n}`)));
 			fakeErp.jobs = [];
+			fakeErp.salesOrders = [];
 			fakeErp.fail = false;
 			await ready();
 			return t.db;
