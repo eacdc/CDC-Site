@@ -84,7 +84,8 @@ const pin = z.string().regex(/^\d{4}$/, 'The PIN must be 4 digits.');
 
 export const userCreateBody = z.object({
 	name: text(80).min(2, 'Enter the name.'),
-	mobile: z.union([z.string(), z.number()]).transform(String),
+	/** Not used for a view-only user (they sign in with the name). */
+	mobile: z.union([z.string(), z.number()]).transform(String).default(''),
 	pin,
 	role: z.enum(ROLE_CODES),
 	plants: z.array(z.enum(PLANT_CODES)).default([]),
