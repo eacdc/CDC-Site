@@ -91,6 +91,8 @@ export const CAN = {
 	issueStock: ['admin', 'coordinator', 'plant_head', 'engineer', 'stores'],
 	/** Receive goods against a PO, opening stock, adjustments (admin only for now, like purchase). */
 	manageStock: ['admin'],
+	/** Reports such as downtime by criticality (Manu, 7 Dec 2026). */
+	viewReports: ['admin', 'management', 'coordinator', 'plant_head', 'viewer'],
 };
 export const PRIVILEGED_ROLES = ['admin', 'management'];
 

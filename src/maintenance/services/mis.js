@@ -125,7 +125,7 @@ export async function misData({ now = new Date(), plant = '' } = {}) {
 	return dataRows(rows, starts, now);
 }
 
-const istText = (d) => (d ? new Date(new Date(d).getTime() + IST_MS).toISOString().slice(0, 16).replace('T', ' ') : '');
+export const istText = (d) => (d ? new Date(new Date(d).getTime() + IST_MS).toISOString().slice(0, 16).replace('T', ' ') : '');
 const hm = (ms) => (ms == null ? '' : `${Math.floor(ms / 3600000)}:${String(Math.floor((ms % 3600000) / 60000)).padStart(2, '0')}`);
 
 export function dataRows(rows, starts, now) {
@@ -166,7 +166,7 @@ export function misDataCsv(rows) {
 	return toCsv([DATA_COLUMNS.map(([, h]) => h), ...rows.map((r) => DATA_COLUMNS.map(([k]) => r[k]))]);
 }
 
-function toCsv(rows) {
+export function toCsv(rows) {
 	const cell = (v) => {
 		const s = String(v ?? '');
 		return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;

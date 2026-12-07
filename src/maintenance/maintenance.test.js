@@ -16,6 +16,7 @@ import { decideMatches, billChecks, netRate, lineNet } from './services/bill-ai.
 import { billKeyOf } from './services/bills.js';
 import { registerRows, monthOf } from './services/stock.js';
 import { weekStart, weekNumbers, misCsv, deficit, dataRows, misDataCsv } from './services/mis.js';
+import { downtimePeriods, minutesIn, downtimeNumbers, downtimeCsv, downtimeDataCsv } from './services/downtime.js';
 import { setTarget, firstDateAt } from './services/tickets.js';
 
 test('asset IDs are PLANT-DEPT-NNN and match the pattern', () => {
@@ -853,4 +854,48 @@ test('MIS raw data: one row per ticket counted, saying how it counted each week'
 	const csv = misDataCsv(out);
 	assert.match(csv, /^Ticket,Plant,Machine ID,/);
 	assert.match(csv, /"2026-12-05 11:30 Same day → By 08 Dec: Waiting, for the part"/);
+});
+
+test('downtime periods: weeks, month till date, last 30 / 90 / 365 days (India time)', () => {
+	const now = new Date('2026-12-10T06:00:00Z'); // Thu 10 Dec, 11:30 IST
+	const p = Object.fromEntries(downtimePeriods(now).map((x) => [x.key, x]));
+	assert.equal(p.lastWeek.from.toISOString(), '2026-11-29T18:30:00.000Z');
+	assert.equal(p.lastWeek.to.toISOString(), '2026-12-06T18:30:00.000Z');
+	assert.equal(p.thisWeek.from.toISOString(), '2026-12-06T18:30:00.000Z');
+	assert.equal(p.mtd.from.toISOString(), '2026-11-30T18:30:00.000Z');
+	assert.equal(p.d30.from.toISOString(), '2026-11-10T18:30:00.000Z');
+	assert.equal(p.d365.from.toISOString(), '2025-12-10T18:30:00.000Z');
+});
+
+test('downtime by criticality: hours inside each period, open ones till now, not rated apart', () => {
+	const now = new Date('2026-12-10T06:00:00Z');
+	const periods = downtimePeriods(now);
+	const h = (iso) => new Date(iso);
+	const tickets = [
+		// A: Sun 6 Dec 22:00 IST → Mon 7 Dec 02:00 IST: 2 h last week, 2 h this week
+		{ ticketNo: 'TK-PAN-0001', plant: 'PAN', assetId: 'PAN-PRT-001', status: 'Closed', downSince: h('2026-12-06T16:30:00Z'), runningAt: h('2026-12-06T20:30:00Z') },
+		// C machine, still down since Thu 9:30 IST: 2 h till now
+		{ ticketNo: 'TK-PAN-0002', plant: 'PAN', assetId: 'PAN-PRT-002', status: 'Assigned', downSince: h('2026-12-10T04:00:00Z') },
+		// not rated, in October: only in 90 / 365 days
+		{ ticketNo: 'TK-AHM-0001', plant: 'AHM', assetId: 'AHM-PRT-001', status: 'Closed', downSince: h('2026-10-01T04:00:00Z'), runningAt: null, closedAt: h('2026-10-01T05:30:00Z') },
+	];
+	const machines = new Map([['PAN-PRT-001', { name: 'Heidelberg', criticality: 'A' }], ['PAN-PRT-002', { name: 'Komori', criticality: 'C' }], ['AHM-PRT-001', { name: 'AHM Press', criticality: null }]]);
+	assert.equal(minutesIn(tickets[0], periods[0], now), 120);
+	assert.equal(minutesIn(tickets[0], periods[1], now), 120);
+	const r = downtimeNumbers(tickets, machines, periods, now);
+	const g = Object.fromEntries(r.groups.map((x) => [x.label, x.per]));
+	assert.deepEqual(g.A.lastWeek, { breakdowns: 1, minutes: 120 });
+	assert.deepEqual(g.A.thisWeek, { breakdowns: 1, minutes: 120 });
+	assert.deepEqual(g.A.d30, { breakdowns: 1, minutes: 240 });
+	assert.deepEqual(g.C.thisWeek, { breakdowns: 1, minutes: 120 });
+	assert.deepEqual(g['Not rated'].d30, { breakdowns: 0, minutes: 0 });
+	assert.deepEqual(g['Not rated'].d90, { breakdowns: 1, minutes: 90 });
+	assert.deepEqual(g.Total.d365, { breakdowns: 3, minutes: 450 });
+	assert.equal(r.machines.find((m) => m.assetId === 'PAN-PRT-002').down, true);
+	const csv = downtimeCsv(r);
+	assert.match(csv, /Period,Last week,,This week,,Month till date,,Last 30 days,,Last 90 days,,Last 365 days,/);
+	assert.match(csv, /\r\nA,1,2\.0,1,2\.0,1,4\.0,1,4\.0,1,4\.0,1,4\.0\r\n/);
+	assert.match(csv, /\r\nTotal,1,2\.0,2,4\.0,2,6\.0,2,6\.0,3,7\.5,3,7\.5\r\n/);
+	const data = downtimeDataCsv(r);
+	assert.match(data, /TK-PAN-0002,Panchla,PAN-PRT-002,Komori,C,Assigned,2026-12-10 09:30,Still down,2:00,,2\.0,/);
 });
