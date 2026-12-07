@@ -4634,7 +4634,11 @@ router.get('/inventory-summary/client-monthly', async (req, res) => {
             openingKg: row.OpeningKG ?? 0,
             inKg: row.InKG ?? 0,
             outKg: row.OutKG ?? 0,
-            closingKg: row.ClosingKG ?? 0
+            closingKg: row.ClosingKG ?? 0,
+            openingValue: row.OpeningValue ?? 0,
+            inValue: row.InValue ?? 0,
+            outValue: row.OutValue ?? 0,
+            closingValue: row.ClosingValue ?? 0
         }));
 
         return res.json({ status: true, records });
