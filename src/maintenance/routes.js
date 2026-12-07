@@ -49,7 +49,7 @@
  *   POST /tickets/:ticketNo/type         { type: Breakdown | Issue }
  *   GET  /assignees?plant=PAN            who a ticket can be given to
  *   GET  /mis?plant                      the weekly MIS numbers (last and this week), and the sheet link for admin
- *   GET  /public/mis.csv?key=…&plant     the same as CSV for Google Sheets' IMPORTDATA (no sign-in: the key)
+ *   GET  /public/mis.csv?key=…&plant     the same as CSV for Google Sheets' IMPORTDATA (no sign-in: the key), with the downtime by criticality below it
  *   GET  /public/mis-data.csv?key=…&plant  the tickets behind those numbers, one row each, to check by hand
  *   GET  /downtime?plant                 machine downtime by criticality (A/B/C/not rated) over six periods, machine-wise and per breakdown
  *   GET  /downtime/breakdowns.csv?plant  the breakdowns behind it, to download
@@ -212,7 +212,9 @@ router.post('/public/machines/:assetId/report', acceptPhoto, async (req, res) =>
 router.get('/public/mis.csv', async (req, res) => {
 	if (!misKeyOk(req.query.key)) throw new ApiError(404, 'NOT_FOUND', 'Not found.');
 	const plant = PLANT_CODES.includes(String(req.query.plant || '')) ? String(req.query.plant) : '';
-	res.type('text/csv').send(misCsv(await misWeeks({ plant })));
+	// The MIS table (rows 1-11), then the downtime by criticality below it (from row 13).
+	const [mis, downtime] = await Promise.all([misWeeks({ plant }), downtimeReport({ plants: plant ? [plant] : null })]);
+	res.type('text/csv').send(misCsv(mis) + '\r\n' + downtimeCsv(downtime));
 });
 
 // The tickets behind the MIS numbers, to check them by hand.

@@ -102,7 +102,7 @@ Every response is JSON; errors are `{ "error": "message", "code": "CODE" }`.
 | POST | `/tickets/:ticketNo/type` | admin, coordinator, plant head | `{ type: Breakdown \| Issue }` |
 | GET | `/assignees?plant=PAN` | admin, coordinator, plant head | people a ticket can be assigned to |
 | GET | `/mis?plant` | admin, coordinator, plant head, view only | weekly MIS, last and this week (Mon–Sun IST): assigned within 3 hours, closed within the tentative time, extensions, backlogs; admin also gets `link` |
-| GET | `/public/mis.csv?key=…&plant` | no sign-in (the key) | the MIS as CSV for Google Sheets `=IMPORTDATA(link)` |
+| GET | `/public/mis.csv?key=…&plant` | no sign-in (the key) | the MIS as CSV for Google Sheets `=IMPORTDATA(link)`: the MIS table in rows 1–11, the downtime by criticality from row 13 |
 | GET | `/public/mis-data.csv?key=…&plant` | no sign-in (the key) | the tickets behind the MIS, one row each, with how each counted in each week (admin's `/mis` gives `dataLink`) |
 | GET | `/downtime?plant` | admin, management, coordinator, plant head, view only | downtime by criticality (A/B/C/not rated, total) for last week, this week, month till date, last 30/90/365 days; machine-wise and per breakdown. From Breakdown tickets (stopped → running again, open ones till now, clipped to each period); admin also gets `link` and `dataLink` |
 | GET | `/downtime/breakdowns.csv?plant` | same | the breakdowns behind it, with hours in each period |
