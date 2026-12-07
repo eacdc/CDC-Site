@@ -35,7 +35,7 @@ delete process.env.DB_HOST;
 const { setDb, ready, closeDieBlock } = await import('../db.js');
 const { LocalStorage, setStorage } = await import('../storage.js');
 const { default: router } = await import('../routes.js');
-const { setErpSource } = await import('../erp.js');
+const { setErpSource, clearClientCache } = await import('../erp.js');
 
 /**
  * A made-up ERP: tests put job cards in fakeErp.jobs, each
@@ -47,7 +47,17 @@ const { setErpSource } = await import('../erp.js');
 export const fakeErp = {
 	jobs: [],
 	salesOrders: [],
+	clientNames: [],
+	products: [], // { client, name, mis }
 	fail: false,
+	async clients() {
+		if (this.fail) throw new Error('connection refused');
+		return this.clientNames.map((name) => ({ name }));
+	},
+	async productsOf(plant, client) {
+		if (this.fail) throw new Error('connection refused');
+		return this.products.filter((p) => p.client === client).map((p) => ({ name: p.name, mis: p.mis }));
+	},
 	async salesOrdersByMis(plant, mis) {
 		if (this.fail) throw new Error('connection refused');
 		return this.salesOrders.filter((x) => (x.plant || 'kolkata') === plant && mis.includes(String(x.mis))).map((x) => ({ ...x, plant }));
@@ -109,6 +119,9 @@ export async function startPortal() {
 			setStorage(new LocalStorage(join(dir, `t${n}`)));
 			fakeErp.jobs = [];
 			fakeErp.salesOrders = [];
+			fakeErp.clientNames = [];
+			fakeErp.products = [];
+			clearClientCache();
 			fakeErp.fail = false;
 			await ready();
 			return t.db;
