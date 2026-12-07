@@ -9,11 +9,17 @@
  *     usually written with MIS numbers only, so its job card is the one of
  *     that product booked closest to the order date.
  *
+ * A product booked on a sales order whose job card is not made yet is found
+ * through the sales order line (JobOrderBookingDetails -> ProductMaster, whose
+ * RefProductMasterCode is the MIS number): if that line is closer to the order
+ * date than any job card of the product, the order is linked to the sales order.
+ *
  * The ERP starts in April 2025, so older orders are marked "before the ERP".
  * The result is stored on the order as `erp`:
- *   { status, jobs: [...], mis_checked, product_jobs, checked_at, error }
- *   status: job (a job card found), product (the product is in the ERP but no
- *   job card near the order date), not_found, no_numbers, before_erp, error.
+ *   { status, jobs: [...], sales_orders: [...], mis_checked, product_jobs, checked_at, error }
+ *   status: job (a job card found), sales_order (only a sales order, no job card
+ *   yet), product (the product is in the ERP but nothing near the order date),
+ *   not_found, no_numbers, before_erp, error.
  *
  * Tests swap the ERP for a fake with setErpSource().
  */
@@ -109,6 +115,17 @@ async function sqlSource() {
 			WHERE ${where}`, keys),
 		jobsByMis: (plant, mis) => run(plant, `SELECT ${cols} FROM JobBookingJobCard J
 			WHERE ${where} AND J.RefProductMasterCode IN (SELECT value FROM STRING_SPLIT(@list, ','))`, mis),
+		/** Open sales order lines of these products that have no job card yet. */
+		salesOrdersByMis: (plant, mis) => run(plant, `SELECT D.OrderBookingDetailsID AS id, D.SalesOrderNo AS so_no,
+				CONVERT(char(10), D.OrderBookingDate, 23) AS so_date, L.LedgerName AS client, D.JobName AS job_name,
+				P.RefProductMasterCode AS mis, D.OrderQuantity AS qty
+			FROM JobOrderBookingDetails D
+			JOIN ProductMaster P ON P.ProductMasterID = D.ProductMasterID
+			LEFT JOIN LedgerMaster L ON L.LedgerID = D.LedgerID
+			WHERE D.CompanyID = ${COMPANY_ID} AND ISNULL(D.IsDeletedTransaction, 0) = 0 AND ISNULL(D.IsOrderClose, 0) = 0
+				AND P.RefProductMasterCode IN (SELECT value FROM STRING_SPLIT(@list, ','))
+				AND NOT EXISTS (SELECT 1 FROM JobBookingJobCard J WHERE J.OrderBookingDetailsID = D.OrderBookingDetailsID
+					AND J.CompanyID = ${COMPANY_ID} AND ISNULL(J.IsDeletedTransaction, 0) = 0)`, mis),
 	};
 }
 
@@ -135,13 +152,21 @@ function jobView(j, how) {
 	};
 }
 
-/** What an order is linked to, from the job cards fetched for its numbers. Pure, for tests. */
-export function matchOrder(order, byNumber, byMis) {
+function soView(x) {
+	return {
+		plant: x.plant, so_line_id: Number(x.id), so_no: String(x.so_no || '').trim(), so_date: x.so_date, client: x.client || null,
+		job_name: x.job_name ? String(x.job_name).trim() : null, mis: x.mis ? String(x.mis).trim() : null, qty: x.qty == null ? null : Number(x.qty),
+	};
+}
+
+/** What an order is linked to, from the job cards (and sales orders without one) fetched for its numbers. Pure, for tests. */
+export function matchOrder(order, byNumber, byMis, soByMis = new Map()) {
 	const date = order.order_date;
-	if (!date || date < ERP_START) return { status: 'before_erp', jobs: [], mis_checked: [], product_jobs: 0 };
+	const none = { jobs: [], sales_orders: [], mis_checked: [], product_jobs: 0 };
+	if (!date || date < ERP_START) return { status: 'before_erp', ...none };
 	const code = parseJobCode(order.job_code);
 	const mis = misNumbersOf(order);
-	if (!code && !mis.length) return { status: 'no_numbers', jobs: [], mis_checked: [], product_jobs: 0 };
+	if (!code && !mis.length) return { status: 'no_numbers', ...none };
 
 	const jobs = [];
 	if (code) {
@@ -149,16 +174,23 @@ export function matchOrder(order, byNumber, byMis) {
 		if (hit) jobs.push(jobView(hit, 'job_code'));
 	}
 	let productJobs = 0;
+	const salesOrders = [];
 	for (const m of mis) {
 		const cards = (byMis.get(m) || []).filter((j) => !j.cancelled);
+		const sos = soByMis.get(m) || [];
 		productJobs += cards.length;
-		if (!cards.length || jobs.some((j) => j.mis === m)) continue;
-		const nearest = cards.reduce((a, b) => (days(b.job_date, date) < days(a.job_date, date) ? b : a));
-		if (days(nearest.job_date, date) <= NEAR_DAYS && !jobs.some((j) => j.job_booking_id === Number(nearest.id))) jobs.push(jobView(nearest, 'mis'));
+		if (jobs.some((j) => j.mis === m)) continue;
+		// the nearest to the order date of the product's job cards and its sales orders without one
+		const options = [...cards.map((j) => ({ d: j.job_date, job: j })), ...sos.map((x) => ({ d: x.so_date, so: x }))];
+		if (!options.length) continue;
+		const nearest = options.reduce((a, b) => (days(b.d, date) < days(a.d, date) ? b : a));
+		if (days(nearest.d, date) > NEAR_DAYS) continue;
+		if (nearest.job && !jobs.some((j) => j.job_booking_id === Number(nearest.job.id))) jobs.push(jobView(nearest.job, 'mis'));
+		if (nearest.so && !salesOrders.some((x) => x.so_line_id === Number(nearest.so.id))) salesOrders.push(soView(nearest.so));
 	}
 	jobs.sort((a, b) => a.job_date.localeCompare(b.job_date));
-	const status = jobs.length ? 'job' : productJobs ? 'product' : 'not_found';
-	return { status, jobs, mis_checked: mis, product_jobs: productJobs };
+	const status = jobs.length ? 'job' : salesOrders.length ? 'sales_order' : productJobs || [...soByMis.values()].some((x) => x.length) ? 'product' : 'not_found';
+	return { status, jobs, sales_orders: salesOrders, mis_checked: mis, product_jobs: productJobs };
 }
 
 /** Fetches the job cards for many orders in a few queries, and matches each order. */
@@ -176,6 +208,7 @@ export async function linkOrders(orders) {
 	for (const [plant, w] of Object.entries(want)) {
 		const byNumber = new Map();
 		const byMis = new Map();
+		const soByMis = new Map();
 		const keys = [...w.keys];
 		const mis = [...w.mis];
 		for (let i = 0; i < keys.length; i += 800) {
@@ -186,13 +219,17 @@ export async function linkOrders(orders) {
 				const k = String(j.mis).trim();
 				byMis.set(k, [...(byMis.get(k) || []), j]);
 			}
+			for (const x of src.salesOrdersByMis ? await src.salesOrdersByMis(plant, mis.slice(i, i + 800)) : []) {
+				const k = String(x.mis).trim();
+				soByMis.set(k, [...(soByMis.get(k) || []), x]);
+			}
 		}
-		found[plant] = { byNumber, byMis };
+		found[plant] = { byNumber, byMis, soByMis };
 	}
-	const none = { byNumber: new Map(), byMis: new Map() };
+	const none = { byNumber: new Map(), byMis: new Map(), soByMis: new Map() };
 	return orders.map((o) => {
 		const f = found[o.plant || 'kolkata'] || none;
-		return matchOrder(o, f.byNumber, f.byMis);
+		return matchOrder(o, f.byNumber, f.byMis, f.soByMis);
 	});
 }
 
@@ -204,7 +241,7 @@ export async function linkAndStore(orders) {
 		results = await linkOrders(orders);
 	} catch (e) {
 		const error = `The ERP could not be read: ${e.message}`;
-		results = orders.map(() => ({ status: 'error', jobs: [], mis_checked: [], product_jobs: 0, error }));
+		results = orders.map(() => ({ status: 'error', jobs: [], sales_orders: [], mis_checked: [], product_jobs: 0, error }));
 	}
 	const ops = orders.map((o, i) => ({ updateOne: { filter: { _id: o._id }, update: { $set: { erp: { ...results[i], checked_at: now } } } } }));
 	if (ops.length) await db().collection('orders').bulkWrite(ops, { ordered: false });
@@ -224,5 +261,12 @@ export async function lookupJobs({ plant = 'kolkata', code, mis, date }) {
 	const list = misNumbersOf({ mis_numbers: String(mis || '').split(/[,\s&/]+/) });
 	if (!list.length) return [];
 	const rows = (await src.jobsByMis(plant, list)).filter((j) => !j.cancelled);
-	return rows.sort((a, b) => String(b.job_date).localeCompare(String(a.job_date))).slice(0, 20).map((j) => jobView(j, 'mis'));
+	const jobs = rows.sort((a, b) => String(b.job_date).localeCompare(String(a.job_date))).slice(0, 20).map((j) => jobView(j, 'mis'));
+	// sales orders of the product with no job card yet, listed first as the newest
+	const sos = src.salesOrdersByMis ? await src.salesOrdersByMis(plant, list) : [];
+	const pending = sos.map(soView).sort((a, b) => b.so_date.localeCompare(a.so_date)).map((x) => ({
+		plant: x.plant, job_booking_id: null, so_line_id: x.so_line_id, job_no: x.so_no, job_date: x.so_date, client: x.client, job_name: x.job_name,
+		mis: x.mis, qty: x.qty, status: 'sales_order', matched_by: 'mis',
+	}));
+	return [...pending, ...jobs];
 }
