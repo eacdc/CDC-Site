@@ -314,7 +314,7 @@ function* sheetRows(ws, width) {
 }
 
 export function readWorkbook(data) {
-	return XLSX.read(data, { type: 'buffer', cellNF: true, cellDates: false, cellHTML: false, cellText: false });
+	return XLSX.read(data, { type: 'buffer', cellNF: true, cellDates: false, cellHTML: false, cellText: false, cellStyles: true });
 }
 
 // ---------------------------------------------------------------- main
@@ -379,6 +379,14 @@ export function parseWorkbook(data, today) {
 		parseTab(wb.Sheets[c.tab], toolType, c, today, res);
 	}
 	return res;
+}
+
+/** A cell filled red (FF0000, CC0000...): strong red, little green and blue. */
+export function isRed(cell) {
+	const rgb = String(cell?.s?.fgColor?.rgb || '').slice(-6);
+	if (!/^[0-9A-F]{6}$/i.test(rgb)) return false;
+	const [r, g, b] = [0, 2, 4].map((i) => parseInt(rgb.slice(i, i + 2), 16));
+	return r >= 0xb0 && g <= 0x40 && b <= 0x40;
 }
 
 function tabReport(toolType, tab) {
@@ -475,6 +483,8 @@ function parseTab(ws, toolType, c, today, res) {
 		if (vendorRaw) res.vendorNames.set(vendorRaw, (res.vendorNames.get(vendorRaw) || 0) + 1);
 
 		const received = (s(at(row, 'received')) || '').toLowerCase() === 'yes';
+		// a die row filled red in the packaging sheet: the die has been thrown away
+		const discarded = toolType === 'die' && isRed(ws[XLSX.utils.encode_cell({ r: rown - 1, c: 0 })]);
 		if (!received) receivedDate = null;
 		parsed.push({
 			tool_type: toolType, row: rown, tool_no: toolNo, repeat_no: 0, dup_no: 0, order_code: '',
@@ -485,6 +495,7 @@ function parseTab(ws, toolType, c, today, res) {
 			spec, vendor_raw: vendorRaw, plan_date: planDate, received, received_date: receivedDate,
 			inv_no: invNo, inv_val: invVal, inv_date: invDate, legacy_data: legacy,
 			number_text: numberText, has_repeat_marker: marker, explicit_repeat: explicit,
+			...(discarded ? { extra: { discarded: true, discarded_date: null, discard_reason: 'Marked red in the register', discarded_by: null, discarded_by_name: null } } : {}),
 		});
 		for (const msg of issues) issue(rown, 'warning', msg);
 		if (toolNo) rep.max_number = Math.max(rep.max_number, toolNo);
