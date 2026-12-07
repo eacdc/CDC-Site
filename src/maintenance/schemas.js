@@ -178,6 +178,9 @@ export const ticketsQuery = z.object({
 	mine: flag,
 	overdue: flag,
 	search: optText(100),
+	/** Reported on or after / on or before this day (India time). */
+	from: z.iso.date().optional(),
+	to: z.iso.date().optional(),
 });
 
 /** The tickets on screen, in their order, for the Excel download. */

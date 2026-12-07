@@ -317,11 +317,19 @@ export async function listTickets(user, q = {}) {
 		filter.status = { $in: OPEN_TICKET_STATUSES };
 		filter['target.dueAt'] = { $lt: new Date() };
 	}
+	if (q.from || q.to) {
+		// Whole days, India time: from 00:00 on `from` to 23:59 on `to`.
+		filter.reportedAt = {
+			...(q.from ? { $gte: new Date(`${q.from}T00:00:00+05:30`) } : {}),
+			...(q.to ? { $lte: new Date(`${q.to}T23:59:59.999+05:30`) } : {}),
+		};
+	}
 	if (q.search) {
 		const re = new RegExp(escapeRegex(q.search), 'i');
 		filter.$or = [{ ticketNo: re }, { assetId: re }, { machineName: re }, { problem: re }, { 'reportedBy.name': re }, { 'assignedTo.name': re }];
 	}
-	const rows = await Ticket.find(filter, LIST_FIELDS).sort({ reportedAt: -1 }).limit(view === 'open' ? 1000 : 300).lean();
+	// Closed and All show the latest 300, or up to 3000 within a date range.
+	const rows = await Ticket.find(filter, LIST_FIELDS).sort({ reportedAt: -1 }).limit(view === 'open' ? 1000 : q.from || q.to ? 3000 : 300).lean();
 	const tickets = rows.map((t) => present(t)).sort(sortTickets);
 
 	const openRows = await Ticket.find({ plant: filter.plant, status: { $in: OPEN_TICKET_STATUSES } }, { type: 1, status: 1, assignedTo: 1, target: 1 }).lean();
