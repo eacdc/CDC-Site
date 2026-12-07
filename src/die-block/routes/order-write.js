@@ -388,6 +388,23 @@ router.post('/orders/:id/cancel', requireRole('admin'), h(async (req, res) => {
 	res.json({ ok: true, status: 'cancelled' });
 }));
 
+router.post('/orders/:id/discard', requireRole('prepress', 'coordinator'), h(async (req, res) => {
+	// The die or block is thrown away: it can no longer be used (or undo that).
+	const body = parse(z.object({ discarded: z.boolean().default(true), reason: z.string().trim().max(500).default(''), date: isoDate.nullish() }), req.body);
+	const orders = db().collection('orders');
+	const o = await orders.findOne({ _id: oid(req.params.id, 'Order not found') });
+	if (!o) throw new ApiError(404, 'Order not found');
+	if (o.tool_type === 'foil_work') throw new ApiError(422, 'Foil job work is a service, there is nothing to discard');
+	if (o.cancelled) throw new ApiError(409, 'The order is cancelled');
+	const upd = body.discarded
+		? { discarded: true, discarded_date: body.date || todayIST(), discard_reason: body.reason || null, discarded_by: req.user._id, discarded_by_name: req.user.name ?? null }
+		: { discarded: false, discarded_date: null, discard_reason: null, discarded_by: null, discarded_by_name: null };
+	await orders.updateOne({ _id: o._id }, { $set: upd });
+	await audit(req.user, 'order', o._id, body.discarded ? 'discard' : 'undo_discard',
+		{ discarded: o.discarded ?? false, discarded_date: o.discarded_date ?? null, discard_reason: o.discard_reason ?? null }, upd);
+	res.json({ ok: true, ...upd, status: orderStatus({ ...o, ...upd }) });
+}));
+
 router.post('/orders/:id/received', requireRole('prepress', 'coordinator'), h(async (req, res) => {
 	// Mark a tool received by hand before its bill arrives (or undo that).
 	const body = parse(z.object({ received: z.boolean().default(true), received_date: isoDate.nullish() }), req.body);

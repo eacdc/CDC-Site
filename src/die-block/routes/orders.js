@@ -38,7 +38,7 @@ export function qnum(v, name, { required = false, min, max, int = false } = {}) 
 	return n;
 }
 
-export function buildQuery({ q, tool_type, vendor_id, date_from, date_to, received, billed, legacy, has_exception, include_cancelled = true } = {}) {
+export function buildQuery({ q, tool_type, vendor_id, date_from, date_to, received, billed, legacy, discarded, has_exception, include_cancelled = true } = {}) {
 	const clauses = [];
 	if (q && q.trim()) {
 		for (const word of q.trim().split(/\s+/)) {
@@ -56,6 +56,7 @@ export function buildQuery({ q, tool_type, vendor_id, date_from, date_to, receiv
 	if (billed === true) clauses.push({ billing_status: 'billed' });
 	else if (billed === false) clauses.push({ billing_status: { $ne: 'billed' } });
 	if (legacy !== undefined) clauses.push(legacy ? { legacy: true } : { legacy: { $ne: true } });
+	if (discarded !== undefined) clauses.push(discarded ? { discarded: true } : { discarded: { $ne: true } });
 	if (has_exception !== undefined) clauses.push(has_exception ? { has_exception: true } : { has_exception: { $ne: true } });
 	if (!include_cancelled) clauses.push({ cancelled: { $ne: true } });
 	return clauses.length ? { $and: clauses } : {};
@@ -72,6 +73,7 @@ export function filtersFrom(query) {
 		received: qbool(query.received, 'received'),
 		billed: qbool(query.billed, 'billed'),
 		legacy: qbool(query.legacy, 'legacy'),
+		discarded: qbool(query.discarded, 'discarded'),
 		has_exception: qbool(query.has_exception, 'has_exception'),
 	});
 }
@@ -80,11 +82,12 @@ export const SORT = { order_date: -1, tool_no: -1, repeat_no: -1 };
 const LIST_FIELDS = Object.fromEntries([
 	'tool_type', 'tool_no', 'repeat_no', 'dup_no', 'order_code', 'order_date', 'vendor_id', 'vendor_raw', 'description', 'ups',
 	'ups_text', 'ups_mixed', 'dimension_mm', 'received', 'received_date', 'billing_status', 'invoice_line_value', 'legacy_invoice',
-	'estimate.total', 'legacy', 'cancelled', 'mis_numbers', 'job_code', 'spec', 'plant', 'client', 'po_no',
+	'estimate.total', 'legacy', 'cancelled', 'discarded', 'mis_numbers', 'job_code', 'spec', 'plant', 'client', 'po_no',
 ].map((f) => [f, 1]));
 
 export function orderStatus(o) {
 	if (o.cancelled) return 'cancelled';
+	if (o.discarded) return 'discarded';
 	if (o.billing_status === 'billed') return 'billed';
 	if (o.received) return 'received';
 	if (o.billing_status === 'closed_legacy') return 'closed';
@@ -179,6 +182,7 @@ router.get('/orders/dimension-search', h(async (req, res) => {
 			ups: o.ups ?? null, ups_text: o.ups_text ?? null, board: o.spec?.board ?? null, machine: o.spec?.machine ?? null,
 			wood_size: o.spec?.wood_size ?? null, vendor_name: vendorName(names, o), last_order_date: o.order_date ?? null,
 			repeat_count: Math.max(o.repeat_no || 0, d.orders - 1), difference_mm: roundHalfUp(diff, 1),
+			discarded: !!o.discarded, // the latest die of this number is in the trash: a repeat makes a new one
 		};
 	});
 	out.sort((a, b2) => a.difference_mm - b2.difference_mm || (b2.tool_no || 0) - (a.tool_no || 0));

@@ -265,3 +265,27 @@ test('delete: an order entered in the portal, by who entered it or an admin, unt
 	const legacy = await t.db.collection('orders').findOne({ order_code: 'DIE-900' });
 	assert.equal((await admin.del(`/orders/${legacy._id}`)).status, 409, 'an imported order is cancelled, not deleted');
 });
+
+test('discard: the die is thrown away; it shows as discarded, can be found, and can be undone', async () => {
+	const { isRed } = await import('../initialise/parse.js');
+	assert.ok(isRed({ s: { fgColor: { rgb: 'FF0000' } } }) && isRed({ s: { fgColor: { rgb: 'FFCC0000' } } }));
+	assert.ok(!isRed({ s: { fgColor: { rgb: 'FF9900' } } }) && !isRed({ s: { fgColor: { rgb: 'FFFFFF' } } }) && !isRed({}));
+
+	const c = t.client();
+	await c.login();
+	const o = (await c.post('/orders', await dieBody(c))).body;
+	let r = await c.post(`/orders/${o.id}/discard`, { reason: 'Blade broken', date: '2026-12-05' });
+	assert.equal(r.status, 200, r.text);
+	assert.equal(r.body.status, 'discarded');
+	const got = (await c.get(`/orders/${o.id}`)).body;
+	assert.deepEqual([got.status, got.discarded_date, got.discard_reason], ['discarded', '2026-12-05', 'Blade broken']);
+	assert.deepEqual((await c.get('/orders?discarded=true')).body.rows.map((x) => x.id), [o.id]);
+	assert.equal((await c.get('/orders?discarded=false')).body.total, 0);
+	const dims = (await c.get('/orders/dimension-search?l=50&b=28&h=87')).body;
+	assert.equal(dims[0].discarded, true);
+	assert.equal(await t.db.collection('audit_log').countDocuments({ entity: 'order', action: 'discard' }), 1);
+
+	r = await c.post(`/orders/${o.id}/discard`, { discarded: false });
+	assert.equal(r.body.status, 'ordered');
+	assert.equal((await c.get(`/orders/${o.id}`)).body.discarded, false);
+});
