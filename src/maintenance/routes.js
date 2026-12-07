@@ -51,6 +51,9 @@
  *   GET  /mis?plant                      the weekly MIS numbers (last and this week), and the sheet link for admin
  *   GET  /public/mis.csv?key=…&plant     the same as CSV for Google Sheets' IMPORTDATA (no sign-in: the key)
  *   GET  /public/mis-data.csv?key=…&plant  the tickets behind those numbers, one row each, to check by hand
+ *   GET  /downtime?plant                 machine downtime by criticality (A/B/C/not rated) over six periods, machine-wise and per breakdown
+ *   GET  /downtime/breakdowns.csv?plant  the breakdowns behind it, to download
+ *   GET  /public/downtime.csv?key=…&plant · /public/downtime-data.csv?key=…&plant  the same for Google Sheets (no sign-in: the key)
  *
  * Purchase orders (admin): PO numbers go in URLs with _ for / (PO_CDC-K_298_26-27).
  *   GET  /po/setup                       types, addresses, next PO number per plant
@@ -116,6 +119,7 @@ import {
 } from './services/tickets.js';
 import { whatsappStatus } from './services/wa-post.js';
 import { misWeeks, misCsv, misData, misDataCsv, misKey, misKeyOk } from './services/mis.js';
+import { downtimeReport, downtimeCsv, downtimeDataCsv } from './services/downtime.js';
 import {
 	listMachines, getMachine, createMachine, updateMachine, setStatus, setCriticality, retireMachine, restoreMachine,
 	machinesForLabels, qrUrl,
@@ -217,6 +221,19 @@ router.get('/public/mis-data.csv', async (req, res) => {
 	const plant = PLANT_CODES.includes(String(req.query.plant || '')) ? String(req.query.plant) : '';
 	res.set('Content-Disposition', 'inline; filename="maintenance-mis-tickets.csv"');
 	res.type('text/csv').send(misDataCsv(await misData({ plant })));
+});
+
+// Downtime by criticality for the Google Sheet, with the same key as the MIS.
+router.get('/public/downtime.csv', async (req, res) => {
+	if (!misKeyOk(req.query.key)) throw new ApiError(404, 'NOT_FOUND', 'Not found.');
+	const plant = PLANT_CODES.includes(String(req.query.plant || '')) ? String(req.query.plant) : '';
+	res.type('text/csv').send(downtimeCsv(await downtimeReport({ plants: plant ? [plant] : null })));
+});
+router.get('/public/downtime-data.csv', async (req, res) => {
+	if (!misKeyOk(req.query.key)) throw new ApiError(404, 'NOT_FOUND', 'Not found.');
+	const plant = PLANT_CODES.includes(String(req.query.plant || '')) ? String(req.query.plant) : '';
+	res.set('Content-Disposition', 'inline; filename="machine-downtime-breakdowns.csv"');
+	res.type('text/csv').send(downtimeDataCsv(await downtimeReport({ plants: plant ? [plant] : null })));
 });
 
 router.use(authenticate);
@@ -432,6 +449,29 @@ router.get('/mis', async (req, res) => {
 		out.dataLink = `${proto}://${req.get('host')}${req.baseUrl}/public/mis-data.csv?key=${misKey()}`;
 	}
 	res.json(out);
+});
+
+/** The plants a report covers: the user's, or one of them. */
+function reportPlants(req) {
+	const plant = String(req.query.plant || '');
+	const mine = req.mt.user.visiblePlants || [];
+	return plant && mine.includes(plant) ? [plant] : mine;
+}
+
+router.get('/downtime', requireCan('viewReports'), async (req, res) => {
+	const out = await downtimeReport({ plants: reportPlants(req) });
+	if (req.mt.user.role === 'admin') {
+		const proto = String(req.headers['x-forwarded-proto'] || req.protocol).split(',')[0];
+		const base = `${proto}://${req.get('host')}${req.baseUrl}/public`;
+		out.link = `${base}/downtime.csv?key=${misKey()}`;
+		out.dataLink = `${base}/downtime-data.csv?key=${misKey()}`;
+	}
+	res.json(out);
+});
+
+router.get('/downtime/breakdowns.csv', requireCan('viewReports'), async (req, res) => {
+	res.set('Content-Disposition', 'attachment; filename="machine-downtime-breakdowns.csv"');
+	res.type('text/csv').send(downtimeDataCsv(await downtimeReport({ plants: reportPlants(req) })));
 });
 
 router.get('/assignees', requireCan('manageTickets'), async (req, res) => {

@@ -104,6 +104,9 @@ Every response is JSON; errors are `{ "error": "message", "code": "CODE" }`.
 | GET | `/mis?plant` | admin, coordinator, plant head, view only | weekly MIS, last and this week (Mon–Sun IST): assigned within 3 hours, closed within the tentative time, extensions, backlogs; admin also gets `link` |
 | GET | `/public/mis.csv?key=…&plant` | no sign-in (the key) | the MIS as CSV for Google Sheets `=IMPORTDATA(link)` |
 | GET | `/public/mis-data.csv?key=…&plant` | no sign-in (the key) | the tickets behind the MIS, one row each, with how each counted in each week (admin's `/mis` gives `dataLink`) |
+| GET | `/downtime?plant` | admin, management, coordinator, plant head, view only | downtime by criticality (A/B/C/not rated, total) for last week, this week, month till date, last 30/90/365 days; machine-wise and per breakdown. From Breakdown tickets (stopped → running again, open ones till now, clipped to each period); admin also gets `link` and `dataLink` |
+| GET | `/downtime/breakdowns.csv?plant` | same | the breakdowns behind it, with hours in each period |
+| GET | `/public/downtime.csv?key=…&plant` · `/public/downtime-data.csv?key=…&plant` | no sign-in (the MIS key) | the summary and the breakdowns as CSV for Google Sheets |
 | GET | `/whatsapp/health` | signed in | WhatsApp sending: set up or not, messages waiting, failed in the last 24 h, last sent |
 | GET/POST | `/users` | admin, coordinator | list / add |
 | PUT | `/users/:id` | admin, coordinator | edit, reset PIN, switch off |
