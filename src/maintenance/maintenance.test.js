@@ -15,6 +15,8 @@ import { PDFDocument, PDFName } from 'pdf-lib';
 import { decideMatches, billChecks, netRate, lineNet } from './services/bill-ai.js';
 import { billKeyOf } from './services/bills.js';
 import { registerRows, monthOf } from './services/stock.js';
+import { weekStart, weekNumbers, misCsv, deficit } from './services/mis.js';
+import { setTarget, firstDateAt } from './services/tickets.js';
 
 test('asset IDs are PLANT-DEPT-NNN and match the pattern', () => {
 	assert.equal(formatAssetId('PAN', 'PRT', 1), 'PAN-PRT-001');
@@ -756,4 +758,70 @@ test('view-only: signs in by name, can look but not change', () => {
 	assert.equal(run('viewer', 'PUT', '/machines/PAN-PRT-001'), 'VIEW_ONLY');
 	assert.equal(run('viewer', 'DELETE', '/machines/PAN-PRT-001/pm-done/2026-12-01'), 'VIEW_ONLY');
 	assert.equal(run('admin', 'POST', '/pos'), 'ok');
+});
+
+test('MIS weeks run Monday to Sunday, India time', () => {
+	// Monday 7 Dec 2026, 00:10 IST is still that week; Sunday 6 Dec 23:50 IST is the week before.
+	assert.equal(weekStart(new Date('2026-12-06T18:40:00Z')).toISOString(), '2026-12-06T18:30:00.000Z');
+	assert.equal(weekStart(new Date('2026-12-06T18:20:00Z')).toISOString(), '2026-11-29T18:30:00.000Z');
+	assert.equal(weekStart(new Date('2026-12-09T10:00:00Z')).toISOString(), '2026-12-06T18:30:00.000Z');
+});
+
+test('MIS: assigned within 3 hours, closed by the date, extensions and backlog', () => {
+	const start = weekStart(new Date('2026-12-08T00:00:00Z'));
+	const now = new Date('2026-12-10T06:00:00Z'); // Thursday 11:30 IST
+	const h = (iso) => new Date(iso);
+	const rows = [
+		// assigned after 1 hour, due Tue, closed Tue: on time both ways
+		{ status: 'Closed', reportedAt: h('2026-12-07T04:00:00Z'), firstTargetAt: h('2026-12-07T05:00:00Z'), closedAt: h('2026-12-08T10:00:00Z'), target: { dueAt: h('2026-12-08T18:29:59.999Z') } },
+		// assigned after 5 hours (read from the timeline), due Wed, still open: late both ways, in both backlogs? no: it has a date
+		{ status: 'Assigned', reportedAt: h('2026-12-07T04:00:00Z'), updates: [{ kind: 'assigned', at: h('2026-12-07T09:00:00Z'), text: 'Assigned' }], target: { dueAt: h('2026-12-09T18:29:59.999Z') }, extensions: [{ reason: 'spares' }] },
+		// raised 1 hour ago, nobody yet: not counted yet
+		{ status: 'Open', reportedAt: h('2026-12-10T05:00:00Z') },
+		// raised Monday, still no date: late, and in the backlog
+		{ status: 'Open', reportedAt: h('2026-12-07T06:00:00Z') },
+		// closed in 2 hours without assigning: within time
+		{ status: 'Closed', reportedAt: h('2026-12-08T06:00:00Z'), closedAt: h('2026-12-08T08:00:00Z') },
+		// cancelled: not counted
+		{ status: 'Cancelled', reportedAt: h('2026-12-08T06:00:00Z'), closedAt: h('2026-12-08T12:00:00Z') },
+		// due Saturday, open: not due yet
+		{ status: 'Assigned', reportedAt: h('2026-12-09T06:00:00Z'), firstTargetAt: h('2026-12-09T06:30:00Z'), target: { dueAt: h('2026-12-12T18:29:59.999Z') } },
+	];
+	const w = weekNumbers(rows, start, now);
+	assert.equal(w.from, '2026-12-07');
+	assert.equal(w.to, '2026-12-13');
+	assert.deepEqual(w.assign, { planned: 5, actual: 3, backlog: 1 });
+	assert.deepEqual(w.close, { planned: 2, actual: 1, extended: 1, backlog: 1 });
+	assert.equal(deficit(w.assign), -40);
+	const csv = misCsv({ updatedAt: now, weeks: [w, w] });
+	assert.match(csv, /^,,,LAST WEEK,,,CURRENT WEEK,,\r\n/);
+	assert.match(csv, /Report From:,,,2026-12-07,,,2026-12-07/);
+	assert.match(csv, /,5,3,-40.00%,5,3,-40.00%/);
+	assert.match(csv, /Updated \(India time\):,,,2026-12-10 11:30/);
+	assert.equal(firstDateAt(rows[1]).toISOString(), '2026-12-07T09:00:00.000Z');
+});
+
+test('moving the to-be-done date later needs a reason; same choice keeps the date', () => {
+	const user = { id: 'u1', name: 'Coordinator' };
+	const now = new Date('2026-12-07T06:00:00Z');
+	const t = { target: null, extensions: [], updates: [] };
+	setTarget(t, user, { target: '3-days' }, now);
+	assert.equal(t.target.dueAt.toISOString(), '2026-12-10T18:29:59.999Z');
+	assert.equal(t.firstTargetAt.toISOString(), now.toISOString());
+	// a day later, the same choice (another engineer): the date stays, no reason needed
+	const later = new Date('2026-12-08T06:00:00Z');
+	setTarget(t, user, { target: '3-days' }, later);
+	assert.equal(t.target.dueAt.toISOString(), '2026-12-10T18:29:59.999Z');
+	// sooner: fine without a reason
+	setTarget(t, user, { target: 'same-day' }, later);
+	assert.equal(t.target.dueAt.toISOString(), '2026-12-08T18:29:59.999Z');
+	// later: needs a reason
+	assert.throws(() => setTarget(t, user, { target: 'date', targetDate: '2026-12-15' }, later), (e) => e.code === 'EXTENSION_REASON');
+	const r = setTarget(t, user, { target: 'date', targetDate: '2026-12-15', reason: 'Waiting for the bearing' }, later);
+	assert.equal(t.extensions.length, 1);
+	assert.equal(t.extensions[0].reason, 'Waiting for the bearing');
+	assert.match(r.said, /extended from Same day .*Reason: Waiting for the bearing/);
+	assert.equal(t.firstTargetAt.toISOString(), now.toISOString());
+	// to "More than 7 days" (no date) is an extension too
+	assert.throws(() => setTarget(t, user, { target: 'over-7-days' }, later), (e) => e.code === 'EXTENSION_REASON');
 });

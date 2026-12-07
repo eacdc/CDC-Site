@@ -191,6 +191,13 @@ export const ticketSchema = new Schema({
 		}, { _id: false }),
 		default: null,
 	},
+	/** When the ticket first got a to-be-done time (the MIS: "assigned within 3 hours"). */
+	firstTargetAt: { type: Date, default: null },
+	/** Each time the to-be-done date was moved later, and why (Manu, 7 Dec 2026). */
+	extensions: {
+		type: [new Schema({ at: Date, by: actor, from: Date, to: Date, fromText: String, toText: String, reason: String }, { _id: false })],
+		default: [],
+	},
 	closedAt: { type: Date, default: null },
 	closedBy: actor,
 	closeNote: { type: String, default: '' },
