@@ -1,7 +1,8 @@
 /**
  * The PO sent to the vendor: one A4 page, a two-column table in the style of
  * today's sheet-made order confirmation. It never shows the tentative value, the
- * measured rule length or any rate.
+ * measured rule length or any rate, except a foil job work PO, whose rate per
+ * impression is agreed on the order itself (as on the Foil Order System's PO).
  *
  * Every PO made is kept as a version on the order (files.po_versions), with the
  * rows it printed, so an edit makes a new version only when the PO would change.
@@ -19,8 +20,16 @@ const TITLES = {
 	die: 'DIE ORDER CONFIRMATION - Packaging Jobs',
 	emboss_block: 'EMBOSS BLOCK ORDER CONFIRMATION',
 	foil_block: 'FOIL BLOCK ORDER CONFIRMATION - Packaging Jobs',
+	com_die: 'DIE ORDER CONFIRMATION - Commercial Jobs',
+	com_emboss: 'EMBOSS BLOCK ORDER CONFIRMATION - Commercial Jobs',
+	com_foil: 'FOIL BLOCK ORDER CONFIRMATION - Commercial Jobs',
+	film: 'POSITIVE FILM ORDER CONFIRMATION',
+	foil_work: 'FOIL STAMPING JOB WORK ORDER',
 };
-const NUMBER_LABEL = { die: 'Die No', emboss_block: 'Order No', foil_block: 'Order No' };
+const NUMBER_LABEL = {
+	die: 'Die No', emboss_block: 'Order No', foil_block: 'Order No', com_die: 'Die No', com_emboss: 'Order No', com_foil: 'Order No', film: 'Order No', foil_work: 'PO No',
+};
+const SQ_INCH = new Set(['com_die', 'com_emboss', 'com_foil', 'film']);
 
 /** 2026-11-26 -> 26/11/2026 */
 export function ddmmyyyy(iso) {
@@ -36,6 +45,7 @@ export function istStamp(dt) {
 }
 
 export function numberText(o) {
+	if (o.tool_type === 'foil_work' && o.po_no) return o.po_no;
 	let n = String(o.tool_no !== null && o.tool_no !== undefined ? o.tool_no : o.order_code);
 	if (o.repeat_no) n += ` (RPT ORDER ${o.repeat_no})`;
 	return n;
@@ -72,7 +82,19 @@ export function poRows(o, vendorName) {
 		['Supplier Name', vendorName],
 		['Descriptions', o.description || ''],
 	];
-	if (t === 'die') {
+	if (t === 'foil_work') {
+		const money = (v) => (v === null || v === undefined ? '' : `Rs ${Number(v).toFixed(2)}`);
+		rows.push(['Job No', o.job_code || ''], ['Client', o.client || ''], ['Sales Person', spec.sales_person || ''],
+			['Foil Type', spec.foil_type || ''], ['Foil Colour', spec.foil_colour || '']);
+		if (spec.foil_description) rows.push(['Foil Description', spec.foil_description]);
+		rows.push(['Quantity', spec.quantity ? String(spec.quantity) : ''], ['Ups', o.ups ? String(o.ups) : '1'],
+			['Rate per impression', money(spec.rate)], ['Amount', money(o.estimate?.total)]);
+		if (spec.delivery_date) rows.push(['Delivery Date', ddmmyyyy(spec.delivery_date)]);
+	} else if (SQ_INCH.has(t)) {
+		rows.push(['Job No', o.job_code || '']);
+		if (spec.requested_by) rows.push(['Requested By', spec.requested_by]);
+		if (spec.sq_inch) rows.push(['Area', `${fmt(spec.sq_inch)} sq inch`]);
+	} else if (t === 'die') {
 		const ups = o.ups ? `${o.ups}${o.ups_mixed ? ' MIXED' : ''}` : o.ups_text || '';
 		rows.push(['Machine', spec.machine || ''], ['BOARD GSM', spec.board || ''], ['Emboss', spec.emboss || ''], ['Wood Size', spec.wood_size || ''], ['Ups', ups]);
 		for (const [label, key] of [['Pertinax', 'pertinax'], ['Nick', 'nick']]) if (spec[key]) rows.push([label, spec[key]]);
@@ -213,7 +235,10 @@ export function emailText(o, vendor, userName) {
 		const make = String(spec.machine || '').trim().split(/\s+/)[0].toUpperCase();
 		what = make && make !== 'MANUAL' && !/^\d/.test(make) ? `${make} DIE` : 'DIE';
 	} else {
-		what = o.tool_type === 'emboss_block' ? 'EMBOSS BLOCK' : 'FOIL BLOCK';
+		what = {
+			emboss_block: 'EMBOSS BLOCK', foil_block: 'FOIL BLOCK', com_die: 'DIE', com_emboss: 'EMBOSS BLOCK', com_foil: 'FOIL BLOCK',
+			film: 'POSITIVE FILM', foil_work: 'FOIL STAMPING',
+		}[o.tool_type] || 'ORDER';
 	}
 	const of = o.client || o.product || o.description || o.order_code;
 	const lines = [

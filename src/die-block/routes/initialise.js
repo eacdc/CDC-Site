@@ -1,4 +1,8 @@
-/** Admin-only Initialise: import the Google Sheet register once at go-live. */
+/**
+ * Admin-only Initialise: import a Google Sheet register (packaging, commercial,
+ * the Kongsberg films or the foil job work POs; see parse.js). Importing the
+ * same file again updates its orders and adds the new rows.
+ */
 
 import { Router } from 'express';
 import { db, jsonable } from '../db.js';
@@ -6,7 +10,7 @@ import { h, ApiError } from '../errors.js';
 import { audit } from '../audit.js';
 import { requireRole } from '../auth.js';
 import { saveFile, loadFile } from '../files.js';
-import { parseWorkbook, todayIST } from '../initialise/parse.js';
+import { parseWorkbook, todayIST, KINDS } from '../initialise/parse.js';
 import { runImport, vendorReport } from '../initialise/importer.js';
 import { sheet, workbook, sendXlsx, XLSX_TYPE } from '../xlsx.js';
 import { upload } from './core.js';
@@ -21,17 +25,22 @@ async function parsedFile(fileId, today) {
 	return parseWorkbook(data, today);
 }
 
-const tabRow = (t) => ({ tool_type: t.tool_type, tab: t.tab, rows_read: t.rows_read, will_import: t.will_import, warnings: t.warnings, rejected: t.rejected, next_number: t.next_number });
+const tabRow = (t) => ({
+	tool_type: t.tool_type, tab: t.tab, rows_read: t.rows_read, will_import: t.will_import, warnings: t.warnings, rejected: t.rejected, skipped: t.skipped || 0,
+	next_number: t.max_by_fy ? null : t.next_number,
+});
 
 async function report(fileId, parsed) {
 	const vendors = await db().collection('vendors').find().toArray();
 	return {
 		file_id: fileId,
+		kind: parsed.kind,
+		register: KINDS[parsed.kind],
 		tabs: Object.values(parsed.tabs).map(tabRow),
 		vendors: vendorReport(parsed.vendorNames, vendors),
 		issues_sample: parsed.issues.slice(0, 200),
 		issues_total: parsed.issues.length,
-		already_imported: await db().collection('orders').countDocuments({ legacy: true }),
+		already_imported: await db().collection('orders').countDocuments({ legacy: true, tool_type: { $in: Object.keys(parsed.tabs) } }),
 	};
 }
 

@@ -1,11 +1,19 @@
 /** Write a parsed register into MongoDB. Running it again with the same file updates, never duplicates. */
 
-import { financialYear, daysBetween } from './parse.js';
+import { financialYear, daysBetween, CODE_PREFIX } from './parse.js';
 import { roundHalfUp } from '../money.js';
 import { utcnow } from '../db.js';
 import { ApiError } from '../errors.js';
 
 const OPEN_DAYS = 30; // unbilled orders newer than this stay open for bill mapping
+
+/** The order type of an old bill's line, from its order code ('C-DIE-12' -> com_die). */
+const PREFIXES = Object.entries(CODE_PREFIX).sort((a, b) => b[1].length - a[1].length);
+export function lineType(line) {
+	if (line.tool_type) return line.tool_type;
+	const code = String(line.order_code || '');
+	return PREFIXES.find(([, p]) => code.startsWith(`${p}-`))?.[0] ?? null;
+}
 
 export const norm = (x) => String(x ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
@@ -122,17 +130,30 @@ export async function runImport(d, parsed, vendorMap, today, user) {
 		if (!groups.has(k)) groups.set(k, []);
 		groups.get(k).push(o);
 	}
+	// a vendor's bill may be in two registers: keep the lines the other registers gave it
+	const kinds = new Set(Object.keys(parsed.tabs));
+	const before = new Map((await d.collection('invoices').find({ legacy_key: { $in: [...groups.keys()] } }, { projection: { legacy_key: 1, lines: 1 } }).toArray())
+		.map((x) => [x.legacy_key, x]));
+	const invLines = new Map();
 	const invOps = [];
 	for (const [legacyKey, rows] of groups) {
 		const first = rows[0];
+		const kept = (before.get(legacyKey)?.lines || []).filter((ln) => !kinds.has(lineType(ln)));
+		const lines = [
+			...kept,
+			...rows.map((o) => ({
+				order_id: null, order_code: o.order_code, tool_type: o.tool_type, description: o.description, items: [], line_total: o.inv_val, tentative: null, variance_pct: null,
+			})),
+		];
+		invLines.set(legacyKey, lines);
 		const doc = {
 			vendor_id: vendorOf(first),
 			invoice_no: first.inv_no,
 			invoice_date: first.inv_date,
 			fy: financialYear(first.inv_date || first.order_date),
-			lines: rows.map((o) => ({ order_id: null, order_code: o.order_code, description: o.description, items: [], line_total: o.inv_val, tentative: null, variance_pct: null })),
+			lines,
 			header_charges: [],
-			taxable_value: roundHalfUp(rows.reduce((t, o) => t + (o.inv_val || 0), 0), 2),
+			taxable_value: roundHalfUp(lines.reduce((t, ln) => t + (ln.line_total || 0), 0), 2),
 			tax: null, round_off: null, total: null, checks: [], status: 'passed', legacy: true, legacy_key: legacyKey, imported_at: now,
 		};
 		invOps.push([{ legacy_key: legacyKey }, { $set: doc }, true]);
@@ -156,16 +177,27 @@ export async function runImport(d, parsed, vendorMap, today, user) {
 	await bulk(d.collection('orders'), ops);
 
 	const ids = new Map((await d.collection('orders').find({ legacy: true }, { projection: { order_code: 1 } }).toArray()).map((x) => [x.order_code, x._id]));
-	const lineOps = [...groups].map(([legacyKey, rows]) => [
+	const lineOps = [...invLines].map(([legacyKey, lines]) => [
 		{ _id: invIds.get(legacyKey) },
-		{ $set: Object.fromEntries(rows.map((o, i) => [`lines.${i}.order_id`, ids.get(o.order_code)])) },
+		{ $set: Object.fromEntries(lines.map((ln, i) => [`lines.${i}.order_id`, ids.get(ln.order_code) ?? ln.order_id ?? null])) },
 		false,
 	]);
 	await bulk(d.collection('invoices'), lineOps);
 
-	// 4. counters: highest number found plus one (never moved backwards)
+	// 4. counters: highest number found plus one (never moved backwards); foil job work POs
+	//    start again each financial year, so they keep a counter per year
 	const nextNumbers = {};
 	for (const [toolType, rep] of Object.entries(parsed.tabs)) {
+		if (rep.max_by_fy) {
+			for (const [fy, max] of Object.entries(rep.max_by_fy)) {
+				const id = `${toolType}:${fy}`;
+				const cur = await d.collection('counters').findOne({ _id: id });
+				const nxt = Math.max(max + 1, cur ? Number(cur.next_value) : 1);
+				await d.collection('counters').updateOne({ _id: id }, { $set: { next_value: nxt } }, { upsert: true });
+				nextNumbers[id] = nxt;
+			}
+			continue;
+		}
 		const cur = await d.collection('counters').findOne({ _id: toolType });
 		const nxt = Math.max(rep.next_number, cur ? Number(cur.next_value) : 1);
 		await d.collection('counters').updateOne({ _id: toolType }, { $set: { next_value: nxt } }, { upsert: true });
@@ -190,5 +222,6 @@ function orderDoc(o, vendorId, billing) {
 		billing_status: billing, invoice_id: null, invoice_line_value: o.inv_no ? o.inv_val : null,
 		legacy_invoice: o.inv_no ? { no: o.inv_no, date: o.inv_date, value: o.inv_val } : null,
 		cancelled: false, cancel_reason: null, legacy: true, legacy_data: o.legacy_data, number_text: o.number_text,
+		...(o.extra || {}), // foil job work: client, PO number and year, the agreed amount
 	};
 }
