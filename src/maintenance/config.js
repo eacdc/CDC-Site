@@ -98,6 +98,13 @@ export const LANGUAGES = ['en', 'hi', 'bn', 'gu'];
 
 export const ASSET_ID_PATTERN = /^(PAN|AHM)-[A-Z]{2,4}-\d{3,4}$/;
 
+/**
+ * Chosen in place of a machine on a PO line or a bill line bought for no one
+ * machine (Manu, 7 Dec 2026): tools, general consumables, plant-wide work.
+ */
+export const GENERAL_ASSET = 'GENERAL';
+export const GENERAL_NAME = 'General (not for one machine)';
+
 export function mongoUri() {
 	return process.env.MONGODB_URI_MAINTENANCE || process.env.MONGODB_URI || '';
 }

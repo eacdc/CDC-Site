@@ -22,7 +22,7 @@
 
 import { ready, Bill, Supplier, PurchaseOrder, Machine, Department, nextSeq, audit } from '../db.js';
 import { ApiError } from '../errors.js';
-import { PLANTS, PO_PLANTS, poTypeKeepsStock } from '../config.js';
+import { PLANTS, PO_PLANTS, poTypeKeepsStock, GENERAL_ASSET, GENERAL_NAME } from '../config.js';
 import { assertPlant } from '../auth.js';
 import { nameKey, poTotals } from './po-money.js';
 import { readBill, matchLines, decideMatches, billChecks, netRate, lineNet, SURE } from './bill-ai.js';
@@ -350,6 +350,7 @@ export async function saveBill(user, billId, body) {
 		const cand = new Map(poLines.map((p) => [`${p.poNo}#${p.line}`, p]));
 		const assetIds = [...new Set(body.lines.map((l) => l.map?.assetId).filter(Boolean))];
 		const machines = new Map((await Machine.find({ assetId: { $in: assetIds }, plant: b.plant }, { assetId: 1, name: 1 }).lean()).map((m) => [m.assetId, m.name]));
+		machines.set(GENERAL_ASSET, GENERAL_NAME);
 		const before = new Map(b.lines.map((l) => [l.lineNo, l]));
 		b.lines = body.lines.map((l, i) => {
 			const old = before.get(l.lineNo) || {};
@@ -419,7 +420,7 @@ export async function submitBill(user, billId) {
 			if (!po || po.closed) { problems.push(`line ${l.lineNo}: ${m.poNo} is closed or gone`); continue; }
 			if (po.supplierId !== b.supplierId) { problems.push(`line ${l.lineNo}: ${m.poNo} is another supplier's PO`); continue; }
 			if (!po.lines.find((x) => x.lineNo === m.poLine)) { problems.push(`line ${l.lineNo}: ${m.poNo} has no line ${m.poLine}`); continue; }
-			if (!m.assetId && !poTypeKeepsStock(po.type, po.addToStock)) problems.push(`line ${l.lineNo}: choose the machine (${m.poNo} line ${m.poLine} names none)`);
+			if (!m.assetId && !poTypeKeepsStock(po.type, po.addToStock)) problems.push(`line ${l.lineNo}: choose the machine, or General (${m.poNo} line ${m.poLine} names none)`);
 		}
 		if (!(l.qty > 0)) problems.push(`line ${l.lineNo}: enter the quantity`);
 	}

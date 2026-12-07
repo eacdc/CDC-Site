@@ -6,7 +6,7 @@
 import { z } from 'zod';
 import { ApiError } from './errors.js';
 import { normaliseMobile, isValidMobile } from './auth.js';
-import { PLANT_CODES, ROLE_CODES, CRITICALITY, KINDS, LANGUAGES, MANUAL_STATUSES, ASSET_ID_PATTERN, TICKET_TYPES, TICKET_TARGET_CODES, PO_TYPE_CODES, PO_CURRENCIES } from './config.js';
+import { PLANT_CODES, ROLE_CODES, CRITICALITY, KINDS, LANGUAGES, MANUAL_STATUSES, ASSET_ID_PATTERN, TICKET_TYPES, TICKET_TARGET_CODES, PO_TYPE_CODES, PO_CURRENCIES, GENERAL_ASSET } from './config.js';
 import { parsePoNo } from './services/po-money.js';
 import { isYmd, monthsBetween } from './services/pm-dates.js';
 
@@ -179,6 +179,11 @@ export const ticketsQuery = z.object({
 	search: optText(100),
 });
 
+/** The tickets on screen, in their order, for the Excel download. */
+export const ticketsExportBody = z.object({
+	ticketNos: z.array(z.string().trim().toUpperCase().regex(/^TK-(PAN|AHM)-\d{4,6}$/, 'Not a ticket number.')).min(1, 'No tickets to export.').max(5000),
+});
+
 export const ticketNoParam = z.object({
 	ticketNo: z.string().trim().toUpperCase().regex(/^TK-(PAN|AHM)-\d{4,6}$/, 'Not a ticket number.'),
 });
@@ -252,10 +257,13 @@ export const poListQuery = z.object({
 	to: z.iso.date().optional(),
 });
 
+/** A machine, General (for no one machine), or '' (none chosen). */
+const machineOrGeneral = z.string().trim().toUpperCase().refine((v) => v === '' || v === GENERAL_ASSET || ASSET_ID_PATTERN.test(v), 'Not a machine ID.');
+
 const poLine = z.object({
 	itemCode: optText(20).default(''),
 	description: text(600).min(1, 'Every line needs a description.'),
-	assetId: z.union([z.literal(''), z.string().trim().toUpperCase().regex(ASSET_ID_PATTERN, 'Not a machine ID.')]).default(''),
+	assetId: machineOrGeneral.default(''),
 	qty: z.coerce.number().positive('Every line needs a quantity.').max(1e8),
 	unit: text(20).min(1, 'Every line needs a unit (Nos, Pcs, Kg…).'),
 	rate: money(1e9),
@@ -296,8 +304,8 @@ export const billsQuery = z.object({
 const amount = z.coerce.number().min(-1e10).max(1e10);
 const billMap = z.union([
 	z.null(),
-	z.object({ kind: z.literal('po'), poNo: z.string().trim().toUpperCase(), poLine: z.coerce.number().int().positive(), assetId: z.union([z.literal(''), z.string().trim().toUpperCase().regex(ASSET_ID_PATTERN)]).default('') }),
-	z.object({ kind: z.literal('machine'), assetId: z.string().trim().toUpperCase().regex(ASSET_ID_PATTERN, 'Not a machine ID.') }),
+	z.object({ kind: z.literal('po'), poNo: z.string().trim().toUpperCase(), poLine: z.coerce.number().int().positive(), assetId: machineOrGeneral.default('') }),
+	z.object({ kind: z.literal('machine'), assetId: machineOrGeneral.refine((v) => v !== '', 'Choose a machine or General.') }),
 ]);
 export const billSaveBody = z.object({
 	supplierId: z.union([z.literal(''), z.string().regex(/^[a-f0-9]{24}$/i)]).optional(),

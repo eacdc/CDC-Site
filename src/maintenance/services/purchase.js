@@ -14,7 +14,7 @@
 
 import { ready, Supplier, Item, PurchaseOrder, Machine, Counter, nextSeq, audit } from '../db.js';
 import { ApiError } from '../errors.js';
-import { PLANTS, PO_PLANTS, PO_TYPES, poTypeKeepsStock } from '../config.js';
+import { PLANTS, PO_PLANTS, PO_TYPES, poTypeKeepsStock, GENERAL_ASSET, GENERAL_NAME } from '../config.js';
 
 import { assertPlant } from '../auth.js';
 import { fyOf, formatPoNo, poTotals, poStatus, poFullyBilled, gstSplit, nameKey } from './po-money.js';
@@ -205,13 +205,16 @@ async function buildPo(user, body) {
 	for (const [i, l] of body.lines.entries()) {
 		const n = i + 1;
 		let machine = null;
-		if (l.assetId) {
+		if (l.assetId === GENERAL_ASSET) {
+			machine = { assetId: GENERAL_ASSET, name: GENERAL_NAME };
+		} else if (l.assetId) {
 			machine = machines.get(l.assetId);
 			if (!machine) throw new ApiError(400, 'UNKNOWN_MACHINE', `Line ${n}: no machine ${l.assetId}.`);
 			if (machine.plant !== body.plant) throw new ApiError(400, 'UNKNOWN_MACHINE', `Line ${n}: ${l.assetId} is not in ${PLANTS[body.plant].name}.`);
+		} else if (!stock) {
+			// Every line says what it is for: a machine, or General (Manu, 7 Dec 2026).
+			throw new ApiError(400, 'MACHINE_NEEDED', `Line ${n}: choose the machine it is for, or General if it is for no one machine.`);
 		}
-		// The machine is optional on every PO type (Manu, 5 Dec 2026): a line without
-		// one gets its machine when its bill is matched.
 		const line = {
 			lineNo: n, description: l.description, qty: l.qty, unit: l.unit, rate: l.rate,
 			assetId: machine?.assetId || '', machineName: machine?.name || '', itemCode: '',
