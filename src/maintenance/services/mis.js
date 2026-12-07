@@ -50,53 +50,128 @@ export function weekStart(d) {
 
 const ymd = (d) => new Date(d.getTime() + IST_MS).toISOString().slice(0, 10);
 
+/**
+ * How one ticket counts in the week from `start`, as it stood at `now`:
+ * assign / close are null (not counted that week), true (in time) or false;
+ * the backlogs are as at the end of the week, or now for this week.
+ */
+export function classify(t, start, now = new Date()) {
+	const end = new Date(start.getTime() + 7 * DAY - 1);
+	const asOf = end < now ? end : now;
+	const reported = new Date(t.reportedAt);
+	const closed = t.closedAt ? new Date(t.closedAt) : null;
+	const cancelled = t.status === 'Cancelled';
+	const first = firstDateAt(t);
+	const limit = new Date(reported.getTime() + ASSIGN_WITHIN_MS);
+	const openAt = (d) => reported <= d && (!closed || closed > d);
+	const out = { assign: null, assignBacklog: false, close: null, extended: false, closeBacklog: false };
+
+	if (!cancelled && reported >= start && reported <= end) {
+		const inTime = Boolean((first && first <= limit) || (closed && closed <= limit));
+		if (inTime || limit <= now) out.assign = inTime;
+	}
+	out.assignBacklog = limit <= asOf && openAt(asOf) && (!first || first > asOf);
+
+	const due = t.target?.dueAt ? new Date(t.target.dueAt) : null;
+	if (!cancelled && due && due >= start && due <= end && (closed || due <= now)) {
+		out.close = Boolean(t.status === 'Closed' && closed <= due);
+		out.extended = (t.extensions || []).length > 0;
+	}
+	out.closeBacklog = Boolean(due && due < asOf && openAt(asOf));
+	return out;
+}
+
 /** One week's numbers from the tickets in `rows`, as they stood at `now`. */
 export function weekNumbers(rows, start, now = new Date()) {
 	const end = new Date(start.getTime() + 7 * DAY - 1);
-	const asOf = end < now ? end : now;
 	const assign = { planned: 0, actual: 0, backlog: 0 };
 	const close = { planned: 0, actual: 0, extended: 0, backlog: 0 };
 	for (const t of rows) {
-		const reported = new Date(t.reportedAt);
-		const closed = t.closedAt ? new Date(t.closedAt) : null;
-		const cancelled = t.status === 'Cancelled';
-		const first = firstDateAt(t);
-		const limit = new Date(reported.getTime() + ASSIGN_WITHIN_MS);
-		const openAt = (d) => reported <= d && (!closed || closed > d);
-
-		if (!cancelled && reported >= start && reported <= end) {
-			const inTime = Boolean((first && first <= limit) || (closed && closed <= limit));
-			if (inTime || limit <= now) {
-				assign.planned++;
-				if (inTime) assign.actual++;
-			}
-		}
-		if (limit <= asOf && openAt(asOf) && (!first || first > asOf)) assign.backlog++;
-
-		const due = t.target?.dueAt ? new Date(t.target.dueAt) : null;
-		if (!cancelled && due && due >= start && due <= end && (closed || due <= now)) {
-			close.planned++;
-			if (t.status === 'Closed' && closed <= due) close.actual++;
-			if ((t.extensions || []).length) close.extended++;
-		}
-		if (due && due < asOf && openAt(asOf)) close.backlog++;
+		const c = classify(t, start, now);
+		if (c.assign !== null) { assign.planned++; if (c.assign) assign.actual++; }
+		if (c.assignBacklog) assign.backlog++;
+		if (c.close !== null) { close.planned++; if (c.close) close.actual++; if (c.extended) close.extended++; }
+		if (c.closeBacklog) close.backlog++;
 	}
 	return { from: ymd(start), to: ymd(end), assign, close };
 }
 
-/** Last week and this week. */
-export async function misWeeks({ now = new Date(), plant = '' } = {}) {
+/** Every ticket that can touch last week or this week: raised, due or closed since last Monday, or still open. */
+async function ticketsFor(now, plant) {
 	await ready();
 	const cur = weekStart(now);
 	const last = new Date(cur.getTime() - 7 * DAY);
-	// Everything that can touch either week: raised, due or closed since last
-	// Monday, or still open.
 	const filter = { $or: [{ reportedAt: { $gte: last } }, { 'target.dueAt': { $gte: last } }, { closedAt: null }, { closedAt: { $gte: last } }] };
 	if (plant) filter.plant = plant;
 	const rows = await Ticket.find(filter, {
+		ticketNo: 1, plant: 1, assetId: 1, machineName: 1, type: 1,
 		status: 1, reportedAt: 1, closedAt: 1, target: 1, firstTargetAt: 1, extensions: 1, 'updates.kind': 1, 'updates.at': 1, 'updates.text': 1,
-	}).lean();
-	return { updatedAt: now, weeks: [weekNumbers(rows, last, now), weekNumbers(rows, cur, now)] };
+	}).sort({ reportedAt: 1 }).lean();
+	return { rows, starts: [last, cur] };
+}
+
+/** Last week and this week. */
+export async function misWeeks({ now = new Date(), plant = '' } = {}) {
+	const { rows, starts } = await ticketsFor(now, plant);
+	return { updatedAt: now, weeks: starts.map((s) => weekNumbers(rows, s, now)) };
+}
+
+/**
+ * The tickets behind the numbers, one row each, saying how each counted in
+ * each week, so the MIS can be checked by hand.
+ */
+export async function misData({ now = new Date(), plant = '' } = {}) {
+	const { rows, starts } = await ticketsFor(now, plant);
+	return dataRows(rows, starts, now);
+}
+
+const istText = (d) => (d ? new Date(new Date(d).getTime() + IST_MS).toISOString().slice(0, 16).replace('T', ' ') : '');
+const hm = (ms) => (ms == null ? '' : `${Math.floor(ms / 3600000)}:${String(Math.floor((ms % 3600000) / 60000)).padStart(2, '0')}`);
+
+export function dataRows(rows, starts, now) {
+	const yn = (v) => (v === null ? '' : v ? 'Yes' : 'No');
+	const out = [];
+	for (const t of rows) {
+		const [a, b] = starts.map((s) => classify(t, s, now));
+		const counted = (c) => c.assign !== null || c.close !== null || c.assignBacklog || c.closeBacklog;
+		if (!counted(a) && !counted(b)) continue;
+		const first = firstDateAt(t);
+		const backlog = (c) => [c.assignBacklog ? 'Not assigned' : '', c.closeBacklog ? 'Past date' : ''].filter(Boolean).join(', ');
+		out.push({
+			ticketNo: t.ticketNo, plant: t.plant, assetId: t.assetId, machineName: t.machineName || '', type: t.type, status: t.status,
+			reportedAt: istText(t.reportedAt), firstDateAt: istText(first), hoursToDate: first ? hm(first - new Date(t.reportedAt)) : '',
+			assignLast: yn(a.assign), assignThis: yn(b.assign),
+			dueAt: istText(t.target?.dueAt), closedAt: istText(t.closedAt),
+			closeLast: yn(a.close), closeThis: yn(b.close),
+			extendedTimes: (t.extensions || []).length || '',
+			reasons: (t.extensions || []).map((x) => `${istText(x.at)} ${x.fromText} → ${x.toText}: ${x.reason}`).join(' | '),
+			backlogLast: backlog(a), backlogThis: backlog(b),
+		});
+	}
+	return out;
+}
+
+const DATA_COLUMNS = [
+	['ticketNo', 'Ticket'], ['plant', 'Plant'], ['assetId', 'Machine ID'], ['machineName', 'Machine'], ['type', 'Type'], ['status', 'Status'],
+	['reportedAt', 'Reported at'], ['firstDateAt', 'Date first given at'], ['hoursToDate', 'Time to give date (h:mm)'],
+	['assignLast', 'Assigned within 3 h: last week'], ['assignThis', 'Assigned within 3 h: this week'],
+	['dueAt', 'To be done by (final)'], ['closedAt', 'Closed / cancelled at'],
+	['closeLast', 'Closed within time: last week'], ['closeThis', 'Closed within time: this week'],
+	['extendedTimes', 'Date extended (times)'], ['reasons', 'Extensions and reasons'],
+	['backlogLast', 'Backlog at end of last week'], ['backlogThis', 'Backlog now'],
+];
+
+/** The raw rows as CSV. Blank in a KPI column: not counted in that week. */
+export function misDataCsv(rows) {
+	return toCsv([DATA_COLUMNS.map(([, h]) => h), ...rows.map((r) => DATA_COLUMNS.map(([k]) => r[k]))]);
+}
+
+function toCsv(rows) {
+	const cell = (v) => {
+		const s = String(v ?? '');
+		return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+	};
+	return rows.map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';
 }
 
 export const deficit = (k) => (k.planned ? ((k.actual - k.planned) / k.planned) * 100 : 0);
@@ -117,11 +192,7 @@ export function misCsv({ updatedAt, weeks: [a, b] }) {
 		['', 'Tentative time extended (tickets)', '', ...one(a.close.extended, b.close.extended)],
 		['', 'Backlog: open, past the tentative time', '', ...one(a.close.backlog, b.close.backlog)],
 		[],
-		['Updated (India time):', '', '', new Date(new Date(updatedAt).getTime() + IST_MS).toISOString().slice(0, 16).replace('T', ' ')],
+		['Updated (India time):', '', '', istText(updatedAt)],
 	];
-	const cell = (v) => {
-		const s = String(v ?? '');
-		return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-	};
-	return rows.map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';
+	return toCsv(rows);
 }

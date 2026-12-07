@@ -50,6 +50,7 @@
  *   GET  /assignees?plant=PAN            who a ticket can be given to
  *   GET  /mis?plant                      the weekly MIS numbers (last and this week), and the sheet link for admin
  *   GET  /public/mis.csv?key=…&plant     the same as CSV for Google Sheets' IMPORTDATA (no sign-in: the key)
+ *   GET  /public/mis-data.csv?key=…&plant  the tickets behind those numbers, one row each, to check by hand
  *
  * Purchase orders (admin): PO numbers go in URLs with _ for / (PO_CDC-K_298_26-27).
  *   GET  /po/setup                       types, addresses, next PO number per plant
@@ -114,7 +115,7 @@ import {
 	assignees, machineTickets, publicMachine, reportFromForm,
 } from './services/tickets.js';
 import { whatsappStatus } from './services/wa-post.js';
-import { misWeeks, misCsv, misKey, misKeyOk } from './services/mis.js';
+import { misWeeks, misCsv, misData, misDataCsv, misKey, misKeyOk } from './services/mis.js';
 import {
 	listMachines, getMachine, createMachine, updateMachine, setStatus, setCriticality, retireMachine, restoreMachine,
 	machinesForLabels, qrUrl,
@@ -208,6 +209,14 @@ router.get('/public/mis.csv', async (req, res) => {
 	if (!misKeyOk(req.query.key)) throw new ApiError(404, 'NOT_FOUND', 'Not found.');
 	const plant = PLANT_CODES.includes(String(req.query.plant || '')) ? String(req.query.plant) : '';
 	res.type('text/csv').send(misCsv(await misWeeks({ plant })));
+});
+
+// The tickets behind the MIS numbers, to check them by hand.
+router.get('/public/mis-data.csv', async (req, res) => {
+	if (!misKeyOk(req.query.key)) throw new ApiError(404, 'NOT_FOUND', 'Not found.');
+	const plant = PLANT_CODES.includes(String(req.query.plant || '')) ? String(req.query.plant) : '';
+	res.set('Content-Disposition', 'inline; filename="maintenance-mis-tickets.csv"');
+	res.type('text/csv').send(misDataCsv(await misData({ plant })));
 });
 
 router.use(authenticate);
@@ -420,6 +429,7 @@ router.get('/mis', async (req, res) => {
 	if (user.role === 'admin') {
 		const proto = String(req.headers['x-forwarded-proto'] || req.protocol).split(',')[0];
 		out.link = `${proto}://${req.get('host')}${req.baseUrl}/public/mis.csv?key=${misKey()}`;
+		out.dataLink = `${proto}://${req.get('host')}${req.baseUrl}/public/mis-data.csv?key=${misKey()}`;
 	}
 	res.json(out);
 });
