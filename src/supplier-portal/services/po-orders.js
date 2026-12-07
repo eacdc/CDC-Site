@@ -201,7 +201,8 @@ async function saveApproved(site, doc, actor) {
     let prepared;
     let written;
     if (doc.kind === 'EDIT') {
-      const before = await loadPoForEdit(site, doc.erp.transactionId);
+      // This edit is itself still pending here; only another edit, a GRN or an allocation locks the PO.
+      const before = await loadPoForEdit(site, doc.erp.transactionId, { exceptEdit: doc._id });
       if (before.lockedReason) throw new Error(`${before.voucherNo} cannot be changed any more. ${before.lockedReason}`);
       prepared = await preparePo(site, doc.request, { orderId: doc._id, edit: editBasis(before) });
       written = await writePoEdit(site, before.transactionId, prepared, { userId });

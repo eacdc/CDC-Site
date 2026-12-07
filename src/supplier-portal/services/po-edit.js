@@ -63,27 +63,41 @@ function lockReasons(rows) {
 
 /**
  * Why each PO can no longer be edited or deleted; POs not in the map are free.
+ *
+ * `exceptEdit`: the id of the edit being saved now. It is itself still
+ * waiting for approval while it is written, and must not lock its own PO
+ * (7 Dec 2026: every edit that needed approval failed on "An edit of it is
+ * waiting for approval").
  * @returns {Promise<Map<number, string>>}
  */
-export async function poLocks(site, transactionIds = []) {
+export async function poLocks(site, transactionIds = [], { exceptEdit = null } = {}) {
   assertSite(site);
   const tids = [...new Set(transactionIds.map(Number).filter(Number.isFinite))];
   if (!tids.length) return new Map();
   const [rows, pending] = await Promise.all([
     query(site, LOCK_SQL, lockParams(tids)),
-    pendingEdits(site, tids),
+    pendingEdits(site, tids, { exceptEdit }),
   ]);
   const out = lockReasons(rows);
   for (const tid of pending) if (!out.has(tid)) out.set(tid, 'An edit of it is waiting for approval.');
   return out;
 }
 
-async function pendingEdits(site, tids) {
+export async function pendingEdits(site, tids, { exceptEdit = null } = {}) {
   await ensureSupplierPortalReady();
-  const docs = await PoOrder.find({
-    site, kind: 'EDIT', status: { $in: ['AWAITING_APPROVAL', 'SAVE_FAILED'] }, 'erp.transactionId': { $in: tids },
-  }).select('erp.transactionId').lean();
+  const docs = await PoOrder.find(pendingEditsFilter(site, tids, exceptEdit)).select('erp.transactionId').lean();
   return new Set(docs.map((d) => Number(d.erp.transactionId)));
+}
+
+/** The edits that lock their PO: waiting for approval or failed, other than `exceptEdit`. */
+export function pendingEditsFilter(site, tids, exceptEdit = null) {
+  return {
+    site,
+    kind: 'EDIT',
+    status: { $in: ['AWAITING_APPROVAL', 'SAVE_FAILED'] },
+    'erp.transactionId': { $in: tids },
+    ...(exceptEdit ? { _id: { $ne: exceptEdit } } : {}),
+  };
 }
 
 /** Inside the write transaction: the PO header, locked, and still free to change. */
@@ -160,7 +174,7 @@ export async function deletePo(site, transactionId, { userId, actor, reason }) {
  * A PO as it stands in the ERP, shaped for the PO screen, with why it cannot
  * be changed (`lockedReason`), if it cannot.
  */
-export async function loadPoForEdit(site, transactionId) {
+export async function loadPoForEdit(site, transactionId, { exceptEdit = null } = {}) {
   assertSite(site);
   const tid = Number(transactionId);
   const params = { tid: { type: sql.BigInt, value: tid }, companyId: COMPANY_ID, po: VOUCHER.PURCHASE_ORDER };
@@ -187,7 +201,7 @@ export async function loadPoForEdit(site, transactionId) {
   const h = heads[0];
   if (!h) throw Object.assign(new Error('That PO is not in the ERP.'), { status: 404 });
 
-  const locks = h.IsDeleted ? new Map([[tid, 'It has been deleted.']]) : await poLocks(site, [tid]);
+  const locks = h.IsDeleted ? new Map([[tid, 'It has been deleted.']]) : await poLocks(site, [tid], { exceptEdit });
   const address = String(h.DeliveryAddress || '').trim();
   const delivery = (DELIVERY_ADDRESSES[site] || []).find((a) => a.address.trim() === address)
     || (DELIVERY_ADDRESSES[site] || []).find((a) => address && (a.address.includes(address.slice(0, 30)) || address.includes(a.address.slice(0, 30))))
