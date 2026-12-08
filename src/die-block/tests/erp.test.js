@@ -170,3 +170,31 @@ test('the client list and a client\'s products for the order form', async () => 
 	clearClientCache();
 	assert.deepEqual((await c.get('/erp/clients')).body, ['New Client Typed', 'Sample Client'], 'an unreachable ERP leaves the portal\'s names');
 });
+
+test('the order form\'s type-ahead on the MIS and job number fields', async () => {
+	const c = t.client();
+	await c.login();
+	fakeErp.products = [
+		{ client: 'Sample Client', name: 'SAMPLE CARTON', mis: '50808' }, { client: 'Sample Client', name: 'SAMPLE CARTON', mis: '50808' },
+		{ client: 'Other Client', name: 'OTHER TRAY', mis: '50812' }, { client: 'Other Client', name: 'OTHER LID', mis: '60001' },
+	];
+	fakeErp.jobs = [card({ job_date: '2026-11-20' }), card({ id: 2, no: 1234, job_no: 'J01234_25_26', fyear: '2025-2026', job_date: '2025-12-01', mis: '-' }),
+		card({ id: 3, no: 1234, job_no: 'J01234_23_24', fyear: '2023-2024', job_date: '2023-12-01' })];
+	fakeErp.salesOrders = [{ id: 9, so_no: 'SL00009_26_27', so_date: '2026-11-25', client: 'Other Client', job_name: 'OTHER TRAY', mis: '50812', qty: 500 }];
+
+	let r = (await c.get('/erp/search?field=mis&q=508&date=2026-11-26')).body;
+	assert.deepEqual(r.map((x) => [x.mis, x.product, x.job_no, x.so_no]), [['50808', 'SAMPLE CARTON', 'J00100_26_27', null], ['50812', 'OTHER TRAY', null, 'SL00009_26_27']],
+		'one row per product, with its latest job card or open sales order');
+	assert.deepEqual((await c.get('/erp/search?field=mis&q=50')).body, [], 'fewer than 3 digits: nothing yet');
+	assert.deepEqual((await c.get('/erp/search?field=mis&q=999')).body, [], 'not in the ERP');
+
+	r = (await c.get('/erp/search?field=job&q=123&date=2026-11-26')).body;
+	assert.deepEqual(r.map((x) => [x.job_no, x.mis]), [['J01234_25_26', null]], 'this financial year and the one before');
+	r = (await c.get('/erp/search?field=job&q=J01234_23_24')).body;
+	assert.deepEqual(r.map((x) => x.job_no), ['J01234_23_24'], 'a full job card number looks in its own year');
+	r = (await c.get('/erp/search?field=job&q=J0010&date=2026-11-26')).body;
+	assert.deepEqual(r.map((x) => [x.job_no, x.client, x.product, x.mis]), [['J00100_26_27', 'Sample Client', 'SAMPLE CARTON', '50808']]);
+	assert.equal((await c.get('/erp/search?field=x&q=123')).status, 422);
+	fakeErp.fail = true;
+	assert.equal((await c.get('/erp/search?field=mis&q=508')).status, 503);
+});

@@ -125,6 +125,33 @@ async function sqlSource() {
 			WHERE P.CompanyID = ${COMPANY_ID} AND ISNULL(P.IsDeletedTransaction, 0) = 0 AND ISNULL(P.JobName, '') <> ''
 				AND LTRIM(RTRIM(L.LedgerName)) = (SELECT TOP 1 value FROM STRING_SPLIT(@list, CHAR(31)))
 			ORDER BY P.ProductMasterID DESC`, [client]),
+		/**
+		 * Type-ahead on the order form: products whose MIS number starts with the
+		 * typed digits, each with its latest job card and an open sales order not
+		 * yet on a job card. list: [digits]
+		 */
+		searchMis: (plant, list) => run(plant, `SELECT TOP 25 LTRIM(RTRIM(P.RefProductMasterCode)) AS mis, LTRIM(RTRIM(P.JobName)) AS product,
+				LTRIM(RTRIM(L.LedgerName)) AS client, J.JobBookingNo AS job_no, CONVERT(char(10), J.JobBookingDate, 23) AS job_date,
+				ISNULL(J.IsClose, 0) AS closed, S.SalesOrderNo AS so_no, CONVERT(char(10), S.OrderBookingDate, 23) AS so_date
+			FROM ProductMaster P LEFT JOIN LedgerMaster L ON L.LedgerID = P.LedgerID
+			OUTER APPLY (SELECT TOP 1 J.JobBookingNo, J.JobBookingDate, J.IsClose FROM JobBookingJobCard J
+				WHERE J.CompanyID = ${COMPANY_ID} AND ISNULL(J.IsDeletedTransaction, 0) = 0 AND ISNULL(J.IsCancel, 0) = 0
+					AND J.RefProductMasterCode = P.RefProductMasterCode ORDER BY J.JobBookingDate DESC, J.JobBookingID DESC) J
+			OUTER APPLY (SELECT TOP 1 D.SalesOrderNo, D.OrderBookingDate FROM JobOrderBookingDetails D
+				WHERE D.ProductMasterID = P.ProductMasterID AND D.CompanyID = ${COMPANY_ID} AND ISNULL(D.IsDeletedTransaction, 0) = 0 AND ISNULL(D.IsOrderClose, 0) = 0
+					AND NOT EXISTS (SELECT 1 FROM JobBookingJobCard X WHERE X.OrderBookingDetailsID = D.OrderBookingDetailsID
+						AND X.CompanyID = ${COMPANY_ID} AND ISNULL(X.IsDeletedTransaction, 0) = 0)
+				ORDER BY D.OrderBookingDate DESC) S
+			WHERE P.CompanyID = ${COMPANY_ID} AND ISNULL(P.IsDeletedTransaction, 0) = 0
+				AND P.RefProductMasterCode LIKE (SELECT TOP 1 value FROM STRING_SPLIT(@list, ',')) + '%'
+			ORDER BY P.RefProductMasterCode, P.ProductMasterID DESC`, list),
+		/** Type-ahead: job cards whose number starts with the typed digits, in these financial years. list: [digits, fyear, ...] */
+		searchJobs: (plant, list) => run(plant, `SELECT TOP 15 ${cols} FROM JobBookingJobCard J
+			WHERE ${where} AND ISNULL(J.IsCancel, 0) = 0
+				AND J.FYear IN (SELECT value FROM STRING_SPLIT(@list, ',') WHERE value LIKE '%-%')
+				AND CAST(J.MaxJobBookingNo AS varchar(20)) LIKE (SELECT TOP 1 value FROM STRING_SPLIT(@list, ',') WHERE value NOT LIKE '%-%') + '%'
+			ORDER BY CASE WHEN CAST(J.MaxJobBookingNo AS varchar(20)) = (SELECT TOP 1 value FROM STRING_SPLIT(@list, ',') WHERE value NOT LIKE '%-%') THEN 0 ELSE 1 END,
+				J.FYear DESC, J.MaxJobBookingNo`, list),
 		/** Open sales order lines of these products that have no job card yet. */
 		salesOrdersByMis: (plant, mis) => run(plant, `SELECT D.OrderBookingDetailsID AS id, D.SalesOrderNo AS so_no,
 				CONVERT(char(10), D.OrderBookingDate, 23) AS so_date, L.LedgerName AS client, D.JobName AS job_name,
@@ -319,6 +346,51 @@ export async function productList(plant = 'kolkata', client) {
 		if (n && !seen.has(n.toLowerCase())) seen.set(n.toLowerCase(), { name: n, mis, source: p.source });
 	}
 	return [...seen.values()];
+}
+
+/**
+ * The order form's type-ahead, from the third character typed:
+ *   field 'mis' -> products whose MIS number starts with it (one row per MIS, product and client),
+ *                  with the latest job card and any sales order not yet on a job card;
+ *   field 'job' -> job cards whose number starts with it, in the order date's
+ *                  financial year and the one before ('J01234_26_27' looks in 26-27 only).
+ * Rows: { mis, product, client, job_no, job_date, job_status, so_no, so_date }. An empty list: not in the ERP.
+ */
+export async function searchErp({ plant = 'kolkata', field, q, date }) {
+	const text = String(q || '').trim();
+	const src = await erp();
+	if (field === 'mis') {
+		const digits = text.replace(/\D/g, '');
+		if (digits.length < 3 || !src.searchMis) return [];
+		const seen = new Set();
+		const out = [];
+		for (const r of await src.searchMis(plant, [digits])) {
+			const row = {
+				mis: String(r.mis || '').trim(), product: r.product ? String(r.product).trim() : null, client: r.client ? String(r.client).trim() : null,
+				job_no: r.job_no ? String(r.job_no).trim() : null, job_date: r.job_date || null, job_status: r.job_no ? (r.closed ? 'closed' : 'open') : null,
+				so_no: r.so_no ? String(r.so_no).trim() : null, so_date: r.so_date || null,
+			};
+			const key = `${row.mis}|${row.product}|${row.client}`.toLowerCase();
+			if (!row.mis || seen.has(key)) continue;
+			seen.add(key);
+			out.push(row);
+		}
+		return out.slice(0, 15);
+	}
+	if (field === 'job') {
+		const full = /^\s*J?0*(\d{1,6})_(\d{2})_(\d{2})\s*$/i.exec(text);
+		const m = full || /^\s*J?0*(\d{1,6})/i.exec(text);
+		if (!m || text.length < 3 || !src.searchJobs) return [];
+		const fy = fyearOf(date || new Date().toISOString().slice(0, 10));
+		const years = full ? [`20${full[2]}-20${full[3]}`] : [fy, previousFyear(fy)];
+		const rows = await src.searchJobs(plant, [m[1], ...years]);
+		return rows.map((j) => {
+			const v = jobView(j, 'job_code');
+			return { mis: v.mis && v.mis !== '-' ? v.mis : null, product: v.job_name, client: v.client, job_no: v.job_no, job_date: v.job_date,
+				job_status: v.status, so_no: null, so_date: null };
+		});
+	}
+	return [];
 }
 
 /** Job cards for the order form: by job code (in the financial year of the date) or by MIS number. */

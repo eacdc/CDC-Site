@@ -66,6 +66,19 @@ export const fakeErp = {
 		if (this.fail) throw new Error('connection refused');
 		return this.jobs.filter((j) => (j.plant || 'kolkata') === plant && keys.includes(`${j.no}|${j.fyear}`)).map((j) => ({ ...j, plant }));
 	},
+	async searchMis(plant, [digits]) {
+		if (this.fail) throw new Error('connection refused');
+		return this.products.filter((p) => String(p.mis).startsWith(digits)).map((p) => {
+			const job = this.jobs.filter((j) => String(j.mis) === String(p.mis) && !j.cancelled).sort((a, b) => b.job_date.localeCompare(a.job_date))[0];
+			const so = this.salesOrders.find((x) => String(x.mis) === String(p.mis));
+			return { mis: p.mis, product: p.name, client: p.client, job_no: job?.job_no ?? null, job_date: job?.job_date ?? null, closed: job?.closed ?? 0,
+				so_no: so?.so_no ?? null, so_date: so?.so_date ?? null };
+		});
+	},
+	async searchJobs(plant, [digits, ...years]) {
+		if (this.fail) throw new Error('connection refused');
+		return this.jobs.filter((j) => (j.plant || 'kolkata') === plant && !j.cancelled && years.includes(j.fyear) && String(j.no).startsWith(digits)).map((j) => ({ ...j, plant }));
+	},
 	async jobsByMis(plant, mis) {
 		if (this.fail) throw new Error('connection refused');
 		return this.jobs.filter((j) => (j.plant || 'kolkata') === plant && mis.includes(String(j.mis))).map((j) => ({ ...j, plant }));

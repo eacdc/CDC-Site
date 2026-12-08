@@ -39,6 +39,12 @@ export const TOOL_LABELS = {
 	com_die: 'Commercial die', com_emboss: 'Commercial emboss block', com_foil: 'Commercial foil block',
 	film: 'Positive film', foil_work: 'Foil job work',
 };
+/**
+ * Types that can be ordered as a repeat: the same tool made again, keeping its
+ * number (DIE-1234-R2). Not positive films (a new film every time) and not foil
+ * job work (a PO for work, not a tool).
+ */
+export const REPEAT_TYPES = ['die', 'emboss_block', 'foil_block', 'com_die', 'com_emboss', 'com_foil'];
 /** Types whose bills are checked against the order's own agreed amount, not a rate card. */
 export const NO_RATE_CARD_TYPES = new Set(['foil_work']);
 export const ROLES = ['prepress', 'coordinator', 'admin'];
