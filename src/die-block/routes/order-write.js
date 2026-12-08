@@ -75,6 +75,7 @@ const OrderIn = z.object({
 		return out;
 	}),
 	job_code: blankToNull,
+	so_no: blankToNull.transform((v) => (v ? v.toUpperCase() : null)), // the ERP sales order, while there is no job card yet
 	client: blankToNull,
 	product: blankToNull,
 	ups: z.number().int().min(1).nullish(),
@@ -181,7 +182,7 @@ function fields(body, spec, measurement, est, pdf, extras) {
 	return {
 		plant: body.plant, order_date: body.order_date, vendor_id: oid(body.vendor_id), plan_date: body.plan_date || null,
 		remarks: body.remarks.trim(), description: body.description.trim(), mis_numbers: body.mis_numbers,
-		job_code: body.job_code, client: body.client, product: body.product, ups: body.ups ?? null, ups_mixed: body.ups_mixed, ups_text: null,
+		job_code: body.job_code, so_no: body.so_no ?? null, client: body.client, product: body.product, ups: body.ups ?? null, ups_mixed: body.ups_mixed, ups_text: null,
 		dimension_mm: body.tool_type === 'die' && body.dimension_mm ? { l: body.dimension_mm.l, b: body.dimension_mm.b, h: body.dimension_mm.h ?? null } : null,
 		spec, measurement, estimate: est,
 		'files.main_pdf': pdf ? pdf._id : null, 'files.extra': extras.map((f) => f._id),
@@ -252,7 +253,7 @@ function editable(o) {
 
 /** Only the fields a person edits, so the audit log shows what changed. */
 function auditView(o) {
-	const keep = ['order_code', 'tool_no', 'order_date', 'vendor_id', 'plan_date', 'remarks', 'description', 'mis_numbers', 'job_code', 'client', 'product',
+	const keep = ['order_code', 'tool_no', 'order_date', 'vendor_id', 'plan_date', 'remarks', 'description', 'mis_numbers', 'job_code', 'so_no', 'client', 'product',
 		'ups', 'ups_mixed', 'dimension_mm', 'spec', 'files', 'plant', 'received', 'received_date', 'cancelled', 'cancel_reason'];
 	const d = Object.fromEntries(keep.map((k) => [k, o[k] ?? null]));
 	d.measurement_used = o.measurement?.used ?? null;

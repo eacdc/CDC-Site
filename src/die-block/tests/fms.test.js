@@ -144,3 +144,35 @@ test('a worklist that cannot be written is tried again on the next change', asyn
 	assert.equal(r.body.sync.error, null);
 	assert.deepEqual(writes.map((w) => [w.column, w.status]), [['block', 'Required']]);
 });
+
+test('a job with no job card yet: its sales order number goes to so_no, on the order, its search, PO and email', async () => {
+	const anon = t.client();
+	let r = await setTool(anon, 'die', 'required', { job: { job_no: 'SL00042_26_27', client: 'Sample Client', segment: 'Packaging' } });
+	assert.equal(r.status, 200, r.text);
+	const c = t.client();
+	await c.login();
+	r = await c.get(`/fms-tools/${r.body.tool.id}`);
+	assert.deepEqual([r.body.job_no, r.body.so_no], [null, 'SL00042_26_27']);
+	// saved before so_no existed: the SL number sat in job_no
+	const { insertedId } = await t.db.collection('fms_tools').insertOne({ source: 'KOL_SQL', fms_id: '9002', tool_type: 'die', status: 'required', job_no: 'SL00043_26_27' });
+	r = await c.get(`/fms-tools/${insertedId}`);
+	assert.deepEqual([r.body.job_no, r.body.so_no], [null, 'SL00043_26_27']);
+
+	await sqInchCard(c, 'Acme Dies', 'com_die', 3.5);
+	r = await c.post('/orders', {
+		tool_type: 'com_die', order_date: '2026-11-26', vendor_id: await vendorId(c, 'Acme Dies'), so_no: ' sl00042_26_27 ',
+		description: 'SAMPLE TRAY KEYLINE', spec: { sq_inch: 100 },
+	});
+	assert.equal(r.status, 200, r.text);
+	assert.deepEqual([r.body.so_no, r.body.job_code], ['SL00042_26_27', null]);
+	const e = (await c.get(`/orders/${r.body.id}/email`)).body;
+	assert.equal(e.subject, 'REQ DIE OF SAMPLE TRAY KEYLINE | SO SL00042_26_27');
+	const found = (await c.get('/orders?q=SL00042')).body;
+	assert.deepEqual((found.rows ?? found).map((o) => o.so_no), ['SL00042_26_27']);
+	r = await c.put(`/orders/${r.body.id}`, {
+		tool_type: 'com_die', order_date: '2026-11-26', vendor_id: await vendorId(c, 'Acme Dies'), job_code: 'J01234', so_no: 'SL00042_26_27',
+		description: 'SAMPLE TRAY KEYLINE', spec: { sq_inch: 100 },
+	});
+	assert.equal(r.status, 200, r.text);
+	assert.equal((await c.get(`/orders/${r.body.id}/email`)).body.subject, 'REQ DIE OF SAMPLE TRAY KEYLINE | JOB J01234', 'the job card wins once there is one');
+});

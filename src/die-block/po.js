@@ -86,7 +86,7 @@ export function poRows(o, vendorName) {
 	];
 	if (t === 'foil_work') {
 		const money = (v) => (v === null || v === undefined ? '' : `Rs ${Number(v).toFixed(2)}`);
-		rows.push(['Job No', o.job_code || ''], ['Client', o.client || ''], ['Sales Person', spec.sales_person || ''],
+		rows.push(['Job No', o.job_code || ''], ...(o.so_no && !o.job_code ? [['SO No', o.so_no]] : []), ['Client', o.client || ''], ['Sales Person', spec.sales_person || ''],
 			['Foil Type', spec.foil_type || ''], ['Foil Colour', spec.foil_colour || '']);
 		if (spec.foil_description) rows.push(['Foil Description', spec.foil_description]);
 		rows.push(['Quantity', spec.quantity ? String(spec.quantity) : ''], ['Ups', o.ups ? String(o.ups) : '1'],
@@ -94,6 +94,7 @@ export function poRows(o, vendorName) {
 		if (spec.delivery_date) rows.push(['Delivery Date', ddmmyyyy(spec.delivery_date)]);
 	} else if (SQ_INCH.has(t)) {
 		rows.push(['Job No', o.job_code || '']);
+		if (o.so_no && !o.job_code) rows.push(['SO No', o.so_no]);
 		if (spec.requested_by) rows.push(['Requested By', spec.requested_by]);
 		if (spec.sq_inch) rows.push(['Area', `${fmt(spec.sq_inch)} sq inch`]);
 	} else if (t === 'die') {
@@ -257,7 +258,8 @@ export function emailText(o, vendor, userName) {
 	// the MIS and job number too, so a vendor's mails for one job can be told apart
 	const mis = (o.mis_numbers || []).map((x) => String(x).trim()).filter(Boolean).join(', ');
 	const job = String(o.job_code || '').trim();
-	const ref = [mis && `MIS ${mis}`, job && `JOB ${job}`].filter(Boolean).join(' | ');
+	const so = job ? '' : String(o.so_no || '').trim(); // no job card yet: the sales order
+	const ref = [mis && `MIS ${mis}`, job && `JOB ${job}`, so && `SO ${so}`].filter(Boolean).join(' | ');
 	const subject = `REQ ${what} OF ${of}${ref ? ` | ${ref}` : ''}`.toUpperCase();
 	return { to: vendor?.email || '', subject, body: lines.join('\n') };
 }

@@ -16,7 +16,7 @@
  *
  * Collection fms_tools: one document per worklist job and tool type
  *   { source, fms_id, tool_type, status: 'na'|'old'|'required',
- *     plant, job_no, client, mis, job_name, segment, executive, plan_date, remarks,
+ *     plant, job_no, so_no, client, mis, job_name, segment, executive, plan_date, remarks,
  *     ledgerid, username, updated_at, created_at }
  * Collection fms_sync: what was last written to the worklist for a job
  *   { _id: '<source>:<fms_id>', die, block, at, error }
@@ -132,9 +132,13 @@ export async function setTool(body) {
 		if (live.length) throw new ApiError(409, `A PO is already made for this tool (${live.map((o) => o.order_code).join(', ')}); cancel it in the Die Block portal first`);
 	}
 	const j = body.job || {};
+	// a job with no job card yet comes from the worklist with its sales order number (SL06969_26_27)
+	const isSo = (v) => /^\s*SL/i.test(String(v || ''));
+	const jobNo = j.job_no && !isSo(j.job_no) ? j.job_no : null;
+	const soNo = j.so_no || (isSo(j.job_no) ? j.job_no : null);
 	const now = utcnow();
 	const set = {
-		status: body.status, plant: plantOf(body.source, j.site), job_no: j.job_no || null, client: j.client || null, mis: j.mis || null,
+		status: body.status, plant: plantOf(body.source, j.site), job_no: jobNo, so_no: soNo ? String(soNo).trim().toUpperCase() : null, client: j.client || null, mis: j.mis || null,
 		job_name: j.job_name || null, segment: j.segment || null, executive: j.executive || null, plan_date: j.plan_date || null,
 		remarks: j.remarks || null, ledgerid: body.ledgerid ? Number(body.ledgerid) : old?.ledgerid ?? null,
 		username: body.username || old?.username || null, updated_at: now,
