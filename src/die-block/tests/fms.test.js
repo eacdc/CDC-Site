@@ -47,7 +47,7 @@ test('a negative film is its own series, priced by its own rate card, and can be
 	r = await c.post('/orders', await filmOrder(c, { tool_type: 'film', repeat_of: 1 }));
 	assert.equal(r.body.order_code, 'FILM-1-R1');
 	const e = (await c.get(`/orders/${r.body.id}/email`)).body;
-	assert.equal(e.subject, 'REQ POSITIVE FILM OF J01234_SAMPLE LEAFLET | JOB J01234');
+	assert.equal(e.subject, 'REQ POSITIVE FILM | PO FILM-1-R1 | JOB J01234 | J01234_SAMPLE LEAFLET');
 });
 
 test('foil job work is repeated as a new PO filled in from the old one', async () => {
@@ -166,7 +166,7 @@ test('a job with no job card yet: its sales order number goes to so_no, on the o
 	assert.equal(r.status, 200, r.text);
 	assert.deepEqual([r.body.so_no, r.body.job_code], ['SL00042_26_27', null]);
 	const e = (await c.get(`/orders/${r.body.id}/email`)).body;
-	assert.equal(e.subject, 'REQ DIE OF SAMPLE TRAY KEYLINE | SO SL00042_26_27');
+	assert.equal(e.subject, 'REQ DIE | PO C-DIE-1 | SO SL00042_26_27 | SAMPLE TRAY KEYLINE');
 	const found = (await c.get('/orders?q=SL00042')).body;
 	assert.deepEqual((found.rows ?? found).map((o) => o.so_no), ['SL00042_26_27']);
 	r = await c.put(`/orders/${r.body.id}`, {
@@ -174,5 +174,5 @@ test('a job with no job card yet: its sales order number goes to so_no, on the o
 		description: 'SAMPLE TRAY KEYLINE', spec: { sq_inch: 100 },
 	});
 	assert.equal(r.status, 200, r.text);
-	assert.equal((await c.get(`/orders/${r.body.id}/email`)).body.subject, 'REQ DIE OF SAMPLE TRAY KEYLINE | JOB J01234', 'the job card wins once there is one');
+	assert.equal((await c.get(`/orders/${r.body.id}/email`)).body.subject, 'REQ DIE | PO C-DIE-1 | JOB J01234 | SAMPLE TRAY KEYLINE', 'the job card wins once there is one');
 });

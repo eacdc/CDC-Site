@@ -111,12 +111,30 @@ export function poRows(o, vendorName) {
 	return rows;
 }
 
-/** 'PO DIE-2883-R1 Cutting die - DIE_2883_MIS_...pdf': the order number and the tool first, so the POs of one job differ. */
+/**
+ * What tells one PO from another: its PO number (the foil job work PO number,
+ * otherwise the order code), the job card number or, before there is one, the
+ * sales order number, the MIS numbers, the client and the job name (the
+ * product of a packaging order, the description of the others).
+ */
+export function poRef(o) {
+	const job = String(o.job_code || '').trim();
+	return {
+		po: String((o.tool_type === 'foil_work' && o.po_no) || o.order_code || '').trim(),
+		job: job ? `JOB ${job}` : String(o.so_no || '').trim() ? `SO ${String(o.so_no).trim()}` : '',
+		mis: (o.mis_numbers || []).map((x) => String(x).trim()).filter(Boolean).join(', '),
+		client: String(o.client || '').trim(),
+		jobName: String(o.product || o.description || '').trim(),
+	};
+}
+
+/** 'PO DIE-2883 Cutting die - JOB J09967_26_27 - MIS 13602 - <client> - <job name>.pdf' */
 export function poFilename(o) {
-	const clean = (v) => String(v || '').replace(/[\\/:*?"<>|\r\n]+/g, '-').replace(/\s+/g, ' ').trim();
-	const head = `PO ${clean(o.order_code)} ${TOOL_LABELS[o.tool_type] || ''}`.trim();
-	const desc = clean(o.description);
-	return (desc ? `${head} - ${desc}` : head).slice(0, 180) + '.pdf';
+	const clean = (v) => String(v || '').replace(/[\/:*?"<>|\r\n]+/g, '-').replace(/\s+/g, ' ').trim();
+	const r = poRef(o);
+	const parts = [`PO ${clean(r.po)} ${TOOL_LABELS[o.tool_type] || ''}`.trim(), r.job, r.mis && `MIS ${r.mis}`, r.client, r.jobName]
+		.map(clean).filter(Boolean);
+	return parts.join(' - ').slice(0, 180).trim() + '.pdf';
 }
 
 /**
@@ -232,7 +250,7 @@ export async function buildPoPdf(o, vendorName, company, version, generatedAt, g
 
 // ------------------------------------------------------------------ email text
 
-/** Subject and body in the style prepress uses today ("REQ <MACHINE> DIE OF <CLIENT>"). */
+/** Subject "REQ <MACHINE> DIE | PO <no> | JOB <no> | MIS <no> | <JOB NAME>" and the body in the style prepress uses today. */
 export function emailText(o, vendor, userName) {
 	const spec = o.spec || {};
 	let what;
@@ -246,7 +264,6 @@ export function emailText(o, vendor, userName) {
 			film: 'POSITIVE FILM', neg_film: 'NEGATIVE FILM', foil_work: 'FOIL STAMPING',
 		}[o.tool_type] || 'ORDER';
 	}
-	const of = o.client || o.product || o.description || o.order_code;
 	const lines = [
 		'DEAR SIR,',
 		`PLEASE PROCESS THE ATTACHED FILE AS ${what}.`,
@@ -254,13 +271,10 @@ export function emailText(o, vendor, userName) {
 		`1. ${o.description || o.order_code}`,
 	];
 	if (o.plan_date) lines.push(`REQUIRED BY ${ddmmyyyy(o.plan_date)}`);
-	lines.push('', 'REGARDS', String(userName || '').toUpperCase());
-	// the MIS and job number too, so a vendor's mails for one job can be told apart
-	const mis = (o.mis_numbers || []).map((x) => String(x).trim()).filter(Boolean).join(', ');
-	const job = String(o.job_code || '').trim();
-	const so = job ? '' : String(o.so_no || '').trim(); // no job card yet: the sales order
-	const ref = [mis && `MIS ${mis}`, job && `JOB ${job}`, so && `SO ${so}`].filter(Boolean).join(' | ');
-	const subject = `REQ ${what} OF ${of}${ref ? ` | ${ref}` : ''}`.toUpperCase();
+	lines.push('', 'Regards,', String(userName || '').trim(), 'Prepress Team');
+	// the tool, PO number, job card (or sales order) number, MIS and job name, so a vendor's mails can be told apart
+	const r = poRef(o);
+	const subject = ['REQ ' + what, r.po && `PO ${r.po}`, r.job, r.mis && `MIS ${r.mis}`, r.jobName].filter(Boolean).join(' | ').toUpperCase();
 	return { to: vendor?.email || '', subject, body: lines.join('\n') };
 }
 

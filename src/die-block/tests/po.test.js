@@ -29,7 +29,7 @@ test('the PO is made on save, with the right rows and never a value', async () =
 	const r = await c.get(`/orders/${o.id}/po`);
 	assert.equal(r.status, 200);
 	assert.equal(r.headers.get('content-type'), 'application/pdf');
-	assert.match(r.headers.get('content-disposition'), /^attachment; filename\*=UTF-8''PO%20DIE-1%20Cutting%20die%20-%20DIE_1_MIS_50808/);
+	assert.match(r.headers.get('content-disposition'), /^attachment; filename\*=UTF-8''PO%20DIE-1%20Cutting%20die%20-%20MIS%2050808%2C%2050809%20-%20SAMPLE%20CARTON\.pdf$/);
 	const text = pdfText(r.bytes);
 	for (const want of ['Test Company Pvt. Ltd. Test City', 'DIE ORDER CONFIRMATION - Packaging Jobs', 'DIE-1', 'Acme Dies', 'CUTTER ONE', '300 GSM',
 		'1000X700 MM', '30/11/2026', '26/11/2026', 'Please quote this order number on your bill and attach this PO.', 'PO version 1', 'by Admin']) {
@@ -101,13 +101,13 @@ test('the zip with the keyline and extra files, the email text, and who may make
 	assert.equal(z.headers.get('content-type'), 'application/zip');
 	assert.equal(z.bytes.subarray(0, 4).toString('hex'), '504b0304');
 	// a zip keeps each file's name in plain text in its directory
-	for (const name of [`PO ${o.order_code} Cutting die - `, 'die.pdf', 'job.mfg']) assert.ok(z.bytes.includes(Buffer.from(name)), name);
+	for (const name of [`PO ${o.order_code} Cutting die - MIS 50808, 50809 - SAMPLE CARTON`, 'die.pdf', 'job.mfg']) assert.ok(z.bytes.includes(Buffer.from(name)), name);
 
 	const e = (await c.get(`/orders/${o.id}/email`)).body;
-	assert.equal(e.subject, 'REQ CUTTER DIE OF SAMPLE CARTON | MIS 50808, 50809', 'the MIS numbers are in the subject');
+	assert.equal(e.subject, `REQ CUTTER DIE | PO ${o.order_code} | MIS 50808, 50809 | SAMPLE CARTON`, 'tool, PO, MIS and job name');
 	assert.ok(e.body.includes('PLEASE PROCESS THE ATTACHED FILE AS CUTTER DIE.'));
 	assert.ok(e.body.includes('DIE-1') && e.body.includes('DIE_1_MIS_50808'));
-	assert.ok(e.body.endsWith('ADMIN'));
+	assert.ok(e.body.endsWith('Regards,\nAdmin\nPrepress Team'), e.body);
 	assert.equal(e.to, 'dies@example.test');
 
 	await makeUser(c, 'co@example.test', ['coordinator']);
@@ -131,16 +131,22 @@ test('a cancelled order gets no new PO; an order without one says so', async () 
 test('email wording, rows and sizes without a server', () => {
 	const o = { tool_type: 'die', order_code: 'DIE-5', tool_no: 5, description: 'DIE_5_X', spec: { machine: 'MANUAL DIE' }, plan_date: '2026-12-10' };
 	const e = emailText(o, null, 'Pat');
-	assert.equal(e.subject, 'REQ DIE OF DIE_5_X');
+	assert.equal(e.subject, 'REQ DIE | PO DIE-5 | DIE_5_X');
 	assert.ok(e.body.includes('REQUIRED BY 10/12/2026'));
 	assert.equal(e.to, '');
-	assert.equal(emailText({ ...o, tool_type: 'foil_block', client: 'Client B' }, null, 'Pat').subject, 'REQ FOIL BLOCK OF CLIENT B');
-	assert.equal(emailText({ ...o, tool_type: 'neg_film', client: 'Client B', mis_numbers: ['12345'], job_code: 'J01234-1' }, null, 'Pat').subject,
-		'REQ NEGATIVE FILM OF CLIENT B | MIS 12345 | JOB J01234-1');
-	assert.equal(emailText({ ...o, client: 'Client B', job_code: 'j00996_26_27' }, null, 'Pat').subject, 'REQ DIE OF CLIENT B | JOB J00996_26_27');
-	assert.equal(poFilename({ order_code: 'EMB-12-R1', tool_type: 'emboss_block', description: 'J1234_12345_A/B CARTON_EMBOSS BLOCK' }),
-		'PO EMB-12-R1 Emboss block - J1234_12345_A-B CARTON_EMBOSS BLOCK.pdf');
-	assert.equal(poFilename({ order_code: 'FJW-26-27-4', tool_type: 'foil_work', description: '' }), 'PO FJW-26-27-4 Foil job work.pdf');
+	assert.ok(e.body.endsWith('\n\nRegards,\nPat\nPrepress Team'));
+	assert.equal(emailText({ ...o, tool_type: 'foil_block', order_code: 'FOIL-3', client: 'Client B', product: 'Sample Box' }, null, 'Pat').subject,
+		'REQ FOIL BLOCK | PO FOIL-3 | SAMPLE BOX');
+	assert.equal(emailText({ ...o, tool_type: 'neg_film', order_code: 'NFILM-2', mis_numbers: ['12345'], job_code: 'J01234-1', description: 'Sample Leaflet' }, null, 'Pat').subject,
+		'REQ NEGATIVE FILM | PO NFILM-2 | JOB J01234-1 | MIS 12345 | SAMPLE LEAFLET');
+	assert.equal(emailText({ ...o, tool_type: 'foil_work', order_code: 'FJW-26-27-4', po_no: 'CDC/FOIL-PO/4/26-27', so_no: 'SL00042_26_27', description: 'Sample Card' }, null, 'Pat').subject,
+		'REQ FOIL STAMPING | PO CDC/FOIL-PO/4/26-27 | SO SL00042_26_27 | SAMPLE CARD', 'foil job work: its PO number; no job card yet: the sales order');
+	assert.equal(poFilename({ order_code: 'EMB-12-R1', tool_type: 'emboss_block', job_code: '1234-1', mis_numbers: ['12345', '12346'], client: 'Client B',
+		product: 'A/B Carton', description: 'X' }), 'PO EMB-12-R1 Emboss block - JOB 1234-1 - MIS 12345, 12346 - Client B - A-B Carton.pdf');
+	assert.equal(poFilename({ order_code: 'FJW-26-27-4', po_no: 'CDC/FOIL-PO/4/26-27', tool_type: 'foil_work', so_no: 'SL00042_26_27', client: 'Client B', description: 'Sample Card' }),
+		'PO CDC-FOIL-PO-4-26-27 Foil job work - SO SL00042_26_27 - Client B - Sample Card.pdf');
+	assert.equal(poFilename({ order_code: 'C-DIE-4', tool_type: 'com_die', description: '' }), 'PO C-DIE-4 Commercial die.pdf');
+	assert.ok(poFilename({ order_code: 'DIE-1', tool_type: 'die', product: 'X'.repeat(400) }).length <= 184, 'kept to a sane length');
 	const rows = poRows({ ...o, ups: 4, ups_mixed: true, spec: { pertinax: 'YES' } }, 'V');
 	assert.deepEqual(rows.find((r) => r[0] === 'Ups'), ['Ups', '4 MIXED']);
 	assert.deepEqual(rows.find((r) => r[0] === 'Pertinax'), ['Pertinax', 'YES']);
