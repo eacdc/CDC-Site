@@ -53,8 +53,8 @@ const router = Router();
 router.get('/fms-tools/:id', h(async (req, res) => {
 	const t = await toolById(oid(req.params.id, 'FMS tool not found'));
 	if (!t) throw new ApiError(404, 'FMS tool not found');
-	// saved before so_no existed: a sales order number (SL...) sat in job_no
-	if (!t.so_no && /^\s*SL/i.test(String(t.job_no || ''))) Object.assign(t, { so_no: String(t.job_no).trim().toUpperCase(), job_no: null });
+	// saved before so_no existed: a sales order (SL...) or unordered (UN-...) number sat in job_no
+	if (!t.so_no && /^\s*(SL|UN-)/i.test(String(t.job_no || ''))) Object.assign(t, { so_no: String(t.job_no).trim().toUpperCase(), job_no: null });
 	res.json(jsonable(t));
 }));
 

@@ -132,8 +132,9 @@ export async function setTool(body) {
 		if (live.length) throw new ApiError(409, `A PO is already made for this tool (${live.map((o) => o.order_code).join(', ')}); cancel it in the Die Block portal first`);
 	}
 	const j = body.job || {};
-	// a job with no job card yet comes from the worklist with its sales order number (SL06969_26_27)
-	const isSo = (v) => /^\s*SL/i.test(String(v || ''));
+	// a job with no job card yet comes from the worklist with its sales order number (SL06969_26_27),
+	// or, not even in the ERP yet, the artwork portal's unordered number (UN-004300)
+	const isSo = (v) => /^\s*(SL|UN-)/i.test(String(v || ''));
 	const jobNo = j.job_no && !isSo(j.job_no) ? j.job_no : null;
 	const soNo = j.so_no || (isSo(j.job_no) ? j.job_no : null);
 	const now = utcnow();

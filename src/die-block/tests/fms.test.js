@@ -176,3 +176,23 @@ test('a job with no job card yet: its sales order number goes to so_no, on the o
 	assert.equal(r.status, 200, r.text);
 	assert.equal((await c.get(`/orders/${r.body.id}/email`)).body.subject, 'REQ DIE | PO C-DIE-1 | JOB J01234 | SAMPLE TRAY KEYLINE', 'the job card wins once there is one');
 });
+
+test('a job not in the ERP yet: the artwork portal\'s unordered number (UN-...) is kept with the sales order box, never as the job number', async () => {
+	const anon = t.client();
+	let r = await setTool(anon, 'com_die', 'required', { source: 'MONGO_UNORDERED', fms_id: '6b06d30617e3b013ae71d390', job: { job_no: 'UN-004300', segment: 'Commercial', client: 'Sample Client' } });
+	assert.equal(r.status, 200, r.text);
+	const c = t.client();
+	await c.login();
+	r = await c.get(`/fms-tools/${r.body.tool.id}`);
+	assert.deepEqual([r.body.job_no, r.body.so_no], [null, 'UN-004300']);
+	await sqInchCard(c, 'Acme Dies', 'com_die', 3.5);
+	r = await c.post('/orders', {
+		tool_type: 'com_die', order_date: '2026-11-26', vendor_id: await vendorId(c, 'Acme Dies'), so_no: 'UN-004300', client: 'Sample Client',
+		description: 'SAMPLE TAG', spec: { sq_inch: 100 },
+	});
+	assert.equal(r.status, 200, r.text);
+	const e = (await c.get(`/orders/${r.body.id}/email`)).body;
+	assert.equal(e.subject, 'REQ DIE | PO C-DIE-1 | UN-004300 | SAMPLE TAG', 'shown as itself, not as a sales order');
+	const pdf = await c.get(`/orders/${r.body.id}/po`);
+	assert.match(decodeURIComponent(pdf.headers.get('content-disposition')), /PO C-DIE-1 Commercial die - UN-004300 - Sample Client - SAMPLE TAG\.pdf$/);
+});
