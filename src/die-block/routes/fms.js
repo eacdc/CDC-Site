@@ -40,7 +40,7 @@ publicRouter.put('/fms-tools', h(async (req, res) => {
 		ledgerid: z.union([z.number(), z.string()]).nullish(),
 		username: text,
 		job: z.object({
-			site: text, job_no: text, client: text, mis: text, job_name: text, segment: text, executive: text,
+			site: text, job_no: text, so_no: text, client: text, mis: text, job_name: text, segment: text, executive: text,
 			plan_date: text, remarks: text,
 		}).default({}),
 	}), req.body);
@@ -53,6 +53,8 @@ const router = Router();
 router.get('/fms-tools/:id', h(async (req, res) => {
 	const t = await toolById(oid(req.params.id, 'FMS tool not found'));
 	if (!t) throw new ApiError(404, 'FMS tool not found');
+	// saved before so_no existed: a sales order number (SL...) sat in job_no
+	if (!t.so_no && /^\s*SL/i.test(String(t.job_no || ''))) Object.assign(t, { so_no: String(t.job_no).trim().toUpperCase(), job_no: null });
 	res.json(jsonable(t));
 }));
 

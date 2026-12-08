@@ -9,7 +9,7 @@ import { sheet, workbook, sendXlsx } from '../xlsx.js';
 import { financialYear, todayIST } from '../initialise/parse.js';
 
 const router = Router();
-const SEARCH_FIELDS = ['description', 'order_code', 'job_code', 'client', 'product', 'mis_numbers', 'po_no'];
+const SEARCH_FIELDS = ['description', 'order_code', 'job_code', 'so_no', 'client', 'product', 'mis_numbers', 'po_no'];
 const escapeRx = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** 'true' / 'false' (and 1/0, yes/no, on/off) from a query string; undefined when absent. */
@@ -82,7 +82,7 @@ export const SORT = { order_date: -1, tool_no: -1, repeat_no: -1 };
 const LIST_FIELDS = Object.fromEntries([
 	'tool_type', 'tool_no', 'repeat_no', 'dup_no', 'order_code', 'order_date', 'vendor_id', 'vendor_raw', 'description', 'ups',
 	'ups_text', 'ups_mixed', 'dimension_mm', 'received', 'received_date', 'billing_status', 'invoice_line_value', 'legacy_invoice',
-	'estimate.total', 'legacy', 'cancelled', 'discarded', 'mis_numbers', 'job_code', 'spec', 'plant', 'client', 'po_no',
+	'estimate.total', 'legacy', 'cancelled', 'discarded', 'mis_numbers', 'job_code', 'so_no', 'spec', 'plant', 'client', 'po_no',
 ].map((f) => [f, 1]));
 
 export function orderStatus(o) {
