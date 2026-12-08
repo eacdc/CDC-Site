@@ -128,11 +128,17 @@ test('foil and emboss block orders', async () => {
 	assert.equal(r.status, 200, r.text);
 	assert.equal(r.body.order_code, 'EMB-1');
 	assert.equal(r.body.estimate.total, 1137.75); // 20.5 x 18.5 cm x (1 + 2)
-	// a block cannot be a repeat
+	// a block can be repeated too: it keeps its number and takes the next repeat count
+	const src = (await c.get('/orders/repeat-source?tool_type=emboss_block&tool_no=1')).body;
+	assert.deepEqual([src.order_code, src.next_repeat_no], ['EMB-1', 1]);
+	assert.equal((await c.get('/orders/repeat-source?tool_type=emboss_block&tool_no=9')).status, 404);
+	assert.equal((await c.get('/orders/repeat-source?tool_type=foil_work&tool_no=1')).status, 422);
 	r = await c.post('/orders', {
-		tool_type: 'emboss_block', repeat_of: 1, order_date: '2026-11-20', vendor_id: await vendorId(c, 'Beta Plates'), description: 'x_EMBOSS BLOCK', main_pdf: up.file_id,
+		tool_type: 'emboss_block', repeat_of: 1, order_date: '2026-11-21', vendor_id: await vendorId(c, 'Beta Plates'), description: '1234-1_EMBOSS BLOCK', main_pdf: up.file_id,
+		spec: { width_cm: m.width_cm, height_cm: m.height_cm },
 	});
-	assert.equal(r.status, 422);
+	assert.equal(r.status, 200, r.text);
+	assert.deepEqual([r.body.tool_no, r.body.repeat_no, r.body.order_code], [1, 1, 'EMB-1-R1']);
 });
 
 test('edit, cancel, received, and who may do what', async () => {

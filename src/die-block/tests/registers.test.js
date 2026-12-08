@@ -177,6 +177,12 @@ test('new orders: a commercial die priced per square inch, and foil job work num
 	assert.equal(r.body.files.po_versions.length, 1);
 	r = await c.post('/orders', { tool_type: 'die', order_date: '2026-11-26', vendor_id: await vendorId(c, 'Acme Dies'), description: 'DIE_1_X' });
 	assert.equal(r.status, 422, 'a packaging die still needs its PDF');
+	r = await c.post('/orders', {
+		tool_type: 'com_die', repeat_of: 1, order_date: '2026-11-27', vendor_id: await vendorId(c, 'Acme Dies'), job_code: 'J01234',
+		description: 'J01234_SAMPLE TRAY KEYLINE', spec: { requested_by: 'Asha', sq_inch: 100 },
+	});
+	assert.equal(r.status, 200, r.text);
+	assert.equal(r.body.order_code, 'C-DIE-1-R1', 'a commercial die can be repeated');
 
 	await foilVendor(c);
 	const delta = await vendorId(c, 'Delta Foiling');
@@ -189,6 +195,8 @@ test('new orders: a commercial die priced per square inch, and foil job work num
 	assert.equal(r.body.order_code, 'FJW-27-28-1', 'a new financial year starts again at 1');
 	r = await c.post('/orders', foilOrder(delta, { spec: { quantity: 0, rate: 1 } }));
 	assert.equal(r.status, 422);
+	r = await c.post('/orders', foilOrder(delta, { repeat_of: 1 }));
+	assert.equal(r.status, 422, 'foil job work is not repeated');
 	r = await c.get('/orders?q=FOIL-PO/2/');
 	assert.deepEqual(r.body.rows?.map((o) => o.order_code) ?? r.body.map((o) => o.order_code), ['FJW-26-27-2']);
 });

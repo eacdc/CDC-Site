@@ -1,5 +1,5 @@
 /**
- * Orders: create, edit, cancel, mark received, and the pre-fill for a die repeat.
+ * Orders: create, edit, cancel, mark received, and the pre-fill for a repeat.
  *
  * Delete: an order entered in the portal (not one imported from a sheet) can be
  * deleted by the person who entered it, or an admin, while it is still only
@@ -8,8 +8,8 @@
  * that number is given out again.
  *
  * Numbering: a new order takes the next number of its series (prepress may type
- * another number as long as no order of that tool type already uses it). A die
- * repeat keeps the die number and takes the next repeat count. The tentative
+ * another number as long as no order of that tool type already uses it). A
+ * repeat (dies, blocks and commercial dies and blocks; see REPEAT_TYPES) keeps the tool number and takes the next repeat count. The tentative
  * value is always worked out here, from the measurement stored when the PDF was
  * uploaded, the figures the user confirmed, and the vendor's rate card in force
  * on the order date.
@@ -27,7 +27,7 @@ import { audit } from '../audit.js';
 import { requireRole } from '../auth.js';
 import { estimate, normaliseWoodSize } from '../estimate.js';
 import { orderCode, todayIST, foilWorkCode, foilWorkEstimate, financialYear } from '../initialise/parse.js';
-import { TOOL_TYPES, PACKAGING_TYPES, SQ_INCH_TYPES } from '../config.js';
+import { TOOL_TYPES, TOOL_LABELS, PACKAGING_TYPES, SQ_INCH_TYPES, REPEAT_TYPES } from '../config.js';
 import { rateCardFor } from './core.js';
 import { nextRepeatNo, orderStatus, deleteBlock, openBillOf } from './orders.js';
 import { generatePo, poChanged } from '../po.js';
@@ -51,7 +51,7 @@ const blankToNull = z.string().nullish().transform((v) => (v || '').trim() || nu
 
 const OrderIn = z.object({
 	tool_type: z.enum(TOOL_TYPES),
-	repeat_of: z.number().int().nullish(), // die number being repeated (dies only)
+	repeat_of: z.number().int().nullish(), // tool number being repeated (REPEAT_TYPES only)
 	tool_no: z.number().int().min(1).nullish(),
 	number_edited: z.boolean().default(false), // prepress typed a number instead of taking the proposed one
 	plant: z.string().default('kolkata'),
@@ -195,8 +195,8 @@ async function takeNumber(body) {
 	const t = body.tool_type;
 	const orders = db().collection('orders');
 	if (body.repeat_of !== null && body.repeat_of !== undefined) {
-		if (t !== 'die') throw new ApiError(422, 'Only dies are ordered as repeats');
-		if (!(await orders.findOne({ tool_type: t, tool_no: body.repeat_of }))) throw new ApiError(404, `There is no die ${body.repeat_of} to repeat`);
+		if (!REPEAT_TYPES.includes(t)) throw new ApiError(422, `${TOOL_LABELS[t]} is not ordered as a repeat`);
+		if (!(await orders.findOne({ tool_type: t, tool_no: body.repeat_of }))) throw new ApiError(404, `There is no ${TOOL_LABELS[t].toLowerCase()} ${body.repeat_of} to repeat`);
 		return [body.repeat_of, await nextRepeatNo(db(), t, body.repeat_of)];
 	}
 	if (body.number_edited && body.tool_no) {
@@ -242,14 +242,16 @@ function view(o) {
 }
 
 router.get('/orders/repeat-source', prepress, h(async (req, res) => {
-	// Pre-fill for a die repeat: the latest order of that die number and the repeat count the new one gets.
+	// Pre-fill for a repeat: the latest order of that tool number and the repeat count the new one gets.
 	const toolNo = Number(req.query.tool_no);
 	if (!Number.isInteger(toolNo)) throw new ApiError(422, 'tool_no: expected a number');
+	const t = String(req.query.tool_type || 'die');
+	if (!REPEAT_TYPES.includes(t)) throw new ApiError(422, `${TOOL_LABELS[t] ?? t} is not ordered as a repeat`);
 	const orders = db().collection('orders');
-	const last = (await orders.findOne({ tool_type: 'die', tool_no: toolNo, cancelled: { $ne: true } }, { sort: { repeat_no: -1, order_date: -1 } }))
-		|| (await orders.findOne({ tool_type: 'die', tool_no: toolNo }, { sort: { repeat_no: -1 } }));
-	if (!last) throw new ApiError(404, `There is no die ${toolNo}`);
-	res.json({ ...jsonable(last), next_repeat_no: await nextRepeatNo(db(), 'die', toolNo) });
+	const last = (await orders.findOne({ tool_type: t, tool_no: toolNo, cancelled: { $ne: true } }, { sort: { repeat_no: -1, order_date: -1 } }))
+		|| (await orders.findOne({ tool_type: t, tool_no: toolNo }, { sort: { repeat_no: -1 } }));
+	if (!last) throw new ApiError(404, `There is no ${TOOL_LABELS[t].toLowerCase()} ${toolNo}`);
+	res.json({ ...jsonable(last), next_repeat_no: await nextRepeatNo(db(), t, toolNo) });
 }));
 
 router.post('/orders', prepress, h(async (req, res) => {
@@ -257,7 +259,7 @@ router.post('/orders', prepress, h(async (req, res) => {
 	await vendorFor(body.vendor_id);
 	const pdf = await fileFor(body.main_pdf, ['keyline', 'artwork'], 'The uploaded PDF');
 	if (!pdf && isPackaging(body.tool_type)) throw new ApiError(422, 'Upload the main PDF before saving');
-	if (body.repeat_of !== null && body.repeat_of !== undefined && body.tool_type !== 'die') throw new ApiError(422, 'Only dies are ordered as repeats');
+	if (body.repeat_of !== null && body.repeat_of !== undefined && !REPEAT_TYPES.includes(body.tool_type)) throw new ApiError(422, `${TOOL_LABELS[body.tool_type]} is not ordered as a repeat`);
 	const extras = [];
 	for (const x of body.extra_files) extras.push(await fileFor(x, ['extra', 'keyline', 'artwork'], 'Extra file'));
 	const spec = cleanSpec(body.tool_type, body.spec);
@@ -336,7 +338,7 @@ router.put('/orders/:id', prepress, h(async (req, res) => {
 	// changing the number: only a first order whose number no other order shares
 	if (body.tool_no && body.tool_no !== o.tool_no) {
 		if (o.tool_type === 'foil_work') throw new ApiError(422, 'The PO number of foil job work cannot be changed');
-		if (o.repeat_no || o.dup_no) throw new ApiError(422, 'A repeat keeps the number of the die it repeats');
+		if (o.repeat_no || o.dup_no) throw new ApiError(422, 'A repeat keeps the number of the tool it repeats');
 		if (await orders.findOne({ tool_type: o.tool_type, tool_no: o.tool_no, _id: { $ne: o._id } }, { projection: { _id: 1 } })) {
 			throw new ApiError(422, 'Other orders use this number, so it cannot be changed');
 		}

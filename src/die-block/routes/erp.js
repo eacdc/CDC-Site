@@ -2,6 +2,7 @@
  * The ERP job cards of orders (see ../erp.js). Paths are relative to /api/die-block.
  *
  *   GET  /erp/jobs?code=1234-1|mis=12345[&plant=&date=]   job cards for the order form
+ *   GET  /erp/search?field=mis|job&q=..[&plant=&date=]    type-ahead on the MIS / job number fields
  *   GET  /erp/clients[?plant=]                            client names for the order form's list
  *   GET  /erp/products?client=..[&plant=]                 that client's products (name, MIS)
  *   POST /orders/:id/erp                                  check one order again
@@ -13,7 +14,7 @@ import { db, oid } from '../db.js';
 import { h, ApiError } from '../errors.js';
 import { audit } from '../audit.js';
 import { requireRole } from '../auth.js';
-import { ERP_START, linkAndStore, lookupJobs, clientList, productList } from '../erp.js';
+import { ERP_START, linkAndStore, lookupJobs, searchErp, clientList, productList } from '../erp.js';
 import { qdate } from './orders.js';
 
 const router = Router();
@@ -26,6 +27,16 @@ router.get('/erp/jobs', h(async (req, res) => {
 	const plant = String(req.query.plant || 'kolkata');
 	try {
 		res.json(await lookupJobs({ plant, code, mis, date: qdate(req.query.date, 'date') }));
+	} catch (e) {
+		throw new ApiError(503, `The ERP could not be read: ${e.message}`);
+	}
+}));
+
+router.get('/erp/search', h(async (req, res) => {
+	const field = String(req.query.field || '');
+	if (!['mis', 'job'].includes(field)) throw new ApiError(422, 'field: mis or job');
+	try {
+		res.json(await searchErp({ plant: String(req.query.plant || 'kolkata'), field, q: String(req.query.q || ''), date: qdate(req.query.date, 'date') }));
 	} catch (e) {
 		throw new ApiError(503, `The ERP could not be read: ${e.message}`);
 	}
