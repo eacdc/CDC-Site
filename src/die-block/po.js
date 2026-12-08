@@ -14,6 +14,7 @@ import { ApiError } from './errors.js';
 import { audit } from './audit.js';
 import { saveFile } from './files.js';
 import { roundToHalf } from './money.js';
+import { SQ_INCH_TYPES, TOOL_LABELS } from './config.js';
 
 const FOOTER = 'Please quote this order number on your bill and attach this PO.';
 const TITLES = {
@@ -24,12 +25,13 @@ const TITLES = {
 	com_emboss: 'EMBOSS BLOCK ORDER CONFIRMATION - Commercial Jobs',
 	com_foil: 'FOIL BLOCK ORDER CONFIRMATION - Commercial Jobs',
 	film: 'POSITIVE FILM ORDER CONFIRMATION',
+	neg_film: 'NEGATIVE FILM ORDER CONFIRMATION',
 	foil_work: 'FOIL STAMPING JOB WORK ORDER',
 };
 const NUMBER_LABEL = {
-	die: 'Die No', emboss_block: 'Order No', foil_block: 'Order No', com_die: 'Die No', com_emboss: 'Order No', com_foil: 'Order No', film: 'Order No', foil_work: 'PO No',
+	die: 'Die No', emboss_block: 'Order No', foil_block: 'Order No', com_die: 'Die No', com_emboss: 'Order No', com_foil: 'Order No', film: 'Order No', neg_film: 'Order No', foil_work: 'PO No',
 };
-const SQ_INCH = new Set(['com_die', 'com_emboss', 'com_foil', 'film']);
+const SQ_INCH = new Set(SQ_INCH_TYPES);
 
 /** 2026-11-26 -> 26/11/2026 */
 export function ddmmyyyy(iso) {
@@ -108,9 +110,12 @@ export function poRows(o, vendorName) {
 	return rows;
 }
 
+/** 'PO DIE-2883-R1 Cutting die - DIE_2883_MIS_...pdf': the order number and the tool first, so the POs of one job differ. */
 export function poFilename(o) {
-	const desc = String(o.description || o.order_code).replace(/[\\/:*?"<>|\r\n]+/g, '-').trim();
-	return `PO OF ${desc}`.slice(0, 180) + '.pdf';
+	const clean = (v) => String(v || '').replace(/[\\/:*?"<>|\r\n]+/g, '-').replace(/\s+/g, ' ').trim();
+	const head = `PO ${clean(o.order_code)} ${TOOL_LABELS[o.tool_type] || ''}`.trim();
+	const desc = clean(o.description);
+	return (desc ? `${head} - ${desc}` : head).slice(0, 180) + '.pdf';
 }
 
 /**
@@ -237,7 +242,7 @@ export function emailText(o, vendor, userName) {
 	} else {
 		what = {
 			emboss_block: 'EMBOSS BLOCK', foil_block: 'FOIL BLOCK', com_die: 'DIE', com_emboss: 'EMBOSS BLOCK', com_foil: 'FOIL BLOCK',
-			film: 'POSITIVE FILM', foil_work: 'FOIL STAMPING',
+			film: 'POSITIVE FILM', neg_film: 'NEGATIVE FILM', foil_work: 'FOIL STAMPING',
 		}[o.tool_type] || 'ORDER';
 	}
 	const of = o.client || o.product || o.description || o.order_code;
@@ -249,7 +254,12 @@ export function emailText(o, vendor, userName) {
 	];
 	if (o.plan_date) lines.push(`REQUIRED BY ${ddmmyyyy(o.plan_date)}`);
 	lines.push('', 'REGARDS', String(userName || '').toUpperCase());
-	return { to: vendor?.email || '', subject: `REQ ${what} OF ${of}`.toUpperCase(), body: lines.join('\n') };
+	// the MIS and job number too, so a vendor's mails for one job can be told apart
+	const mis = (o.mis_numbers || []).map((x) => String(x).trim()).filter(Boolean).join(', ');
+	const job = String(o.job_code || '').trim();
+	const ref = [mis && `MIS ${mis}`, job && `JOB ${job}`].filter(Boolean).join(' | ');
+	const subject = `REQ ${what} OF ${of}${ref ? ` | ${ref}` : ''}`.toUpperCase();
+	return { to: vendor?.email || '', subject, body: lines.join('\n') };
 }
 
 // ------------------------------------------------------------------ versions

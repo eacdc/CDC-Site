@@ -215,8 +215,8 @@ export function splitPlateLines(inv, card) {
 
 // ---------- mapping ----------
 
-/** Order codes on a bill: DIE-12, EMB-3-R1, C-DIE-2562, FILM-6160, FJW-25-26-405. */
-const CODE_RX = /(?<![A-Z0-9-])(?:(?:C-)?(?:DIE|EMB|FOIL)-\d+(?:-R\d+)?|FILM-\d+|FJW-\d{2}-\d{2}-\d+)(?!\d)/g;
+/** Order codes on a bill: DIE-12, EMB-3-R1, C-DIE-2562, FILM-6160, NFILM-4-R1, FJW-25-26-405. */
+const CODE_RX = /(?<![A-Z0-9-])(?:(?:(?:C-)?(?:DIE|EMB|FOIL)|N?FILM)-\d+(?:-R\d+)?|FJW-\d{2}-\d{2}-\d+)(?!\d)/g;
 
 function hints(desc) {
 	const up = desc.toUpperCase();

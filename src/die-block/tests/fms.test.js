@@ -1,0 +1,146 @@
+/** Negative films, film repeats, foil job work copies and the Prepress FMS's tool lists (made-up data). */
+
+import { test, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { startPortal } from './helpers.js';
+import { vendorId, dieBody } from './order-helpers.js';
+import { setFmsWriter, toolsForSegment, columnStatus } from '../fms.js';
+
+let t;
+const writes = [];
+let failWrites = false;
+before(async () => {
+	t = await startPortal();
+	setFmsWriter(async (a) => {
+		if (failWrites) throw new Error('worklist not reachable');
+		writes.push(a);
+	});
+});
+after(async () => { await t?.stop(); });
+beforeEach(async () => { await t.reset(); writes.length = 0; failWrites = false; });
+
+async function sqInchCard(c, vendor, toolType, rate) {
+	const r = await c.post('/rate-cards', { vendor_id: await vendorId(c, vendor), tool_type: toolType, formula: 'per_sq_inch', valid_from: '2026-04-01', rates: { per_sq_inch: rate } });
+	assert.equal(r.status, 200, r.text);
+}
+
+const filmOrder = async (c, over = {}) => ({
+	tool_type: 'neg_film', order_date: '2026-11-26', vendor_id: await vendorId(c, 'Acme Dies'), job_code: 'J01234',
+	description: 'J01234_SAMPLE LEAFLET', spec: { requested_by: 'Asha', sq_inch: 100 }, ...over,
+});
+
+test('a negative film is its own series, priced by its own rate card, and can be repeated like a positive film', async () => {
+	const c = t.client();
+	await c.login();
+	await sqInchCard(c, 'Acme Dies', 'neg_film', 2);
+	await sqInchCard(c, 'Acme Dies', 'film', 9);
+	let r = await c.post('/orders', await filmOrder(c));
+	assert.equal(r.status, 200, r.text);
+	assert.deepEqual([r.body.order_code, r.body.estimate.total], ['NFILM-1', 200], 'the negative film rate, not the positive one');
+	r = await c.post('/orders', await filmOrder(c, { tool_type: 'film' }));
+	assert.equal(r.body.order_code, 'FILM-1', 'positive films keep their own numbers');
+	r = await c.get('/orders/repeat-source?tool_type=neg_film&tool_no=1');
+	assert.equal(r.status, 200, r.text);
+	assert.equal(r.body.next_repeat_no, 1);
+	r = await c.post('/orders', await filmOrder(c, { repeat_of: 1, order_date: '2026-11-28' }));
+	assert.equal(r.body.order_code, 'NFILM-1-R1');
+	r = await c.post('/orders', await filmOrder(c, { tool_type: 'film', repeat_of: 1 }));
+	assert.equal(r.body.order_code, 'FILM-1-R1');
+	const e = (await c.get(`/orders/${r.body.id}/email`)).body;
+	assert.equal(e.subject, 'REQ POSITIVE FILM OF J01234_SAMPLE LEAFLET | JOB J01234');
+});
+
+test('foil job work is repeated as a new PO filled in from the old one', async () => {
+	const c = t.client();
+	await c.login();
+	await c.post('/vendors', { name: 'Delta Foiling', state: 'Home State', tool_types: ['foil_work'] });
+	const vendor = await vendorId(c, 'Delta Foiling');
+	const body = {
+		tool_type: 'foil_work', order_date: '2026-11-26', vendor_id: vendor, job_code: 'J01234_26_27', client: 'Sample Client', ups: 2,
+		description: 'Sample Card', spec: { quantity: 1000, rate: 1.25 },
+	};
+	const first = (await c.post('/orders', body)).body;
+	let r = await c.post('/orders', { ...body, copied_from: first.id });
+	assert.equal(r.status, 200, r.text);
+	assert.deepEqual([r.body.order_code, r.body.copied_from_code], ['FJW-26-27-2', 'FJW-26-27-1']);
+	r = await c.post('/orders', { ...body, repeat_of: 1 });
+	assert.equal(r.status, 422, 'no repeat number for foil job work');
+	const die = (await c.post('/orders', await dieBody(c))).body;
+	r = await c.post('/orders', { ...body, copied_from: die.id });
+	assert.equal(r.status, 422, 'only an old foil job work PO is copied');
+});
+
+const row = { source: 'KOL_SQL', fms_id: '9001', segment: 'Packaging' };
+const setTool = (c, tool_type, status, over = {}) => c.put('/fms-tools', {
+	source: row.source, fms_id: row.fms_id, tool_type, status, ledgerid: 4321, username: 'Prepress One',
+	job: { job_no: 'J01234_26_27', client: 'Sample Client', mis: '50808', job_name: 'SAMPLE CARTON', segment: 'Packaging', plan_date: '2026-12-01T00:00:00.000Z' },
+	...over,
+});
+
+test('the FMS picks tools by segment; Create PO, received and cancel move the worklist columns', async () => {
+	assert.deepEqual(toolsForSegment('Packaging'), ['die', 'emboss_block', 'foil_block', 'film', 'neg_film', 'foil_work']);
+	assert.deepEqual(toolsForSegment('Books'), ['com_die', 'com_emboss', 'com_foil', 'film', 'neg_film', 'foil_work']);
+	assert.equal(columnStatus(['ordered', 'required', 'received']), 'Required');
+	assert.equal(columnStatus(['received', 'ordered']), 'Ordered');
+	assert.equal(columnStatus([]), null);
+
+	const anon = t.client(); // the FMS has no portal sign-in
+	let r = await anon.post('/fms-tools/lookup', { rows: [row] });
+	assert.equal(r.status, 200, r.text);
+	assert.deepEqual(r.body['KOL_SQL:9001'].offer.map((x) => x.tool_type), toolsForSegment('Packaging'));
+	assert.deepEqual(r.body['KOL_SQL:9001'].tools, []);
+
+	r = await setTool(anon, 'com_die', 'required');
+	assert.equal(r.status, 422, 'a commercial die is not offered on a packaging job');
+	r = await setTool(anon, 'die', 'received');
+	assert.equal(r.status, 422, 'received only comes from the portal');
+	r = await setTool(anon, 'die', 'required');
+	assert.equal(r.status, 200, r.text);
+	const dieTool = r.body.tool;
+	assert.equal(dieTool.status, 'required');
+	r = await setTool(anon, 'foil_block', 'old');
+	assert.equal(r.status, 200, r.text);
+	assert.deepEqual(writes.map((w) => [w.column, w.status, w.id, w.ledgerid]), [['die', 'Required', '9001', 4321], ['block', 'Old', '9001', 4321]]);
+
+	// Create PO: the order form reads the job, the saved order links back
+	const c = t.client();
+	await c.login();
+	r = await c.get(`/fms-tools/${dieTool.id}`);
+	assert.deepEqual([r.body.job_no, r.body.plant, r.body.mis, r.body.plan_date], ['J01234_26_27', 'kolkata', '50808', '2026-12-01']);
+	assert.equal((await anon.get(`/fms-tools/${dieTool.id}`)).status, 401, 'the pre-fill needs a portal sign-in');
+	r = await c.post('/orders', await dieBody(c, { fms_tool_id: dieTool.id, tool_type: 'die' }));
+	assert.equal(r.status, 200, r.text);
+	const o = r.body;
+	assert.deepEqual(writes.at(-1), { source: 'KOL_SQL', id: '9001', ledgerid: 4321, username: 'Prepress One', column: 'die', status: 'Ordered' });
+	r = await anon.post('/fms-tools/lookup', { rows: [row] });
+	const tools = Object.fromEntries(r.body['KOL_SQL:9001'].tools.map((x) => [x.tool_type, x]));
+	assert.equal(tools.die.status, 'ordered');
+	assert.deepEqual(tools.die.orders.map((x) => [x.order_code, x.status]), [[o.order_code, 'ordered']]);
+	assert.equal(tools.foil_block.status, 'old');
+
+	r = await setTool(anon, 'die', 'na');
+	assert.equal(r.status, 409, 'a tool with a PO cannot be set back to NA from the FMS');
+
+	const n = writes.length;
+	await c.post(`/orders/${o.id}/received`, { received: true, received_date: '2026-11-28' });
+	assert.deepEqual(writes.slice(n).map((w) => [w.column, w.status]), [['die', 'Received']]);
+	await c.post(`/orders/${o.id}/received`, { received: false });
+	assert.equal(writes.at(-1).status, 'Ordered');
+	await c.post(`/orders/${o.id}/cancel`, { reason: 'Wrong die' });
+	assert.equal(writes.at(-1).status, 'Required', 'with its only PO cancelled the tool is required again');
+
+	r = await c.post('/orders', await dieBody(c, { tool_type: 'die', fms_tool_id: (await anon.post('/fms-tools/lookup', { rows: [row] })).body['KOL_SQL:9001'].tools.find((x) => x.tool_type === 'foil_block').id }));
+	assert.equal(r.status, 422, 'the order must be the tool the FMS asked for');
+});
+
+test('a worklist that cannot be written is tried again on the next change', async () => {
+	failWrites = true;
+	const anon = t.client();
+	let r = await setTool(anon, 'emboss_block', 'required');
+	assert.equal(r.status, 200, 'the tool is kept even when the worklist is not reachable');
+	assert.match(r.body.sync.error, /not reachable/);
+	failWrites = false;
+	r = await setTool(anon, 'emboss_block', 'required');
+	assert.equal(r.body.sync.error, null);
+	assert.deepEqual(writes.map((w) => [w.column, w.status]), [['block', 'Required']]);
+});

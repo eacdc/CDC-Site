@@ -29,6 +29,7 @@
  *   GET  /reports, /reports/:name[?date_from&date_to&mis&format=xlsx], /reports/register.xlsx
  *   GET  /erp/jobs?code=|mis= (ERP job cards), POST /orders/:id/erp (prepress, coordinator),
  *        POST /erp/link-all (admin): orders linked to the ERP's job cards, see erp.js
+ *   POST /fms-tools/lookup, PUT /fms-tools (no sign-in: the Prepress FMS), GET /fms-tools/:id: see fms.js
  */
 
 import { Router } from 'express';
@@ -44,6 +45,7 @@ import po from './routes/po.js';
 import invoices from './routes/invoices.js';
 import reports from './routes/reports.js';
 import erp from './routes/erp.js';
+import fms, { publicRouter as fmsPublic } from './routes/fms.js';
 
 const router = Router();
 
@@ -57,6 +59,7 @@ router.get('/health', h(async (req, res) => {
 }));
 
 router.post('/auth/login', loginHandler);
+router.use(fmsPublic); // the Prepress FMS: no portal sign-in
 router.use(authenticate);
 router.use(core);
 router.use(initialise);
@@ -67,6 +70,7 @@ router.use(po);
 router.use(invoices);
 router.use(reports);
 router.use(erp);
+router.use(fms);
 
 router.use((req, res) => res.status(404).json({ detail: 'Not found', code: 'NOT_FOUND' }));
 router.use(errorHandler);

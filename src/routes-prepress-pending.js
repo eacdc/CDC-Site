@@ -1312,4 +1312,38 @@ router.post('/prepress/pending/update', async (req, res) => {
   }
 });
 
+/**
+ * Set a job's Tooling - Die or Tooling - Block status, the way the worklist's
+ * own update does it. Used by the Die Block portal, which keeps the job's
+ * tool list and works these two columns out from its POs.
+ *   source   'KOL_SQL' | 'AMD_SQL' | 'MONGO_UNORDERED'
+ *   id       the worklist row's ID (SQL) or the unordered job's Mongo id
+ *   column   'die' | 'block'
+ *   status   'NA' | 'Old' | 'Required' | 'Ordered' | 'Received'
+ */
+export async function writeToolingStatus({ source, id, ledgerid, username, column, status }) {
+  const process = column === 'die' ? 'Tooling - Die' : 'Tooling - Block';
+  const canonical = normalizeToolingStatus(status);
+  if (source === 'MONGO_UNORDERED') {
+    const db = await getMongoDb();
+    return updateMongoArtworkProcessStatus(db, String(id), process, null, null, canonical, username || null);
+  }
+  if (source !== 'KOL_SQL' && source !== 'AMD_SQL') throw new Error(`Unknown worklist source ${source}`);
+  if (!Number(ledgerid) && username) {
+    // the FMS user who set the tool: their ERP ledger at this plant
+    ledgerid = await displayNameToLedgerId(await getMongoDb(), source === 'KOL_SQL' ? 'KOLKATA' : 'AHMEDABAD', username);
+  }
+  if (!Number(id) || !Number(ledgerid)) throw new Error('The worklist row ID and the person (ledger) are needed');
+  const pool = await getPool(source === 'KOL_SQL' ? 'KOL' : 'AHM');
+  const request = pool.request();
+  request.input('ArtworkProcessApprovalID', sql.Int, Number(id));
+  request.input('Process', sql.NVarChar(100), process);
+  request.input('UserID', sql.Int, Number(ledgerid));
+  request.input('Remark', sql.NVarChar(500), null);
+  request.input('Link', sql.NVarChar(1000), null);
+  request.input('ToolingStatus', sql.NVarChar(50), canonical);
+  await request.execute('UpdateArtworkProcessStatus');
+  return { id, process, newStatus: canonical };
+}
+
 export default router;
