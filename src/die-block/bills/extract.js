@@ -92,7 +92,7 @@ export const SCHEMA = {
 /** The reading instructions. The examples are made up; the buyer's name comes from Settings. */
 export function prompt(buyer) {
 	const who = buyer ? `${buyer} (the buyer)` : 'the buyer named on the bill';
-	return `This is a scanned tax invoice from a supplier of cutting dies, emboss or foil blocks, positive films or foil stamping job work to ${who}. Read it and return the data as JSON in the given schema.
+	return `This is a scanned tax invoice from a supplier of cutting dies, emboss or foil blocks, positive or negative films or foil stamping job work to ${who}. Read it and return the data as JSON in the given schema.
 
 Rules:
 - Copy what is printed. Do not calculate, correct or guess. For anything not printed use null for a

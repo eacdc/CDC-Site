@@ -72,7 +72,7 @@ export const FOIL_WORK_COLS = {
 	quantity: 13, ups: 14, rate: 15, amount: 16, date: 17, delivery_date: 18, inv_no: 20, inv_val: 21, inv_date: 22, entry_date: 23,
 };
 export const CODE_PREFIX = {
-	die: 'DIE', emboss_block: 'EMB', foil_block: 'FOIL', com_die: 'C-DIE', com_emboss: 'C-EMB', com_foil: 'C-FOIL', film: 'FILM', foil_work: 'FJW',
+	die: 'DIE', emboss_block: 'EMB', foil_block: 'FOIL', com_die: 'C-DIE', com_emboss: 'C-EMB', com_foil: 'C-FOIL', film: 'FILM', neg_film: 'NFILM', foil_work: 'FJW',
 };
 const EARLIEST = '2019-01-01';
 const INVOICE_BEFORE_ORDER_DAYS = 3;

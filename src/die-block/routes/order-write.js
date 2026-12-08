@@ -9,15 +9,19 @@
  *
  * Numbering: a new order takes the next number of its series (prepress may type
  * another number as long as no order of that tool type already uses it). A
- * repeat (dies, blocks and commercial dies and blocks; see REPEAT_TYPES) keeps the tool number and takes the next repeat count. The tentative
+ * repeat (every tool type, see REPEAT_TYPES) keeps the tool number and takes the next repeat count. Foil
+ * job work has no repeat number: its "repeat" is a new PO filled in from an old one (copied_from). The tentative
  * value is always worked out here, from the measurement stored when the PDF was
  * uploaded, the figures the user confirmed, and the vendor's rate card in force
  * on the order date.
  *
- * Commercial dies and blocks and positive films are priced per square inch
+ * Commercial dies and blocks and positive and negative films are priced per square inch
  * (the PDF is optional). Foil job work is a PO for foil stamping at a rate per
  * impression agreed on the order; its PO numbers start again each financial
  * year (CDC/FOIL-PO/406/26-27, code FJW-26-27-406).
+ *
+ * An order made from the Prepress FMS's Create PO carries fms_tool_id; every change
+ * to it updates the job's tooling status in the FMS (see ../fms.js).
  */
 
 import { Router } from 'express';
@@ -28,6 +32,7 @@ import { requireRole } from '../auth.js';
 import { estimate, normaliseWoodSize } from '../estimate.js';
 import { orderCode, todayIST, foilWorkCode, foilWorkEstimate, financialYear } from '../initialise/parse.js';
 import { TOOL_TYPES, TOOL_LABELS, PACKAGING_TYPES, SQ_INCH_TYPES, REPEAT_TYPES } from '../config.js';
+import { syncOrder, toolById } from '../fms.js';
 import { rateCardFor } from './core.js';
 import { nextRepeatNo, orderStatus, deleteBlock, openBillOf } from './orders.js';
 import { generatePo, poChanged } from '../po.js';
@@ -80,6 +85,8 @@ const OrderIn = z.object({
 	main_pdf: z.string().nullish(), // file id returned by POST /measure
 	extra_files: z.array(z.string()).default([]),
 	figures: z.record(z.string(), z.any()).default({}), // die: total_in, perforation_in as confirmed by the user
+	fms_tool_id: z.string().nullish(), // made from the Prepress FMS's Create PO
+	copied_from: z.string().nullish(), // foil job work filled in from an old PO
 });
 
 function num(v, name) {
@@ -181,6 +188,25 @@ function fields(body, spec, measurement, est, pdf, extras) {
 	};
 }
 
+/** The Prepress FMS tool this order is made for, and the old foil PO it was filled in from. */
+async function fmsLink(body) {
+	const out = {};
+	if (body.fms_tool_id) {
+		const t = await toolById(oid(body.fms_tool_id, 'FMS tool not found'));
+		if (!t) throw new ApiError(422, 'The Prepress FMS job of this order was not found');
+		if (t.tool_type !== body.tool_type) throw new ApiError(422, `The Prepress FMS asked for a ${TOOL_LABELS[t.tool_type].toLowerCase()}, not a ${TOOL_LABELS[body.tool_type].toLowerCase()}`);
+		out.fms_tool_id = t._id;
+	}
+	if (body.copied_from) {
+		if (body.tool_type !== 'foil_work') throw new ApiError(422, 'copied_from: foil job work only (other tools are ordered as a repeat)');
+		const src = await db().collection('orders').findOne({ _id: oid(body.copied_from, 'Order not found') }, { projection: { tool_type: 1, order_code: 1 } });
+		if (!src || src.tool_type !== 'foil_work') throw new ApiError(422, 'The foil job work PO to copy was not found');
+		out.copied_from = src._id;
+		out.copied_from_code = src.order_code;
+	}
+	return out;
+}
+
 /** Foil job work: the next PO number of the order date's financial year. */
 async function takeFoilWorkNumber(body) {
 	const fy = financialYear(body.order_date);
@@ -265,6 +291,7 @@ router.post('/orders', prepress, h(async (req, res) => {
 	const spec = cleanSpec(body.tool_type, body.spec);
 	const { measurement, est } = await buildMeasurementAndEstimate(body, spec, pdf);
 	const orders = db().collection('orders');
+	const link = await fmsLink(body);
 
 	for (let attempt = 0; attempt < 5; attempt++) {
 		let toolNo;
@@ -293,7 +320,7 @@ router.post('/orders', prepress, h(async (req, res) => {
 			files: { main_pdf: flat['files.main_pdf'], extra: flat['files.extra'], po_versions: [] },
 			received: false, received_date: null, billing_status: 'unbilled', invoice_id: null, invoice_line_value: null,
 			cancelled: false, cancel_reason: null, legacy: false, created_by: req.user._id, created_at: now, updated_at: now,
-			...(po || {}),
+			...(po || {}), ...link,
 		});
 		try {
 			doc._id = (await orders.insertOne(doc)).insertedId;
@@ -307,6 +334,7 @@ router.post('/orders', prepress, h(async (req, res) => {
 		await audit(req.user, 'order', doc._id, 'create', null, doc);
 		await generatePo(doc, req.user, 'order saved');
 		await linkAndStore([doc]);
+		await syncOrder(doc);
 		return res.json(view(await orders.findOne({ _id: doc._id })));
 	}
 	throw new ApiError(409, 'Could not take a free number, please save again');
@@ -375,6 +403,7 @@ router.delete('/orders/:id', requireRole('prepress'), h(async (req, res) => {
 		await db().collection('counters').updateOne({ _id: series, next_value: o.tool_no + 1 }, { $set: { next_value: o.tool_no } });
 	}
 	await audit(req.user, 'order', o._id, 'delete', o, null);
+	await syncOrder(o);
 	res.json({ ok: true, deleted: o.order_code });
 }));
 
@@ -387,6 +416,7 @@ router.post('/orders/:id/cancel', requireRole('admin'), h(async (req, res) => {
 	const upd = { cancelled: true, cancel_reason: body.reason, cancelled_by: req.user._id, cancelled_at: utcnow() };
 	await orders.updateOne({ _id: o._id }, { $set: upd });
 	await audit(req.user, 'order', o._id, 'cancel', { cancelled: false }, upd);
+	await syncOrder(o);
 	res.json({ ok: true, status: 'cancelled' });
 }));
 
@@ -425,6 +455,7 @@ router.post('/orders/:id/received', requireRole('prepress', 'coordinator'), h(as
 	}
 	await orders.updateOne({ _id: o._id }, { $set: upd });
 	await audit(req.user, 'order', o._id, body.received ? 'received' : 'not_received', { received: o.received ?? null, received_date: o.received_date ?? null }, upd);
+	await syncOrder(o);
 	res.json({ ok: true, ...upd, status: body.received ? 'received' : orderStatus({ ...o, ...upd }) });
 }));
 

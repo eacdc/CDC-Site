@@ -17,6 +17,7 @@ import { storePacket, PASSED, packetName } from '../packet.js';
 import { upload, rateCardFor } from './core.js';
 import { qbool } from './orders.js';
 import { parse, z, isoDate } from '../validate.js';
+import { syncOrder } from '../fms.js';
 
 const router = Router();
 const coordinator = requireRole('coordinator');
@@ -269,6 +270,7 @@ async function applyToOrders(inv, user, remarks) {
 		};
 		await db().collection('orders').updateOne({ _id: o._id }, { $set: upd });
 		await audit(user, 'order', o._id, 'billed', { billing_status: o.billing_status ?? null }, upd);
+		await syncOrder(o);
 	}
 }
 
