@@ -2,7 +2,8 @@
  * Purchase order sums and numbers, worked out as the register's PO sheet does
  * (PO Format INR):
  *
- *   Total Basic   = Σ qty × rate
+ *   line amount   = qty × rate less the line's discount %
+ *   Total Basic   = Σ line amounts
  *   taxable       = Total Basic − Discount + Packing + Freight
  *   CGST / SGST / IGST = taxable × rate, each rounded to the paisa
  *   Total Amount  = everything, rounded to the rupee
@@ -30,14 +31,21 @@ export function parsePoNo(poNo) {
 	return m ? { series: m[1], seq: Number(m[2]), fy: m[3] } : null;
 }
 
+/** qty × rate less the line's discount %, to the paisa. */
 export function lineAmount(line) {
-	return round2((Number(line.qty) || 0) * (Number(line.rate) || 0));
+	return round2((Number(line.qty) || 0) * (Number(line.rate) || 0) * (1 - (Number(line.discPct) || 0) / 100));
+}
+
+/** The rate after the line's discount: what a bill's rate is checked against, and what stock is valued at. */
+export function lineNetRate(line) {
+	return Math.round((Number(line.rate) || 0) * (1 - (Number(line.discPct) || 0) / 100) * 10000) / 10000;
 }
 
 /** Every figure printed at the foot of the PO. */
 export function poTotals(po) {
 	const basic = round2((po.lines || []).reduce((s, l) => s + lineAmount(l), 0));
 	const qty = round2((po.lines || []).reduce((s, l) => s + (Number(l.qty) || 0), 0));
+	// A discount on the whole PO (old POs); new POs discount each line.
 	const discount = round2(po.discount || 0);
 	const packing = round2(po.packing || 0);
 	const freight = round2(po.freight || 0);

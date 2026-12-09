@@ -17,7 +17,7 @@ import { ApiError } from '../errors.js';
 import { PLANTS, PO_PLANTS, PO_TYPES, poTypeKeepsStock, GENERAL_ASSET, GENERAL_NAME } from '../config.js';
 
 import { assertPlant } from '../auth.js';
-import { fyOf, formatPoNo, poTotals, poStatus, poFullyBilled, gstSplit, nameKey } from './po-money.js';
+import { fyOf, formatPoNo, poTotals, poStatus, poFullyBilled, gstSplit, nameKey, lineAmount } from './po-money.js';
 
 const actorOf = (user) => ({ id: String(user.id), name: user.name });
 
@@ -86,7 +86,7 @@ async function itemFor(user, { itemCode, description, unit }, type) {
 function presentLine(l) {
 	return {
 		lineNo: l.lineNo, itemCode: l.itemCode || '', description: l.description, assetId: l.assetId || '', machineName: l.machineName || '',
-		qty: l.qty, unit: l.unit, rate: l.rate, amount: Math.round(l.qty * l.rate * 100) / 100,
+		qty: l.qty, unit: l.unit, rate: l.rate, discPct: l.discPct || 0, amount: lineAmount(l),
 		billedQty: l.billedQty || 0, receivedQty: l.receivedQty || 0, invoiceNos: l.invoiceNos || [],
 	};
 }
@@ -216,7 +216,7 @@ async function buildPo(user, body) {
 			throw new ApiError(400, 'MACHINE_NEEDED', `Line ${n}: choose the machine it is for, or General if it is for no one machine.`);
 		}
 		const line = {
-			lineNo: n, description: l.description, qty: l.qty, unit: l.unit, rate: l.rate,
+			lineNo: n, description: l.description, qty: l.qty, unit: l.unit, rate: l.rate, discPct: l.discPct || 0,
 			assetId: machine?.assetId || '', machineName: machine?.name || '', itemCode: '',
 		};
 		if (stock) {

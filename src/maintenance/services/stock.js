@@ -25,7 +25,7 @@ import { ready, StockMove, Grn, Item, PurchaseOrder, Ticket, Machine, nextSeq, a
 import { ApiError } from '../errors.js';
 import { PLANTS, poTypeKeepsStock } from '../config.js';
 import { assertPlant } from '../auth.js';
-import { nameKey } from './po-money.js';
+import { nameKey, lineNetRate } from './po-money.js';
 
 const actorOf = (user) => ({ id: String(user.id), name: user.name });
 const r3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
@@ -239,7 +239,7 @@ export async function receiveGoods(user, { poNo, date, challanNo = '', note = ''
 		const item = await partFor(user, { itemCode: line.itemCode, name: line.description, unit: line.unit });
 		if (!line.itemCode) line.itemCode = item.code;
 		line.receivedQty = r3((line.receivedQty || 0) + l.qty);
-		grnLines.push({ poLine: line.lineNo, itemCode: item.code, itemName: item.name, qty: l.qty, unit: line.unit || item.unit, rate: line.rate });
+		grnLines.push({ poLine: line.lineNo, itemCode: item.code, itemName: item.name, qty: l.qty, unit: line.unit || item.unit, rate: lineNetRate(line) });
 	}
 	const grnNo = `GR-${po.plant}-${String(await nextSeq(`grn:${po.plant}`)).padStart(4, '0')}`;
 	po.touched = true;
