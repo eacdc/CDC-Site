@@ -899,3 +899,15 @@ test('downtime by criticality: hours inside each period, open ones till now, not
 	const data = downtimeDataCsv(r);
 	assert.match(data, /TK-PAN-0002,Panchla,PAN-PRT-002,Komori,C,Assigned,2026-12-10 09:30,Still down,2:00,,2\.0,/);
 });
+
+test('PO lines carry their own discount %: amount, totals and the net rate', async () => {
+	const { lineAmount, lineNetRate } = await import('./services/po-money.js');
+	assert.equal(lineAmount({ qty: 3, rate: 1000, discPct: 10 }), 2700);
+	assert.equal(lineAmount({ qty: 3, rate: 1000 }), 3000);
+	assert.equal(lineNetRate({ rate: 1234.5, discPct: 10 }), 1111.05);
+	const t = poTotals({ lines: [{ qty: 2, rate: 500, discPct: 10 }, { qty: 1, rate: 200, discPct: 0 }], packing: 50, cgst: 9, sgst: 9 });
+	assert.equal(t.basic, 1100);
+	assert.equal(t.discount, 0);
+	assert.equal(t.taxable, 1150);
+	assert.equal(t.total, Math.round(1150 * 1.18));
+});

@@ -205,11 +205,13 @@ export async function buildPoPdf(po) {
 	let tableTop = y - ROW - 0.5;
 	const lines = po.lines || [];
 	const rows = lines.map((l, i) => ({ l, i, desc: wrap(l.description, f.r, 7.5, COLS[1] - 2.4) }));
+	const pctText = (n) => `${Number(n).toFixed(2).replace(/\.?0+$/, '')}%`;
 	const fill = Math.max(0, MIN_ROWS - rows.length);
 	const all = [...rows, ...Array.from({ length: fill }, () => null)];
 	const gridDown = (from, to) => COL_X.slice(1, -1).forEach((x) => vline(x, from, to, 0.4));
 	for (const [k, r] of all.entries()) {
-		const h = r ? Math.max(ROW - 1, r.desc.length * 3.2 + 1) : ROW - 1;
+		// A line with a discount shows it under its rate, so it needs two text rows.
+		const h = r ? Math.max(ROW - 1, r.desc.length * 3.2 + 1, r.l.discPct ? 2 * 3.2 + 1 : 0) : ROW - 1;
 		const isLast = k === all.length - 1;
 		if (y + h + (isLast ? ROW + FOOT : 0) > PAGE.h - BOTTOM) {
 			if (!r) continue; // spare blank rows can go
@@ -226,6 +228,7 @@ export async function buildPoPdf(po) {
 			text(qtyText(r.l.qty), COL_X[2], top, { size: 7.5, align: 'center', width: COLS[2] });
 			text(r.l.unit || '', COL_X[3], top, { size: 7.5, align: 'center', width: COLS[3] });
 			text(fmt(r.l.rate), COL_X[4], top, { size: 7.5, align: 'right', width: COLS[4] });
+			if (r.l.discPct) text(`less ${pctText(r.l.discPct)}`, COL_X[4], top + 3.2, { size: 6.5, align: 'right', width: COLS[4] });
 			text(fmt(lineAmount(r.l)), COL_X[5], top, { size: 7.5, align: 'right', width: COLS[5] });
 			if (r.i === 0 && po.deliveryTerms) {
 				wrap(po.deliveryTerms, f.r, 7, COLS[6] - 2.4).slice(0, Math.floor(h / 3)).forEach((d, j) => text(d, COL_X[6], top + j * 3, { size: 7 }));

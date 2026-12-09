@@ -277,6 +277,8 @@ const poLineSchema = new Schema({
 	qty: { type: Number, required: true },
 	unit: { type: String, default: '' },
 	rate: { type: Number, required: true },
+	/** The supplier's discount on this line, % (Manu, 9 Dec 2026); the line's amount is after it. */
+	discPct: { type: Number, default: 0 },
 	/** Filled by bills (and, from the register, lines that had an invoice number). */
 	billedQty: { type: Number, default: 0 },
 	receivedQty: { type: Number, default: 0 },
@@ -304,6 +306,7 @@ export const poSchema = new Schema({
 	billTo: { type: String, default: '' },
 	shipTo: { type: String, default: '' },
 	lines: { type: [poLineSchema], default: [] },
+	/** A discount on the whole PO, as an amount: old POs only; new ones put it on each line (discPct). */
 	discount: { type: Number, default: 0 },
 	packing: { type: Number, default: 0 },
 	freight: { type: Number, default: 0 },

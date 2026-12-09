@@ -275,6 +275,8 @@ const poLine = z.object({
 	qty: z.coerce.number().positive('Every line needs a quantity.').max(1e8),
 	unit: text(20).min(1, 'Every line needs a unit (Nos, Pcs, Kg…).'),
 	rate: money(1e9),
+	/** This line's discount, %. */
+	discPct: z.coerce.number().min(0, 'A discount is 0 to 100%.').max(100, 'A discount is 0 to 100%.').default(0),
 });
 
 const poFields = z.object({

@@ -24,7 +24,7 @@ import { ready, Bill, Supplier, PurchaseOrder, Machine, Department, nextSeq, aud
 import { ApiError } from '../errors.js';
 import { PLANTS, PO_PLANTS, poTypeKeepsStock, GENERAL_ASSET, GENERAL_NAME } from '../config.js';
 import { assertPlant } from '../auth.js';
-import { nameKey, poTotals } from './po-money.js';
+import { nameKey, poTotals, lineNetRate } from './po-money.js';
 import { readBill, matchLines, decideMatches, billChecks, netRate, lineNet, SURE } from './bill-ai.js';
 import { receiveGoods, cancelReceipt, receiptUndoProblem, todayIst } from './stock.js';
 
@@ -105,7 +105,7 @@ export async function pendingPoLines(plant, supplierId, poRefs = []) {
 			// A reopened PO offers its lines even when they are billed in full.
 			if (pending <= 0 && !po.reopened) continue;
 			out.push({
-				poNo: po.poNo, poDate: po.date, line: l.lineNo, description: l.description, qty: l.qty, qtyPending: Math.max(0, pending), unit: l.unit, rate: l.rate,
+				poNo: po.poNo, poDate: po.date, line: l.lineNo, description: l.description, qty: l.qty, qtyPending: Math.max(0, pending), unit: l.unit, rate: lineNetRate(l),
 				assetId: l.assetId || '', machineName: l.machineName || '', stock, supplierName: po.supplier?.name || '', sameSupplier: po.supplierId === supplierId,
 			});
 		}
