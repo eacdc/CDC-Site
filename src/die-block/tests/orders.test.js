@@ -295,3 +295,27 @@ test('discard: the die is thrown away; it shows as discarded, can be found, and 
 	assert.equal(r.body.status, 'ordered');
 	assert.equal((await c.get(`/orders/${o.id}`)).body.discarded, false);
 });
+
+test('drop-off location: Kolkata picks Panchla or Tangra, Ahmedabad fills itself; on the PO and in the email', async () => {
+	const c = t.client();
+	await c.login();
+	let r = await c.post('/orders', await dieBody(c, { drop_off: null }));
+	assert.equal(r.status, 422);
+	assert.match(r.body.detail, /Panchla or Tangra/);
+	assert.equal((await c.post('/orders', await dieBody(c, { drop_off: 'Ahmedabad' }))).status, 422, 'not a Kolkata location');
+	r = await c.post('/orders', await dieBody(c, { drop_off: 'tangra' }));
+	assert.equal(r.status, 200, r.text);
+	assert.equal(r.body.drop_off, 'Tangra');
+	const e = (await c.get(`/orders/${r.body.id}/email`)).body;
+	assert.ok(e.body.includes('DROP OFF AT: TANGRA'), e.body);
+
+	const amd = (await c.post('/orders', await dieBody(c, { plant: 'ahmedabad', drop_off: null }))).body;
+	assert.equal(amd.drop_off, 'Ahmedabad');
+
+	// an order from before drop-off locations can still be edited without one
+	await t.db.collection('orders').updateOne({ order_code: r.body.order_code }, { $unset: { drop_off: '' } });
+	const body = await dieBody(c, { drop_off: null, tool_no: r.body.tool_no });
+	assert.equal((await c.put(`/orders/${r.body.id}`, body)).status, 200);
+	assert.equal((await c.put(`/orders/${r.body.id}`, { ...body, drop_off: 'Panchla' })).body.drop_off, 'Panchla');
+	assert.equal((await c.put(`/orders/${r.body.id}`, { ...body, drop_off: null })).status, 422, 'once set, it stays required');
+});

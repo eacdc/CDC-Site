@@ -45,6 +45,13 @@ export const TOOL_LABELS = {
  * "repeat" is a new PO with a new number, filled in from the old one
  * (copied_from), so it is not in this list.
  */
+/**
+ * Where the vendor drops the tool off, by plant: Kolkata has two units, so the
+ * order must name one; Ahmedabad has one, filled in by itself.
+ */
+export const DROP_OFFS = { kolkata: ['Panchla', 'Tangra'], ahmedabad: ['Ahmedabad'] };
+export const dropOffsFor = (plant) => DROP_OFFS[String(plant || '').trim().toLowerCase()] ?? [];
+
 export const REPEAT_TYPES = ['die', 'emboss_block', 'foil_block', 'com_die', 'com_emboss', 'com_foil', 'film', 'neg_film'];
 /** Types whose bills are checked against the order's own agreed amount, not a rate card. */
 export const NO_RATE_CARD_TYPES = new Set(['foil_work']);

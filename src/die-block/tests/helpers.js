@@ -158,6 +158,12 @@ function makeClient(base) {
 		const headers = { ...(opts.headers || {}) };
 		if (token && !opts.noAuth) headers.Authorization = `Bearer ${token}`;
 		let payload;
+		// a Kolkata order must name its drop-off location; tests that do not care get Panchla
+		// (send drop_off: null to test the rule itself)
+		if (/^\/orders(\/[0-9a-f]{24})?$/.test(path) && (method === 'POST' || method === 'PUT') && body && !(body instanceof FormData)
+			&& !('drop_off' in body) && String(body.plant || 'kolkata').toLowerCase() === 'kolkata') {
+			body = { ...body, drop_off: 'Panchla' };
+		}
 		if (body instanceof FormData) payload = body;
 		else if (body !== undefined) {
 			headers['Content-Type'] = 'application/json';

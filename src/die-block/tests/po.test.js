@@ -170,3 +170,9 @@ test('a long description wraps and stays on one page', async () => {
 	const fake = { widthOfTextAtSize: (s) => s.length * 5 };
 	assert.deepEqual(wrap('aaaa bbbb ccccccccccccc', fake, 10, 40), ['aaaa', 'bbbb', 'cccccccc', 'ccccc']);
 });
+
+test('the drop-off location is a PO row', () => {
+	const rows = poRows({ tool_type: 'film', order_code: 'FILM-1', drop_off: 'Panchla', spec: {} }, 'V');
+	assert.deepEqual(rows.find((r) => r[0] === 'Drop Off At'), ['Drop Off At', 'Panchla']);
+	assert.equal(poRows({ tool_type: 'film', order_code: 'FILM-1', spec: {} }, 'V').some((r) => r[0] === 'Drop Off At'), false);
+});

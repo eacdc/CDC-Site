@@ -31,7 +31,7 @@ import { audit } from '../audit.js';
 import { requireRole } from '../auth.js';
 import { estimate, normaliseWoodSize } from '../estimate.js';
 import { orderCode, todayIST, foilWorkCode, foilWorkEstimate, financialYear } from '../initialise/parse.js';
-import { TOOL_TYPES, TOOL_LABELS, PACKAGING_TYPES, SQ_INCH_TYPES, REPEAT_TYPES } from '../config.js';
+import { TOOL_TYPES, TOOL_LABELS, PACKAGING_TYPES, SQ_INCH_TYPES, REPEAT_TYPES, dropOffsFor } from '../config.js';
 import { syncOrder, toolById } from '../fms.js';
 import { rateCardFor } from './core.js';
 import { nextRepeatNo, orderStatus, deleteBlock, openBillOf } from './orders.js';
@@ -88,6 +88,7 @@ const OrderIn = z.object({
 	figures: z.record(z.string(), z.any()).default({}), // die: total_in, perforation_in as confirmed by the user
 	fms_tool_id: z.string().nullish(), // made from the Prepress FMS's Create PO
 	copied_from: z.string().nullish(), // foil job work filled in from an old PO
+	drop_off: blankToNull, // where the vendor drops the tool off (DROP_OFFS)
 });
 
 function num(v, name) {
@@ -189,6 +190,23 @@ function fields(body, spec, measurement, est, pdf, extras) {
 	};
 }
 
+/**
+ * The drop-off location of an order: one of its plant's (DROP_OFFS); a plant with
+ * one location gets it without asking. keepNull: an old order may stay without one.
+ */
+export function dropOffOf(plant, value, { keepNull = false } = {}) {
+	const options = dropOffsFor(plant);
+	if (!options.length) return value ?? null;
+	if (options.length === 1) return options[0];
+	if (!value) {
+		if (keepNull) return null;
+		throw new ApiError(422, `Pick the drop-off location: ${options.join(' or ')}`);
+	}
+	const hit = options.find((x) => x.toLowerCase() === value.toLowerCase());
+	if (!hit) throw new ApiError(422, `drop_off: ${options.join(' or ')} for this plant`);
+	return hit;
+}
+
 /** The Prepress FMS tool this order is made for, and the old foil PO it was filled in from. */
 async function fmsLink(body) {
 	const out = {};
@@ -254,7 +272,7 @@ function editable(o) {
 /** Only the fields a person edits, so the audit log shows what changed. */
 function auditView(o) {
 	const keep = ['order_code', 'tool_no', 'order_date', 'vendor_id', 'plan_date', 'remarks', 'description', 'mis_numbers', 'job_code', 'so_no', 'client', 'product',
-		'ups', 'ups_mixed', 'dimension_mm', 'spec', 'files', 'plant', 'received', 'received_date', 'cancelled', 'cancel_reason'];
+		'ups', 'ups_mixed', 'dimension_mm', 'spec', 'files', 'plant', 'drop_off', 'received', 'received_date', 'cancelled', 'cancel_reason'];
 	const d = Object.fromEntries(keep.map((k) => [k, o[k] ?? null]));
 	d.measurement_used = o.measurement?.used ?? null;
 	d.tentative = o.estimate?.total ?? null;
@@ -283,6 +301,7 @@ router.get('/orders/repeat-source', prepress, h(async (req, res) => {
 
 router.post('/orders', prepress, h(async (req, res) => {
 	const body = parse(OrderIn, req.body);
+	const dropOff = dropOffOf(body.plant, body.drop_off);
 	await vendorFor(body.vendor_id);
 	const pdf = await fileFor(body.main_pdf, ['keyline', 'artwork'], 'The uploaded PDF');
 	if (!pdf && isPackaging(body.tool_type)) throw new ApiError(422, 'Upload the main PDF before saving');
@@ -314,6 +333,7 @@ router.post('/orders', prepress, h(async (req, res) => {
 		}
 		const flat = fields(body, spec, measurement, est, pdf, extras);
 		const doc = Object.fromEntries(Object.entries(flat).filter(([k]) => !k.startsWith('files.')));
+		doc.drop_off = dropOff;
 		doc.description = renumberDescription(doc.description, body.repeat_of ?? body.tool_no, toolNo);
 		const now = utcnow();
 		Object.assign(doc, {
@@ -348,6 +368,8 @@ router.put('/orders/:id', prepress, h(async (req, res) => {
 	editable(o);
 	const body = parse(OrderIn, req.body);
 	if (body.tool_type !== o.tool_type) throw new ApiError(422, 'The tool type of an order cannot be changed');
+	// an order from before drop-off locations may be edited without one, unless its plant changes
+	const dropOff = dropOffOf(body.plant, body.drop_off, { keepNull: !o.drop_off && body.plant === o.plant });
 	await vendorFor(body.vendor_id);
 	const pdf = await fileFor(body.main_pdf, ['keyline', 'artwork'], 'The uploaded PDF');
 	if (!pdf && !o.legacy && isPackaging(o.tool_type)) throw new ApiError(422, 'The main PDF is required');
@@ -356,6 +378,7 @@ router.put('/orders/:id', prepress, h(async (req, res) => {
 	const spec = cleanSpec(body.tool_type, body.spec);
 	const { measurement, est } = await buildMeasurementAndEstimate(body, spec, pdf);
 	const upd = fields(body, spec, measurement, est, pdf, extras);
+	upd.drop_off = dropOff;
 	if (o.legacy && !pdf) {
 		delete upd['files.main_pdf'];
 		if (isPackaging(o.tool_type) && !Object.keys(body.figures).length && !['width_cm', 'height_cm'].some((k) => spec[k])) {
