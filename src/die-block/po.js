@@ -106,6 +106,7 @@ export function poRows(o, vendorName) {
 		if (t === 'foil_block') rows.push(['Pieces', String(spec.pieces || '')], ['Thickness', spec.thickness || ''], ['Metal', spec.metal || '']);
 		if (o.ups) rows.push(['Ups', String(o.ups)]);
 	}
+	if (o.drop_off) rows.push(['Drop Off At', o.drop_off]);
 	if (o.plan_date) rows.push(['Plan Date', ddmmyyyy(o.plan_date)]);
 	if (o.remarks) rows.push(['Remarks', o.remarks]);
 	return rows;
@@ -275,6 +276,7 @@ export function emailText(o, vendor, userName) {
 		`1. ${o.description || o.order_code}`,
 	];
 	if (o.plan_date) lines.push(`REQUIRED BY ${ddmmyyyy(o.plan_date)}`);
+	if (o.drop_off) lines.push(`DROP OFF AT: ${String(o.drop_off).toUpperCase()}`);
 	lines.push('', 'Regards,', String(userName || '').trim(), 'Prepress Team');
 	// the tool, PO number, job card (or sales order) number, MIS and job name, so a vendor's mails can be told apart
 	const r = poRef(o);
