@@ -196,3 +196,25 @@ test('a job not in the ERP yet: the artwork portal\'s unordered number (UN-...) 
 	const pdf = await c.get(`/orders/${r.body.id}/po`);
 	assert.match(decodeURIComponent(pdf.headers.get('content-disposition')), /PO C-DIE-1 Commercial die - UN-004300 - Sample Client - SAMPLE TAG\.pdf$/);
 });
+
+test('one-time: every positive film vendor gets negative film and copies of its film rate cards, once', async () => {
+	const { migrate } = await import('../migrate.js');
+	const d = t.db;
+	await d.collection('migrations').deleteMany({});
+	const film = (await d.collection('vendors').insertOne({ name: 'Film Vendor X', tool_types: ['film'], active: true })).insertedId;
+	const other = (await d.collection('vendors').insertOne({ name: 'Die Vendor Y', tool_types: ['die'], active: true })).insertedId;
+	await d.collection('rate_cards').insertOne({ vendor_id: film, tool_type: 'film', formula: 'per_sq_inch', rate: 1.5, valid_from: '2026-11-01', valid_to: null });
+	await migrate(d);
+	assert.deepEqual((await d.collection('vendors').findOne({ _id: film })).tool_types, ['film', 'neg_film']);
+	assert.deepEqual((await d.collection('vendors').findOne({ _id: other })).tool_types, ['die']);
+	const neg = await d.collection('rate_cards').find({ vendor_id: film, tool_type: 'neg_film' }).toArray();
+	assert.equal(neg.length, 1);
+	assert.equal(neg[0].rate, 1.5);
+	assert.equal((await d.collection('migrations').findOne({ _id: 'neg_film_from_film' })).result.rate_cards_copied >= 1, true);
+
+	// once only: an admin who takes negative film off a vendor later keeps it off
+	await d.collection('vendors').updateOne({ _id: film }, { $pull: { tool_types: 'neg_film' } });
+	await migrate(d);
+	assert.deepEqual((await d.collection('vendors').findOne({ _id: film })).tool_types, ['film']);
+	assert.equal(await d.collection('rate_cards').countDocuments({ vendor_id: film, tool_type: 'neg_film' }), 1);
+});

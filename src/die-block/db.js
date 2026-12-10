@@ -7,7 +7,8 @@
  * driver's Db), with snake_case field names that the screens read as they are.
  *
  * `ready()` connects once, makes the indexes and loads the starting data
- * (insert-if-missing). Every route awaits it first.
+ * (insert-if-missing), then runs the one-time data changes (migrate.js).
+ * Every route awaits it first.
  */
 
 import mongoose from 'mongoose';
@@ -45,6 +46,8 @@ export function ready() {
 			await ensureIndexes(database);
 			const { seed } = await import('./seed.js');
 			await seed(database);
+			const { migrate } = await import('./migrate.js');
+			await migrate(database);
 		})().catch((err) => {
 			readyPromise = null;
 			throw err;
