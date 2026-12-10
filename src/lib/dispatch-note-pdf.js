@@ -22,15 +22,26 @@ const COMPANY_LINES = [
 ];
 
 const TABLE_COLUMNS = [
-    { key: 'pwoNo', label: 'PWO No', width: 68 },
-    { key: 'productName', label: 'Product Name', width: 126 },
-    { key: 'hsnCode', label: 'HSN Code', width: 50 },
-    { key: 'noOfBoxes', label: 'No of Boxes', width: 46 },
-    { key: 'totalQuantity', label: 'Total Quantity', width: 50 },
-    { key: 'grossWeightKg', label: 'Gross Weight (Kg)', width: 68 },
-    { key: 'batchNo', label: 'Batch No.', width: 48 },
-    { key: 'barcodeRange', label: 'Barcode Range', width: 59 }
+    { key: 'pwoNo', label: 'PWO No', width: 58 },
+    { key: 'productName', label: 'Product Name', width: 118 },
+    { key: 'hsnCode', label: 'HSN Code', width: 44 },
+    { key: 'noOfBoxes', label: 'No of Boxes', width: 34 },
+    { key: 'totalQuantity', label: 'Total Quantity', width: 44 },
+    { key: 'grossWeightKg', label: 'Gross Weight (Kg)', width: 42 },
+    { key: 'batchNo', label: 'Batch No.', width: 54 },
+    // Takes whatever is left of the content width (see getTableColumns).
+    { key: 'barcodeRange', label: 'Barcode Range', width: 0, flex: true }
 ];
+
+function getTableColumns(tableWidth) {
+    const fixed = TABLE_COLUMNS.reduce((sum, col) => sum + (col.flex ? 0 : col.width), 0);
+    return TABLE_COLUMNS.map((col) => (col.flex ? { ...col, width: Math.max(60, tableWidth - fixed) } : col));
+}
+
+// "1412197-1412197" -> "1412197": a one-carton run is not a range.
+function collapseSingleRanges(text) {
+    return String(text || '').replace(/\b(\d+)\s*-\s*\1\b/g, '$1');
+}
 
 function pickField(row, ...keys) {
     if (!row || typeof row !== 'object') return '';
@@ -79,7 +90,7 @@ export function normalizeDispatchLine(row) {
         totalQuantity: pickField(row, 'TotalQuantity', 'Total Quantity'),
         grossWeightKg: grossRaw === '' || grossRaw == null ? '0.000' : String(grossRaw),
         batchNo: pickField(row, 'BatchNo', 'Batch No') || '',
-        barcodeRange: rangeText
+        barcodeRange: collapseSingleRanges(rangeText)
     };
 }
 
@@ -99,21 +110,42 @@ function displayValue(value, fallback = '-') {
     return text || fallback;
 }
 
+// Splits one word that is wider than maxWidth into pieces that fit.
+function breakLongWord(word, maxWidth, font, size) {
+    const pieces = [];
+    let current = '';
+    for (const ch of word) {
+        if (current && font.widthOfTextAtSize(current + ch, size) > maxWidth) {
+            pieces.push(current);
+            current = ch;
+        } else {
+            current += ch;
+        }
+    }
+    if (current) pieces.push(current);
+    return pieces;
+}
+
 function wrapText(text, maxWidth, font, size) {
     const words = String(text || '').split(/\s+/).filter(Boolean);
     if (words.length === 0) return [''];
     const lines = [];
-    let current = words[0];
-    for (let i = 1; i < words.length; i += 1) {
-        const next = `${current} ${words[i]}`;
-        if (font.widthOfTextAtSize(next, size) <= maxWidth) {
-            current = next;
-        } else {
-            lines.push(current);
-            current = words[i];
-        }
-    }
-    lines.push(current);
+    let current = '';
+    words.forEach((word) => {
+        const pieces = font.widthOfTextAtSize(word, size) > maxWidth
+            ? breakLongWord(word, maxWidth, font, size)
+            : [word];
+        pieces.forEach((piece, idx) => {
+            const next = current && idx === 0 ? `${current} ${piece}` : piece;
+            if (current && idx === 0 && font.widthOfTextAtSize(next, size) <= maxWidth) {
+                current = next;
+            } else {
+                if (current) lines.push(current);
+                current = piece;
+            }
+        });
+    });
+    if (current) lines.push(current);
     return lines;
 }
 
@@ -168,24 +200,40 @@ function drawBox(page, x, y, width, height, borderColor = rgb(0, 0, 0)) {
     });
 }
 
-function drawTableHeader(page, fonts, x, y, width) {
-    const fontSize = 7;
+const TABLE_FONT_SIZE = 7;
+const TABLE_CELL_PADDING = 3;
+const TABLE_ROW_LINE_HEIGHT = 9;
+
+function drawColumnRules(page, columns, x, y, height) {
+    let colX = x;
+    columns.slice(0, -1).forEach((col) => {
+        colX += col.width;
+        page.drawLine({
+            start: { x: colX, y },
+            end: { x: colX, y: y - height },
+            thickness: 0.5,
+            color: rgb(0, 0, 0)
+        });
+    });
+}
+
+function drawTableHeader(page, fonts, columns, x, y, width) {
     const lineHeight = 8;
-    const cellPadding = 3;
-    const headerLines = TABLE_COLUMNS.map((col) =>
-        wrapText(col.label, col.width - cellPadding * 2, fonts.bold, fontSize)
+    const headerLines = columns.map((col) =>
+        wrapText(col.label, col.width - TABLE_CELL_PADDING * 2, fonts.bold, TABLE_FONT_SIZE)
     );
     const maxLines = Math.max(1, ...headerLines.map((lines) => lines.length));
     const headerHeight = maxLines * lineHeight + 8;
     drawBox(page, x, y, width, headerHeight);
+    drawColumnRules(page, columns, x, y, headerHeight);
     let colX = x;
-    TABLE_COLUMNS.forEach((col, idx) => {
+    columns.forEach((col, idx) => {
         let textY = y - 11;
         headerLines[idx].forEach((line) => {
             page.drawText(line, {
-                x: colX + cellPadding,
+                x: colX + TABLE_CELL_PADDING,
                 y: textY,
-                size: fontSize,
+                size: TABLE_FONT_SIZE,
                 font: fonts.bold
             });
             textY -= lineHeight;
@@ -195,28 +243,34 @@ function drawTableHeader(page, fonts, x, y, width) {
     return y - headerHeight;
 }
 
-function drawTableRow(page, fonts, x, y, row, width) {
-    const cellPadding = 3;
-    const fontSize = 7;
-    const lineHeight = 9;
-    const cellLines = TABLE_COLUMNS.map((col) =>
-        wrapText(String(row[col.key] ?? ''), col.width - cellPadding * 2, fonts.regular, fontSize)
+function wrapTableRow(fonts, columns, row) {
+    return columns.map((col) =>
+        wrapText(String(row[col.key] ?? ''), col.width - TABLE_CELL_PADDING * 2, fonts.regular, TABLE_FONT_SIZE)
     );
-    const maxLines = Math.max(1, ...cellLines.map((lines) => lines.length));
-    const rowHeight = maxLines * lineHeight + 8;
+}
+
+function tableRowHeight(lineCount) {
+    return Math.max(1, lineCount) * TABLE_ROW_LINE_HEIGHT + 8;
+}
+
+// Draws lines [from, from + count) of every cell of an already wrapped row.
+function drawTableRow(page, fonts, columns, x, y, cellLines, width, from = 0, count = Infinity) {
+    const slices = cellLines.map((lines) => lines.slice(from, from + count));
+    const rowHeight = tableRowHeight(Math.max(...slices.map((lines) => lines.length)));
     drawBox(page, x, y, width, rowHeight);
+    drawColumnRules(page, columns, x, y, rowHeight);
 
     let colX = x;
-    TABLE_COLUMNS.forEach((col, idx) => {
+    columns.forEach((col, idx) => {
         let textY = y - 11;
-        cellLines[idx].forEach((line) => {
+        slices[idx].forEach((line) => {
             page.drawText(line, {
-                x: colX + cellPadding,
+                x: colX + TABLE_CELL_PADDING,
                 y: textY,
-                size: fontSize,
+                size: TABLE_FONT_SIZE,
                 font: fonts.regular
             });
-            textY -= lineHeight;
+            textY -= TABLE_ROW_LINE_HEIGHT;
         });
         colX += col.width;
     });
@@ -282,98 +336,63 @@ function renderDispatchCopy(pdfDoc, ctx, copyLabel) {
 
     y = pageHeight - margin - 92;
 
-    const metaHeight = 118;
+    // Top strip: Challan No | Date | PO No. Every value wraps inside its own slot.
+    const pad = 8;
+    const stripLineHeight = 11;
+    const challanSlot = { x: margin + pad, width: 172 };
+    const dateSlot = { x: margin + 190, width: 102 };
+    const poSlot = { x: margin + 302, width: contentWidth - 302 - pad };
+    const challanLines = wrapText(`Challan No. : ${displayValue(header.challanNo)}`, challanSlot.width, fonts.bold, 9);
+    const dateLines = wrapText(`Date : ${formatDispatchDate(header.challanDate)}`, dateSlot.width, fonts.bold, 9);
+    const poLabel = 'PO No. : ';
+    const poLabelWidth = fonts.bold.widthOfTextAtSize(poLabel, 9);
+    const poLines = wrapText(displayValue(header.poNo), poSlot.width - poLabelWidth, fonts.bold, 9);
+    const stripLines = Math.max(challanLines.length, dateLines.length, poLines.length);
+    const stripHeight = 13 + stripLines * stripLineHeight;
+
+    // Address block: names and addresses wrap, the box grows with them.
+    const leftColX = margin + pad;
+    const rightColX = margin + contentWidth / 2 + pad;
+    const colWidth = contentWidth / 2 - pad * 2;
+    const deliveredNameLines = wrapText(displayValue(header.deliveredToName), colWidth, fonts.bold, 9);
+    const deliveredAddrLines = wrapText(displayValue(header.deliveredToAddress), colWidth, fonts.regular, 8);
+    const clientNameLines = wrapText(displayValue(header.clientName), colWidth, fonts.bold, 9);
+    const clientAddrLines = wrapText(displayValue(header.clientAddress), colWidth, fonts.regular, 8);
+    const containerLines = wrapText(`Container No : ${displayValue(header.containerNo)}`, colWidth, fonts.bold, 9);
+    const sealLines = wrapText(`Seal No : ${displayValue(header.sealNo)}`, colWidth, fonts.bold, 9);
+    const partyHeight = Math.max(
+        deliveredNameLines.length * 10 + deliveredAddrLines.length * 9,
+        clientNameLines.length * 10 + clientAddrLines.length * 9
+    );
+    const bottomLines = Math.max(containerLines.length, sealLines.length);
+    // 24 = "Delivered To"/"Client" caption, 12 = gap before Container/Seal, 8 = bottom padding
+    const metaHeight = Math.max(118, stripHeight + 24 + partyHeight + 12 + bottomLines * 11 + 8);
     drawBox(page, margin, y, contentWidth, metaHeight);
 
-    page.drawText(`Challan No. : ${displayValue(header.challanNo)}`, {
-        x: margin + 8,
-        y: y - 16,
-        size: 9,
-        font: fonts.bold
-    });
-    page.drawText(`Date : ${formatDispatchDate(header.challanDate)}`, {
-        x: margin + 220,
-        y: y - 16,
-        size: 9,
-        font: fonts.bold
-    });
-    page.drawText(`PO No. : ${displayValue(header.poNo)}`, {
-        x: margin + 380,
-        y: y - 16,
-        size: 9,
-        font: fonts.bold
-    });
+    drawTextLines(page, challanLines, challanSlot.x, y - 16, fonts.bold, 9, rgb(0, 0, 0), stripLineHeight);
+    drawTextLines(page, dateLines, dateSlot.x, y - 16, fonts.bold, 9, rgb(0, 0, 0), stripLineHeight);
+    page.drawText(poLabel, { x: poSlot.x, y: y - 16, size: 9, font: fonts.bold });
+    drawTextLines(page, poLines, poSlot.x + poLabelWidth, y - 16, fonts.bold, 9, rgb(0, 0, 0), stripLineHeight);
 
     page.drawLine({
-        start: { x: margin, y: y - 24 },
-        end: { x: margin + contentWidth, y: y - 24 },
+        start: { x: margin, y: y - stripHeight },
+        end: { x: margin + contentWidth, y: y - stripHeight },
         thickness: 0.8,
         color: rgb(0, 0, 0)
     });
 
-    const leftColX = margin + 8;
-    const rightColX = margin + contentWidth / 2 + 8;
-    const colWidth = contentWidth / 2 - 16;
+    const partyTopY = y - stripHeight;
+    page.drawText('Delivered To', { x: leftColX, y: partyTopY - 12, size: 9, font: fonts.bold });
+    page.drawText('Client', { x: rightColX, y: partyTopY - 12, size: 9, font: fonts.bold });
 
-    page.drawText('Delivered To', { x: leftColX, y: y - 36, size: 9, font: fonts.bold });
-    page.drawText('Client', { x: rightColX, y: y - 36, size: 9, font: fonts.bold });
+    const leftY = drawTextLines(page, deliveredNameLines, leftColX, partyTopY - 24, fonts.bold, 9, rgb(0, 0, 0), 10);
+    drawTextLines(page, deliveredAddrLines, leftColX, leftY - 2, fonts.regular, 8, rgb(0, 0, 0), 9);
+    const rightY = drawTextLines(page, clientNameLines, rightColX, partyTopY - 24, fonts.bold, 9, rgb(0, 0, 0), 10);
+    drawTextLines(page, clientAddrLines, rightColX, rightY - 2, fonts.regular, 8, rgb(0, 0, 0), 9);
 
-    let leftY = y - 48;
-    leftY = drawTextLines(
-        page,
-        wrapText(displayValue(header.deliveredToName), colWidth, fonts.bold, 9),
-        leftColX,
-        leftY,
-        fonts.bold,
-        9,
-        rgb(0, 0, 0),
-        10
-    );
-    drawTextLines(
-        page,
-        wrapText(displayValue(header.deliveredToAddress), colWidth, fonts.regular, 8),
-        leftColX,
-        leftY - 2,
-        fonts.regular,
-        8,
-        rgb(0, 0, 0),
-        9
-    );
-
-    let rightY = y - 48;
-    rightY = drawTextLines(
-        page,
-        wrapText(displayValue(header.clientName), colWidth, fonts.bold, 9),
-        rightColX,
-        rightY,
-        fonts.bold,
-        9,
-        rgb(0, 0, 0),
-        10
-    );
-    drawTextLines(
-        page,
-        wrapText(displayValue(header.clientAddress), colWidth, fonts.regular, 8),
-        rightColX,
-        rightY - 2,
-        fonts.regular,
-        8,
-        rgb(0, 0, 0),
-        9
-    );
-
-    page.drawText(`Container No : ${displayValue(header.containerNo)}`, {
-        x: leftColX,
-        y: y - metaHeight + 18,
-        size: 9,
-        font: fonts.bold
-    });
-    page.drawText(`Seal No : ${displayValue(header.sealNo)}`, {
-        x: rightColX,
-        y: y - metaHeight + 18,
-        size: 9,
-        font: fonts.bold
-    });
+    const bottomY = y - metaHeight + 7 + bottomLines * 11;
+    drawTextLines(page, containerLines, leftColX, bottomY, fonts.bold, 9, rgb(0, 0, 0), 11);
+    drawTextLines(page, sealLines, rightColX, bottomY, fonts.bold, 9, rgb(0, 0, 0), 11);
 
     y -= metaHeight + 14;
     page.drawText('Dear Sir, Kindly receive the materials as per detail below :', {
@@ -384,50 +403,59 @@ function renderDispatchCopy(pdfDoc, ctx, copyLabel) {
     });
     y -= 16;
 
-    const tableWidth = TABLE_COLUMNS.reduce((sum, col) => sum + col.width, 0);
-    const tableX = margin + (contentWidth - tableWidth) / 2;
+    const tableWidth = contentWidth;
+    const tableX = margin;
+    const columns = getTableColumns(tableWidth);
+    const bottomLimit = margin;
 
-    y = drawTableHeader(page, fonts, tableX, y, tableWidth);
+    const newTablePage = () => {
+        page = pdfDoc.addPage([pageWidth, pageHeight]);
+        y = pageHeight - margin;
+        y = drawTableHeader(page, fonts, columns, tableX, y, tableWidth);
+    };
+
+    y = drawTableHeader(page, fonts, columns, tableX, y, tableWidth);
     (lines || []).forEach((line) => {
-        if (y < 130) {
-            page = pdfDoc.addPage([pageWidth, pageHeight]);
-            y = pageHeight - margin;
-            y = drawTableHeader(page, fonts, tableX, y, tableWidth);
+        const cellLines = wrapTableRow(fonts, columns, line);
+        const totalLines = Math.max(...cellLines.map((l) => l.length));
+        let drawn = 0;
+        while (drawn < totalLines) {
+            // Lines that still fit on this page; a row taller than the space left moves to
+            // (or continues on) the next page instead of running off the bottom.
+            let fit = Math.floor((y - bottomLimit - 8) / TABLE_ROW_LINE_HEIGHT);
+            const remaining = totalLines - drawn;
+            if (fit < Math.min(remaining, 3)) {
+                newTablePage();
+                fit = Math.floor((y - bottomLimit - 8) / TABLE_ROW_LINE_HEIGHT);
+            }
+            const count = Math.min(remaining, fit);
+            y = drawTableRow(page, fonts, columns, tableX, y, cellLines, tableWidth, drawn, count);
+            drawn += count;
         }
-        y = drawTableRow(page, fonts, tableX, y, line, tableWidth);
     });
 
+    const halfWidth = tableWidth / 2;
+    const transporterLines = wrapText(`Transporter : ${displayValue(header.transporterName)}`, halfWidth - 8, fonts.bold, 8);
+    const vehicleLines = wrapText(`Vehicle No : ${displayValue(header.vehicleNo)}`, halfWidth - 8, fonts.bold, 8);
+    const remarkLines = wrapText(`Remark : ${displayValue(header.remark, '')}`, tableWidth - 8, fonts.regular, 8);
+    const footerRowHeight = 8 + Math.max(transporterLines.length, vehicleLines.length) * 10;
+    const remarkHeight = 12 + remarkLines.length * 10;
+    const signatureHeight = 24 + 28 + 4;
+
     y -= 8;
-    if (y < 110) {
+    if (y - footerRowHeight - remarkHeight - signatureHeight < bottomLimit) {
         page = pdfDoc.addPage([pageWidth, pageHeight]);
         y = pageHeight - margin;
     }
 
-    const footerRowHeight = 18;
-    drawBox(page, tableX, y, tableWidth / 2, footerRowHeight);
-    drawBox(page, tableX + tableWidth / 2, y, tableWidth / 2, footerRowHeight);
-    page.drawText(`Transporter : ${displayValue(header.transporterName)}`, {
-        x: tableX + 4,
-        y: y - 12,
-        size: 8,
-        font: fonts.bold
-    });
-    page.drawText(`Vehicle No : ${displayValue(header.vehicleNo)}`, {
-        x: tableX + tableWidth / 2 + 4,
-        y: y - 12,
-        size: 8,
-        font: fonts.bold
-    });
+    drawBox(page, tableX, y, halfWidth, footerRowHeight);
+    drawBox(page, tableX + halfWidth, y, halfWidth, footerRowHeight);
+    drawTextLines(page, transporterLines, tableX + 4, y - 12, fonts.bold, 8, rgb(0, 0, 0), 10);
+    drawTextLines(page, vehicleLines, tableX + halfWidth + 4, y - 12, fonts.bold, 8, rgb(0, 0, 0), 10);
     y -= footerRowHeight;
 
-    const remarkHeight = 22;
     drawBox(page, tableX, y, tableWidth, remarkHeight);
-    page.drawText(`Remark : ${displayValue(header.remark, '')}`, {
-        x: tableX + 4,
-        y: y - 14,
-        size: 8,
-        font: fonts.regular
-    });
+    drawTextLines(page, remarkLines, tableX + 4, y - 14, fonts.regular, 8, rgb(0, 0, 0), 10);
     y -= remarkHeight + 24;
 
     page.drawText('Receiver Signature', { x: margin, y, size: 9, font: fonts.regular });
@@ -439,14 +467,16 @@ function renderDispatchCopy(pdfDoc, ctx, copyLabel) {
         size: 9,
         font: fonts.regular
     });
-    page.drawText('For : CDC Printers Pvt. Ltd.', {
-        x: pageWidth - margin - 130,
+    const forText = 'For : CDC Printers Pvt. Ltd.';
+    page.drawText(forText, {
+        x: pageWidth - margin - fonts.regular.widthOfTextAtSize(forText, 9),
         y,
         size: 9,
         font: fonts.regular
     });
-    page.drawText('Authorized Signatory', {
-        x: pageWidth - margin - 95,
+    const signatoryText = 'Authorized Signatory';
+    page.drawText(signatoryText, {
+        x: pageWidth - margin - fonts.regular.widthOfTextAtSize(signatoryText, 9),
         y: y - 28,
         size: 9,
         font: fonts.regular
