@@ -147,8 +147,17 @@ export async function editOrder(site, transactionId, body, actor) {
   const written = await writePoEdit(site, before.transactionId, prepared, { userId: actor.erpUserId });
   doc.erp = { ...written, savedAt: new Date() };
   await doc.save();
+  await followSupplier(site, before.transactionId, prepared.supplier);
   await auditEdit(site, doc, actor);
   return toOrderJson(doc.toObject());
+}
+
+/** After an edit: the tool's record of the PO names the supplier the ERP now has. */
+async function followSupplier(site, transactionId, supplier) {
+  await PoOrder.updateMany(
+    { site, 'erp.transactionId': Number(transactionId), kind: { $ne: 'EDIT' }, 'supplier.ledgerId': { $ne: supplier.ledgerId } },
+    { $set: { supplier } },
+  ).catch((err) => console.warn('[SP][po] supplier of the PO record not updated:', err.message));
 }
 
 async function auditEdit(site, doc, actor) {
@@ -207,6 +216,8 @@ async function saveApproved(site, doc, actor) {
       prepared = await preparePo(site, doc.request, { orderId: doc._id, edit: editBasis(before) });
       written = await writePoEdit(site, before.transactionId, prepared, { userId });
       doc.editOf = { voucherNo: before.voucherNo, changes: editSummary(before, prepared) };
+      doc.supplier = prepared.supplier;
+      await followSupplier(site, before.transactionId, prepared.supplier);
     } else {
       prepared = await preparePo(site, doc.request, { orderId: doc._id });
       written = await writePoToErp(site, prepared, { userId });

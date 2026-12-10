@@ -77,8 +77,8 @@ export class PoRejected extends Error {
  * @param {string} [opts.orderId]  a tool PO being saved after approval: its
  *   own requisition lines are not "held by another PO"
  * @param {Object} [opts.edit]  editing an ERP PO: the PO as it stands
- *   (po-edit.js loadPoForEdit). The supplier stays; a line left at its rate
- *   keeps it, above the last paid rate or not; a line keeps its requisition link and client;
+ *   (po-edit.js loadPoForEdit). The supplier may change; while it stays, a
+ *   line left at its rate keeps it, above the last paid rate or not; a line keeps its requisition link and client;
  *   and only a new line, or one ordering more kg, can need approval.
  */
 export async function preparePo(site, body, { orderId = null, edit = null } = {}) {
@@ -96,9 +96,10 @@ export async function preparePo(site, body, { orderId = null, edit = null } = {}
     state: ledger.State || null,
     city: ledger.City || null,
   };
-  if (edit && supplier.ledgerId !== Number(edit.supplierLedgerId)) {
-    problems.push('The supplier of a PO cannot be changed. Delete it and make a new PO for the other supplier.');
-  }
+  // The supplier of an edited PO may change (Manu, 10 Dec 2026). Its rates
+  // were then agreed with someone else, so none is "kept": every line is held
+  // to what the new supplier was last paid.
+  const supplierChanged = Boolean(edit) && supplier.ledgerId !== Number(edit.supplierLedgerId);
 
   const address = (DELIVERY_ADDRESSES[site] || []).find((a) => a.id === b.deliveryAddressId);
   if (!address) problems.push('Choose where the goods are delivered.');
@@ -155,7 +156,7 @@ export async function preparePo(site, body, { orderId = null, edit = null } = {}
     // line on an edited PO left at the rate it already has.
     const kept = edit ? edit.linesByItem.get(id) || null : null;
     const rate = Number(l.rate);
-    const rateKept = Boolean(kept) && Math.abs(rate - kept.rate) < 0.00005;
+    const rateKept = rateIsKept({ kept, rate, supplierChanged });
     let cap = null;
     if (!rateKept) {
       const paid = (await supplierLastPaid(site, id)).find((p) => p.ledgerId === supplier.ledgerId);
@@ -287,6 +288,14 @@ export async function preparePo(site, body, { orderId = null, edit = null } = {}
     allowDuplicateOf: (Array.isArray(b.allowDuplicateOf) ? b.allowDuplicateOf : [])
       .map((v) => String(v).trim()).filter(Boolean).slice(0, 10),
   };
+}
+
+/**
+ * A line of an edited PO left at the rate it has is not held to the last
+ * paid rate - but only while the PO keeps its supplier.
+ */
+export function rateIsKept({ kept, rate, supplierChanged }) {
+  return Boolean(kept) && !supplierChanged && Math.abs(Number(rate) - kept.rate) < 0.00005;
 }
 
 /**

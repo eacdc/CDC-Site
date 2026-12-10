@@ -358,13 +358,15 @@ export async function writePoEdit(site, transactionId, prepared, { userId }) {
 
   return withTransaction(site, async (tx) => {
     const head = await lockForChange(tx, tid);
-    if (Number(head.LedgerID) !== prepared.supplier.ledgerId) {
-      throw Object.assign(new Error('The supplier of a PO cannot be changed.'), { status: 422 });
-    }
     const rows = erpRows(prepared, { userId: Number(userId), voucherDate: head.VoucherDate, fYear: head.FYear, now: erpNow() });
     const h = rows.header;
+    // The supplier may change (Manu, 10 Dec 2026). The PO header is the only
+    // place it is kept: the tax rows name the tax ledgers, and the GRNs and
+    // bills that would copy it cannot exist yet (lockForChange). Tax is
+    // worked out again from the new supplier's state by preparePo.
     await txQuery(tx, `
       UPDATE ItemTransactionMain SET
+        LedgerID = @ledgerId,
         TotalQuantity = @qty, TotalBasicAmount = @basic,
         TotalCGSTTaxAmount = @cgst, TotalSGSTTaxAmount = @sgst, TotalIGSTTaxAmount = @igst,
         TotalTaxAmount = @tax, NetAmount = @net, AmountInWords = @words,
@@ -373,6 +375,7 @@ export async function writePoEdit(site, transactionId, prepared, { userId }) {
       WHERE TransactionID = @tid
     `, {
       tid: { type: sql.BigInt, value: tid },
+      ledgerId: { type: sql.Int, value: prepared.supplier.ledgerId },
       qty: { type: sql.Float, value: h.TotalQuantity },
       basic: { type: sql.Float, value: h.TotalBasicAmount },
       cgst: { type: sql.Float, value: h.TotalCGSTTaxAmount },
@@ -419,6 +422,9 @@ export function editSummary(before, prepared) {
   const was = new Map(before.lines.map((l) => [l.itemId, l]));
   const now = new Map(prepared.lines.map((l) => [l.itemId, l]));
   const changes = [];
+  if (prepared.supplier && Number(before.supplierLedgerId) !== Number(prepared.supplier.ledgerId)) {
+    changes.push(`supplier ${before.supplier?.name || before.supplierLedgerId} -> ${prepared.supplier.name}`);
+  }
   for (const [id, l] of now) {
     const o = was.get(id);
     if (!o) { changes.push(`added ${l.itemCode}: ${l.qty} at ${l.rate}`); continue; }
