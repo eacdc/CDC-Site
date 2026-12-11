@@ -1,8 +1,10 @@
 /**
  * Supplier Portal Mongo schemas (Part 3 of the build spec).
  *
- * Mongo holds only what the ERP does not have: quotes, extracted lines,
- * supplier-item identities, mappings, rate history, queue state and audit.
+ * Mongo holds only what the ERP does not have: suppliers, uploaded quote
+ * files, receiving document sets, users, sessions, audit and delivery-date
+ * snapshots. The item master and the run's readings have their own files
+ * (models/item-master.js, models/proposals.js).
  * Item masters, ledgers, stock and PO status are read live from MSSQL on every
  * request and are never cached here.
  *
@@ -19,37 +21,10 @@ import { SITES } from '../config/constants.js';
 
 const { Schema } = mongoose;
 
-/** `{site, itemId}` — the only legal way to reference an ERP item. */
-const itemRefSchema = new Schema({
-  site: { type: String, enum: SITES, required: true },
-  itemId: { type: Number, required: true },
-}, { _id: false });
-
 /** `{site, ledgerId}` — ledgers are per-database too. */
 const ledgerRefSchema = new Schema({
   site: { type: String, enum: SITES, required: true },
   ledgerId: { type: Number, required: true },
-}, { _id: false });
-
-/**
- * A spec key stands in for an ItemID where pricing is spec-driven: one film
- * quote line covers ~15 ItemIDs that differ only by width, and nearly all
- * Shring foil is one rate regardless of colour or width. Storing those per
- * item means maintaining 140 identical numbers that then drift.
- */
-const specKeySchema = new Schema({
-  kind: {
-    type: String,
-    enum: ['ITEM', 'FILM_SPEC', 'FOIL_GRADE', 'PAPER_BAND'],
-    default: 'ITEM',
-  },
-  filmType: String,     // BOPP MATTE, BOPP GLOSS, MET PET, POLYESTER GLOSS
-  micron: Number,
-  foilGrade: String,
-  quality: String,
-  gsmFrom: Number,
-  gsmTo: Number,
-  form: String,         // RBD (sheet) | RLS (reel)
 }, { _id: false });
 
 /** A stored validation result. Shape matches config/validations.js `check()`. */
@@ -406,343 +381,6 @@ export const quoteDocumentSchema = new Schema({
 quoteDocumentSchema.index({ supplierGroupId: 1, effectiveFrom: -1 });
 quoteDocumentSchema.index({ status: 1, uploadedAt: -1 });
 
-// ── 10.3 quoteLines ─────────────────────────────────────────────────────────
-
-/**
- * Raw extraction. Never edited in place — a correction supersedes the line, so
- * what the document actually said stays recoverable.
- */
-export const quoteLineSchema = new Schema({
-  quoteDocumentId: { type: Schema.Types.ObjectId, ref: 'SpQuoteDocument', required: true, index: true },
-  lineNo: { type: Number, required: true },
-
-  /** Exactly as printed. No cleaning, no inference. */
-  raw: {
-    text: String,
-    productName: String,
-    productCode: String,
-    packSize: String,
-    uom: String,
-    rate: String,
-    gstNote: String,
-    gsmFrom: String,
-    gsmTo: String,
-    productForm: String,
-    width: String,
-    micron: String,
-    /**
-     * Paper and board. A board row carries several independent facts — the
-     * mill that made it, the trade name, the grade, the shade, the bulk — and
-     * a merged cell in the source spreads them across several GSM bands.
-     * Stored apart so matching can use the grade and the band rather than
-     * string-matching a concatenated name.
-     */
-    mill: String,
-    brand: String,
-    grade: String,
-    shade: String,
-    bulk: String,
-    /**
-     * ISO brightness as printed — "84B", "90B".
-     *
-     * Part of the identity rather than a note: NR MAXIMA 84B and NR SHINE 90B
-     * are different boards at different prices, and on some quotes the
-     * brightness is the only thing that separates the blocks.
-     */
-    brightness: String,
-    /**
-     * Burst factor. Kraft only, and it is priced identity rather than a note.
-     *
-     * 16 BF and 18 BF from Madhubati are 50 paise apart; Natraj charges Rs 1.25
-     * for the same two points. Without it as a field, "18 BF 140 gsm across
-     * mills" is not a question that can be asked — the number would exist only
-     * inside a sentence nobody can filter on.
-     */
-    bf: Number,
-    /**
-     * MILL_ORDER or EX_STOCK, where the quote distinguishes them.
-     *
-     * Two prices for one board, typically 50 paise apart. Stored so both
-     * survive: without it the second row read overwrites the first, and which
-     * price the portal ends up believing is decided by read order.
-     */
-    supplyMode: String,
-    /**
-     * The plant this row named, on a document that priced several.
-     *
-     * Redundant with the document's own plant by design: it is the audit trail
-     * for the split. A Kolkata document holding a row marked AHMEDABAD is then
-     * a visible fault rather than a rate that merely looks a little low.
-     */
-    plant: String,
-
-    /**
-     * Ink, coating, press chemical, plate and consumable.
-     *
-     * Declared rather than left to `raw`'s other fields because Mongoose strips
-     * undeclared paths silently — the same way Zod stripped `plant` on the paper
-     * side, where the split filter did its work and validation then threw away
-     * the evidence it had worked from. A chemistry that vanishes on write is a
-     * row that looks complete in the review table and is invisible in every
-     * search.
-     *
-     * `chemistry` and `colour` together are the comparison key: DIC's Radicure
-     * cyan and Siegwerk's Sicura cyan are the same purchase decision, and
-     * `manufacturer` is deliberately outside the key while still being kept —
-     * without it, "who is cheapest on DIC Radicure" cannot be asked.
-     */
-    materialClass: String,
-    chemistry: String,
-    role: String,
-    colour: String,
-    /** The Pantone base number: 517, 706, 228. Ties one base across four codes. */
-    baseNumber: String,
-    finish: String,
-    coatingProperty: String,
-    chemicalFunction: String,
-    manufacturer: String,
-    /** The heading this row sat under — on a dealer's quote, the only place the
-     *  maker and the rate unit appear at all. */
-    section: String,
-    /**
-     * The pack the product is sold in, which is NOT the rate unit.
-     *
-     * "(20 LTR)" beside a per-litre rate of 220 means a 4,400 can. Read as the
-     * pricing unit it becomes 11 a litre — twenty times cheaper than the truth,
-     * and it would win every comparison it appeared in. `packSize` above holds
-     * the number; this holds what the number counts.
-     */
-    packUom: String,
-    /**
-     * What this row can be compared against, computed at write time.
-     *
-     * Stored rather than derived at search because a row whose key is null is
-     * invisible in every search, and that has to be visible in the record where
-     * a person can see it is empty. Recomputing silently on each search would
-     * hide the one failure this category can hide.
-     */
-    comparisonKey: String,
-
-    notes: String,
-  },
-
-  normalised: {
-    rate: Number,
-    uom: { type: String },
-    packQty: Number,
-    packUom: String,
-    /** rate ÷ packQty where the pack size is part of the price. */
-    ratePerBaseUom: Number,
-    conversionNote: String,
-  },
-
-  specKey: specKeySchema,
-
-  supplierItemId: { type: Schema.Types.ObjectId, ref: 'SpSupplierItem', default: null, index: true },
-  extractionConfidence: Number,
-  flags: { type: [String], default: [] },
-  checks: { type: [checkSchema], default: [] },
-
-  /** Set when a human edits an extracted line at review. */
-  supersededByLineId: { type: Schema.Types.ObjectId, ref: 'SpQuoteLine', default: null },
-  editedFromLineId: { type: Schema.Types.ObjectId, ref: 'SpQuoteLine', default: null },
-  /** Crop of the source page for this line, so every number links back. */
-  sourceCrop: { key: String, page: Number, box: [Number] },
-}, { collection: 'sp_quoteLines', timestamps: true });
-
-quoteLineSchema.index({ quoteDocumentId: 1, lineNo: 1 });
-
-// ── 10.4 supplierItems ──────────────────────────────────────────────────────
-
-/**
- * The supplier's stable catalogue identity. This is what makes month two free:
- * once a supplier product code is mapped, the next quote resolves at Tier 1
- * with no AI and no human.
- */
-export const supplierItemSchema = new Schema({
-  supplierGroupId: { type: Schema.Types.ObjectId, ref: 'SpSupplierGroup', required: true, index: true },
-  supplierProductCode: { type: String, default: null },
-  supplierProductName: { type: String, required: true },
-  /** Upper case, punctuation stripped, diacritics folded. */
-  normalisedName: { type: String, required: true, index: true },
-
-  defaultUom: String,
-  defaultPackQty: Number,
-  defaultPackUom: String,
-
-  /** From the gated online lookup. Evidence for a human, never a match signal. */
-  webDescription: { type: String, default: null },
-  webSources: { type: [String], default: [] },
-
-  firstSeenAt: Date,
-  lastSeenAt: Date,
-  seenInDocIds: [{ type: Schema.Types.ObjectId, ref: 'SpQuoteDocument' }],
-  poSightings: { type: Number, default: 0 },
-
-  /**
-   * PROVISIONAL items appeared in exactly one quote with no PO against them.
-   * They do not enter the mapping queue — one-off project items must not
-   * consume verification effort. A second sighting or any PO promotes them.
-   */
-  status: {
-    type: String,
-    enum: ['PROVISIONAL', 'ACTIVE', 'RETIRED'],
-    default: 'PROVISIONAL',
-    index: true,
-  },
-}, { collection: 'sp_supplierItems', timestamps: true });
-
-supplierItemSchema.index(
-  { supplierGroupId: 1, supplierProductCode: 1 },
-  { unique: true, partialFilterExpression: { supplierProductCode: { $type: 'string' } } },
-);
-supplierItemSchema.index({ supplierGroupId: 1, normalisedName: 1 });
-
-// ── 10.5 itemMappings ───────────────────────────────────────────────────────
-
-/**
- * Cardinality is many-to-many both ways, deliberately.
- *
- *  - Many supplier items → one CDC item. This is what enables cross-supplier
- *    comparison at all.
- *  - One supplier item → many CDC items is legitimate when EQUIVALENT: CDC's
- *    master genuinely holds duplicate ItemIDs for one product and any of them
- *    is correct.
- *  - One supplier item → many CDC items as DISTINCT_CANDIDATE is ambiguity,
- *    and goes to the queue.
- *
- * A human's answer binds the supplier item permanently, not just this month's
- * quote.
- */
-export const itemMappingSchema = new Schema({
-  supplierItemId: { type: Schema.Types.ObjectId, ref: 'SpSupplierItem', required: true, index: true },
-  itemRef: { type: itemRefSchema, required: true },
-
-  relation: {
-    type: String,
-    enum: ['EXACT', 'EQUIVALENT', 'DISTINCT_CANDIDATE'],
-    required: true,
-  },
-  confidence: Number,
-  method: {
-    type: String,
-    enum: ['PRODUCT_CODE', 'BILL_HISTORY', 'RATE_ANCHOR', 'SPEC_TUPLE', 'NAME_SIMILARITY', 'LLM', 'HUMAN'],
-    required: true,
-  },
-  evidence: {
-    matchedOn: String,
-    lastPaidRate: Number,
-    quoteRate: Number,
-    deltaPct: Number,
-    rationale: String,
-    notes: String,
-  },
-
-  verifiedBy: String,
-  verifiedAt: Date,
-  isActive: { type: Boolean, default: true, index: true },
-  supersededBy: { type: Schema.Types.ObjectId, ref: 'SpItemMapping', default: null },
-}, { collection: 'sp_itemMappings', timestamps: true });
-
-itemMappingSchema.index({ supplierItemId: 1, isActive: 1 });
-itemMappingSchema.index({ 'itemRef.site': 1, 'itemRef.itemId': 1, isActive: 1 });
-
-// ── 10.6 rateHistory ────────────────────────────────────────────────────────
-
-/**
- * Denormalised, append-only, query-optimised.
- *
- * `plant` holds ONE plant. A document covering both writes two rows per line,
- * with different rates — NR Agarwal quotes Kolkata and Ahmedabad roughly
- * ₹4,000/MT apart for the same grade.
- *
- * Absence is meaningful: no row for a plant means this supplier has not quoted
- * this item there. It does not mean the other plant's rate applies, and
- * nothing in this application may fall back across plants.
- */
-export const rateHistorySchema = new Schema({
-  quoteLineId: { type: Schema.Types.ObjectId, ref: 'SpQuoteLine', required: true },
-  quoteDocumentId: { type: Schema.Types.ObjectId, ref: 'SpQuoteDocument', required: true, index: true },
-
-  supplierGroupId: { type: Schema.Types.ObjectId, ref: 'SpSupplierGroup', required: true, index: true },
-  supplierItemId: { type: Schema.Types.ObjectId, ref: 'SpSupplierItem', index: true },
-
-  /** Null when the rate is spec-level, or when the line is not yet mapped. */
-  itemRef: { type: itemRefSchema, default: null },
-  specKey: specKeySchema,
-
-  rate: { type: Number, required: true },
-  uom: String,
-  ratePerBaseUom: Number,
-
-  plant: { type: String, enum: ['KOLKATA', 'AHMEDABAD'], required: true },
-  cdcEntityScope: { type: String, enum: ['PAPER', 'PACKAGING', 'ALL'], default: 'ALL' },
-
-  effectiveFrom: { type: Date, required: true },
-  effectiveTo: Date,
-  quoteStrength: { type: String, enum: ['FIRM', 'SOFT'], default: 'FIRM' },
-
-  /** Derived rather than quoted — e.g. a sheet rate from a stated reel premium. */
-  isDerived: { type: Boolean, default: false },
-  derivationNote: String,
-
-  /** Exactly one true per (supplierItem | specKey, plant). */
-  isCurrent: { type: Boolean, default: true },
-}, { collection: 'sp_rateHistory', timestamps: { createdAt: true, updatedAt: false } });
-
-rateHistorySchema.index({ 'itemRef.site': 1, 'itemRef.itemId': 1, isCurrent: 1 });
-rateHistorySchema.index({ supplierGroupId: 1, plant: 1, isCurrent: 1 });
-rateHistorySchema.index({ 'specKey.filmType': 1, 'specKey.micron': 1, plant: 1, isCurrent: 1 });
-rateHistorySchema.index({ 'specKey.foilGrade': 1, supplierGroupId: 1, plant: 1, isCurrent: 1 });
-rateHistorySchema.index({ effectiveTo: 1 });
-rateHistorySchema.index({ supplierItemId: 1, plant: 1, isCurrent: 1 });
-
-// ── 10.7 mappingQueue ───────────────────────────────────────────────────────
-
-export const mappingQueueSchema = new Schema({
-  supplierItemId: { type: Schema.Types.ObjectId, ref: 'SpSupplierItem', required: true, index: true },
-  quoteLineId: { type: Schema.Types.ObjectId, ref: 'SpQuoteLine', required: true },
-
-  reason: {
-    type: String,
-    enum: ['NO_CANDIDATE', 'AMBIGUOUS', 'LOW_CONFIDENCE', 'UOM_UNRESOLVED',
-           'RATE_OUT_OF_BAND', 'NEW_ITEM_BETTER_MATCH'],
-    required: true,
-  },
-  site: { type: String, enum: SITES, required: true },
-
-  candidates: [{
-    _id: false,
-    itemId: Number,
-    itemName: String,
-    itemCode: String,
-    subGroupName: String,
-    lastPaidRate: Number,
-    lastSupplier: String,
-    purchaseCount: Number,
-    score: Number,
-    rationale: String,
-  }],
-
-  /** Annual spend on the candidates — the queue is worked highest-value first. */
-  priority: { type: Number, default: 0, index: true },
-
-  status: {
-    type: String,
-    enum: ['OPEN', 'RESOLVED', 'NO_CDC_ITEM', 'DEFERRED'],
-    default: 'OPEN',
-    index: true,
-  },
-  /** ItemID within `site`. Null for NO_CDC_ITEM. */
-  resolvedTo: { type: Number, default: null },
-  resolvedBy: String,
-  resolvedAt: Date,
-  note: String,
-}, { collection: 'sp_mappingQueue', timestamps: true });
-
-mappingQueueSchema.index({ status: 1, priority: -1 });
-mappingQueueSchema.index({ site: 1, status: 1 });
-
 // ── 10.8 documentSets (M5) ──────────────────────────────────────────────────
 
 const capturedPageSchema = new Schema({
@@ -999,13 +637,6 @@ documentSetSchema.index(
 
 // ── 10.9 supporting collections ─────────────────────────────────────────────
 
-export const uomNormalisationSchema = new Schema({
-  raw: { type: String, required: true, unique: true, uppercase: true, trim: true },
-  canonical: { type: String, default: null },  // null = ambiguous, needs a human
-  factor: { type: Number, default: 1 },
-  isAmbiguous: { type: Boolean, default: false },
-}, { collection: 'sp_uomNormalisation', timestamps: true });
-
 /**
  * Every ERP write, mapping decision and override, with before/after. This is
  * the only record of why a number in the ERP looks the way it does.
@@ -1025,7 +656,7 @@ export const auditLogSchema = new Schema({
 auditLogSchema.index({ createdAt: -1 });
 auditLogSchema.index({ entity: 1, entityId: 1, createdAt: -1 });
 
-/** Internal users. Supplier logins live in a separate collection, never mixed. */
+/** Internal users. */
 export const userSchema = new Schema({
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
   passwordHash: { type: String, required: true },
@@ -1050,20 +681,6 @@ export const userSchema = new Schema({
   lastLoginAt: Date,
 }, { collection: 'sp_users', timestamps: true });
 
-/**
- * Supplier logins (M7). A separate identity space from internal users — the
- * two collections are never joined, and every supplier query is scoped by
- * supplierGroupId at the data layer rather than in a controller.
- */
-export const supplierUserSchema = new Schema({
-  email: { type: String, required: true, unique: true, lowercase: true, trim: true },
-  passwordHash: { type: String, required: true },
-  supplierGroupId: { type: Schema.Types.ObjectId, ref: 'SpSupplierGroup', required: true, index: true },
-  displayName: String,
-  isActive: { type: Boolean, default: true },
-  lastLoginAt: Date,
-}, { collection: 'sp_supplierUsers', timestamps: true });
-
 export const sessionSchema = new Schema({
   token: { type: String, required: true, unique: true },
   principalType: { type: String, enum: ['USER', 'SUPPLIER_USER'], required: true },
@@ -1081,19 +698,6 @@ export const sessionSchema = new Schema({
 }, { collection: 'sp_sessions', timestamps: true });
 
 sessionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
-
-/**
- * Per-item override of the brand-vs-spec ranking default. Sub-group defaults
- * live in config; this collection holds only the corrections.
- */
-export const itemClassificationSchema = new Schema({
-  itemRef: { type: itemRefSchema, required: true },
-  rankingMode: { type: String, enum: ['BRAND', 'SPEC'], required: true },
-  setBy: String,
-  note: String,
-}, { collection: 'sp_itemClassification', timestamps: true });
-
-itemClassificationSchema.index({ 'itemRef.site': 1, 'itemRef.itemId': 1 }, { unique: true });
 
 /**
  * Daily snapshot of `ExpectedDeliveryDate` on open PO lines.
@@ -1119,98 +723,12 @@ export const deliveryDateSnapshotSchema = new Schema({
 deliveryDateSnapshotSchema.index({ site: 1, transactionDetailId: 1, snapshotDate: 1 }, { unique: true });
 deliveryDateSnapshotSchema.index({ site: 1, snapshotDate: -1 });
 
-/**
- * What a brand turns out to be, learned from one answer.
- *
- * Sudarshan's virgin board list runs to ~28 products and states the paper type
- * of none of them. Answering that once per brand is a conversation; answering
- * it every month is a chore nobody sustains. This is what makes the second
- * month free.
- *
- * Scoped to the supplier by default. "DO" means one thing on AKT's note and
- * could mean another elsewhere, so promoting a rule to global — `scope:
- * 'GLOBAL'`, `supplierGroupId: null` — should be a deliberate second act rather
- * than a side effect of answering a question.
- */
-export const paperBrandRuleSchema = new Schema({
-  /** The product or brand as printed. Matched whole-word, case-insensitively. */
-  brand: { type: String, required: true, trim: true },
-  paperType: { type: String, required: true },
-  scope: { type: String, enum: ['SUPPLIER', 'GLOBAL'], default: 'SUPPLIER' },
-  supplierGroupId: { type: Schema.Types.ObjectId, ref: 'SpSupplierGroup', default: null, index: true },
-
-  /** Where it came from, so a wrong rule can be traced to the answer that made it. */
-  learnedFrom: { type: Schema.Types.ObjectId, ref: 'SpQuoteDocument', default: null },
-  learnedBy: String,
-}, { collection: 'sp_paperBrandRules', timestamps: true });
-
-// One ruling per brand per scope. A second answer updates rather than stacks,
-// so a correction actually corrects instead of racing the original.
-paperBrandRuleSchema.index({ brand: 1, supplierGroupId: 1 }, { unique: true });
-
-/**
- * What CDC has settled about an ink, coating or chemical term.
- *
- * The ink equivalent of `paperBrandRuleSchema`, and deliberately wider: a paper
- * rule always answers the same question ("what type is this?"), while an ink
- * question can be about any of five fields. So the field being answered is
- * stored alongside the answer.
- *
- * `value` may be the sentinel NOT_MEANINGFUL. "RL" trails a dozen Siegwerk rows
- * and means nothing about the product — and unless that verdict is stored like
- * any other, the same question arrives with every monthly list.
- *
- * `source` separates what a person said from what a search proposed. A rule
- * learned from research is still confirmed by a person before it is written,
- * but if one turns out wrong, knowing which ones came from the internet is the
- * difference between fixing one and re-checking all of them.
- */
-export const inkTermRuleSchema = new Schema({
-  /** The family, product or term as printed. Matched whole-word, case-insensitively. */
-  subject: { type: String, required: true, trim: true },
-  /** Which line field this answers: materialClass, chemistry, colour, finish, chemicalFunction. */
-  field: { type: String, default: null },
-  value: { type: String, required: true },
-  /** The question kind that produced it, kept so the rule can be shown as it was asked. */
-  kind: { type: String, default: null },
-
-  scope: { type: String, enum: ['SUPPLIER', 'GLOBAL'], default: 'SUPPLIER' },
-  supplierGroupId: { type: Schema.Types.ObjectId, ref: 'SpSupplierGroup', default: null, index: true },
-
-  source: { type: String, enum: ['PERSON', 'RESEARCH'], default: 'PERSON' },
-  /** The evidence, where a search proposed it and a person accepted. */
-  sourceNote: { type: String, default: null },
-
-  /** Where it came from, so a wrong rule can be traced to the answer that made it. */
-  learnedFrom: { type: Schema.Types.ObjectId, ref: 'SpQuoteDocument', default: null },
-  learnedBy: String,
-}, { collection: 'sp_inkTermRules', timestamps: true });
-
-/*
-  One ruling per subject per field per scope. A second answer updates rather
-  than stacks, so a correction actually corrects instead of racing the original.
-
-  The field is part of the key because one subject can carry several answers:
-  "SICURA" is both an INK and UV, and those are two rules, not a conflict.
-*/
-inkTermRuleSchema.index({ subject: 1, field: 1, supplierGroupId: 1 }, { unique: true });
-
 export const SCHEMAS = {
-  SpPaperBrandRule: paperBrandRuleSchema,
-  SpInkTermRule: inkTermRuleSchema,
   SpSupplierGroup: supplierGroupSchema,
   SpQuoteDocument: quoteDocumentSchema,
-  SpQuoteLine: quoteLineSchema,
-  SpSupplierItem: supplierItemSchema,
-  SpItemMapping: itemMappingSchema,
-  SpRateHistory: rateHistorySchema,
-  SpMappingQueue: mappingQueueSchema,
   SpDocumentSet: documentSetSchema,
-  SpUomNormalisation: uomNormalisationSchema,
   SpAuditLog: auditLogSchema,
   SpUser: userSchema,
-  SpSupplierUser: supplierUserSchema,
   SpSession: sessionSchema,
-  SpItemClassification: itemClassificationSchema,
   SpDeliveryDateSnapshot: deliveryDateSnapshotSchema,
 };

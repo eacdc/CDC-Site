@@ -17,7 +17,7 @@ import {
 } from '../db/mongo.js';
 import { decideProposal, currentProposals, lineKey } from '../models/proposals.js';
 import { SITES, PLANTS } from '../config/constants.js';
-import { sha256Of } from './quotes.js';
+import { sha256Of } from './quote-files.js';
 import { getItem, getItems, paperItemsInGsmRange } from './erp-items.js';
 import {
   PAPER_GROUP_IDS, cleanBand, itemInBand, itemInBandRule, bandLabel, bandChoices,
