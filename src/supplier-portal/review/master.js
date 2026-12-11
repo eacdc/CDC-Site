@@ -14,7 +14,8 @@
 const M_FORMS = ['Not stated', 'Reel', 'Sheet'];
 const M_SUPPLY = ['Not stated', 'Mill order', 'Ex-stock'];
 const M_PLANTS = [['KOL', 'Kolkata'], ['AHM', 'Ahmedabad'], ['NOT_STATED', 'Not stated']];
-const M_MATCH = { KNOWN: 'Known', SUGGESTED: 'Suggested', NEW: 'New' };
+const M_MATCH = { KNOWN: 'Known', SUGGESTED: 'Suggested', NEW: 'New', QUESTION: 'Question' };
+const M_CHIP = { KNOWN: 'APPROVED', SUGGESTED: 'PENDING', NEW: 'UNAPPROVED', QUESTION: 'REJECTED' };
 
 let mCats = null; // [{ group, category, sub, products }]
 let mNames = null; // { manufacturers, products }
@@ -95,16 +96,20 @@ function renderMasterQuote() {
       <button type="button" class="ghost" id="mBack">← All quotes</button>
       <a href="${esc(quote.fileUrl)}" target="_blank" rel="noopener">Open the file</a>
     </div>
-    <div><h2>${esc(quote.supplier?.name || 'Supplier not named')}</h2>
-      <span class="muted">${esc(quote.fileName || '')} · ${lines.length} lines, ${lines.length - open.length} in the master</span></div>
+    <div class="up-actions"><div><h2>${esc(quote.supplier?.name || 'Supplier not named')}</h2>
+      <span class="muted">${esc(quote.fileName || '')} · ${lines.length} lines, ${lines.length - open.length} in the master</span>
+      ${correctedChip(quote)}</div>
+      ${hasRole('APPROVER') ? '<button type="button" id="mSup">Change supplier</button>' : ''}</div>
+    ${!quote.supplier?.name && open.length ? '<p class="muted">The quote does not name its supplier. Set it before adding lines, so their rates carry it.</p>' : ''}
     ${open.length && may() ? `<div class="m-dates">
       <label class="up-field"><span class="up-label">Quote date</span><input type="date" id="mQd" value="${esc(qd)}"></label>
-      <label class="up-field"><span class="up-label">Valid till <small>if the quote says</small></span><input type="date" id="mVt"></label>
+      <label class="up-field"><span class="up-label">Valid till <small>${quote.validTill ? `quote says “${esc(quote.validTill)}”` : 'if the quote says'}</small></span><input type="date" id="mVt" value="${esc(quote.validTillDate ? String(quote.validTillDate).slice(0, 10) : '')}"></label>
     </div>` : ''}
     <div class="m-lines">${lines.map((l, i) => (l.inMaster ? savedLine(l) : openLine(l, i))).join('')}</div>
     ${open.length && may() ? `<div class="up-actions m-save"><span class="muted" id="mHint"></span><button type="button" class="primary" id="mSave">Add ticked lines to the master</button></div>`
     : (open.length ? '<p class="muted">Adding lines needs the BUYER or APPROVER role.</p>' : '')}`;
   $('mBack').onclick = closeMasterQuote;
+  if ($('mSup')) $('mSup').onclick = () => openSupplierFix(quote, { onDone: () => openMasterQuote(quote._id) });
   one.querySelectorAll('.m-line[data-i]').forEach(wireLine);
   if ($('mSave')) $('mSave').onclick = saveMaster;
   hint();
@@ -122,39 +127,43 @@ function savedLine(l) {
 function openLine(l, i) {
   const m = l.match || { status: 'NEW', candidates: [] };
   const p = m.product;
+  const np = m.status === 'NEW' ? m.newProduct : null; // the run's proposed new product
   const line = l.line || {};
   const rate = l.rate?.rate ?? (Number.isFinite(Number(line.rateText)) ? Number(line.rateText) : '');
   const uom = (l.rate?.uom || line.uom || '').toUpperCase();
   const plant = l.site || site;
-  const form = /\bREEL\b/i.test(`${line.productName} ${line.notes}`) ? 'Reel' : /\bSHEET\b/i.test(`${line.productName} ${line.notes}`) ? 'Sheet' : 'Not stated';
+  const text = `${line.productName} ${line.notes}`;
+  const form = line.form || (/\bREEL\b/i.test(text) ? 'Reel' : /\bSHEET\b/i.test(text) ? 'Sheet' : 'Not stated');
+  const supply = line.supply || 'Not stated';
   const choices = [...(p ? [p] : []), ...m.candidates.filter((c) => !p || c._id !== p._id)];
+  const npCat = np ? mCats.findIndex((c) => c.group === np.group && c.category === np.category && (c.sub || '') === (np.sub || '')) : -1;
   const ro = may() ? '' : ' disabled';
   return `<article class="m-line" data-i="${i}">
     <div class="m-head">
-      <label class="m-tick"><input type="checkbox" data-f="on"${p ? ' checked' : ''}${ro} aria-label="Add this line"></label>
-      <span class="chip ${m.status === 'KNOWN' ? 'APPROVED' : m.status === 'SUGGESTED' ? 'PENDING' : 'UNAPPROVED'}">${M_MATCH[m.status]}</span>
+      <label class="m-tick"><input type="checkbox" data-f="on"${p || np ? ' checked' : ''}${ro} aria-label="Add this line"></label>
+      <span class="chip ${M_CHIP[m.status] || 'UNAPPROVED'}">${M_MATCH[m.status] || m.status}</span>
       <strong>${esc(line.productName || '')}</strong>
       <span class="muted">${esc(line.rateText || '')}</span>
     </div>
     ${line.notes ? `<div class="muted m-notes">${esc(line.notes)}</div>` : ''}
-    <div class="m-why muted">${esc(m.why || '')}</div>
+    <div class="m-why ${m.status === 'QUESTION' ? '' : 'muted'}">${m.by === 'run' ? '<strong>Run:</strong> ' : ''}${esc(m.why || '')}</div>
     <label class="up-field"><span class="up-label">Product</span>
       <select data-f="product"${ro}>
-        ${p ? '' : opt('', 'Choose a product…', true)}
+        ${p || np ? '' : opt('', 'Choose a product…', true)}
         ${choices.map((c, k) => opt(c._id, prodLabel(c), p && k === 0)).join('')}
         <option value="__other">Another product from the master…</option>
-        <option value="__new">A new product…</option>
+        <option value="__new"${np ? ' selected' : ''}>A new product…</option>
       </select></label>
     <div data-other hidden><input list="mProducts" data-f="otherName" placeholder="Type to search the master" aria-label="Product from the master"></div>
-    <div class="m-new" data-new hidden>
-      <input data-f="genericName" placeholder="Product name, e.g. ITC CYBER XL PAC" aria-label="Product name" value="${esc((line.productName || '').toUpperCase())}">
-      <input list="mMakers" data-f="manufacturer" placeholder="Manufacturer" aria-label="Manufacturer" value="${esc(line.brand || '')}">
-      <select data-f="cat" aria-label="Category">${opt('', 'Category…', true)}${mCats.map((c, k) => opt(k, catLabel(c))).join('')}</select>
+    <div class="m-new" data-new${np ? '' : ' hidden'}>
+      <input data-f="genericName" placeholder="Product name, e.g. ITC CYBER XL PAC" aria-label="Product name" value="${esc(np?.genericName || (line.productName || '').toUpperCase())}">
+      <input list="mMakers" data-f="manufacturer" placeholder="Manufacturer" aria-label="Manufacturer" value="${esc(np?.manufacturer || line.brand || '')}">
+      <select data-f="cat" aria-label="Category">${opt('', 'Category…', npCat < 0)}${mCats.map((c, k) => opt(k, catLabel(c), k === npCat)).join('')}</select>
     </div>
     <div class="m-cat muted" data-cat>${p ? esc(catLabel(p)) : ''}</div>
     <div class="m-grid">
       <label>Reel/Sheet<select data-f="form"${ro}>${M_FORMS.map((f) => opt(f, f, f === form)).join('')}</select></label>
-      <label>Supply<select data-f="supply"${ro}>${M_SUPPLY.map((f) => opt(f, f, f === 'Not stated')).join('')}</select></label>
+      <label>Supply<select data-f="supply"${ro}>${M_SUPPLY.map((f) => opt(f, f, f === supply)).join('')}</select></label>
       <label>GSM from<input type="number" inputmode="numeric" data-f="gsmFrom" value="${esc(line.gsmFrom ?? '')}"${ro}></label>
       <label>GSM to<input type="number" inputmode="numeric" data-f="gsmTo" value="${esc(line.gsmTo ?? line.gsmFrom ?? '')}"${ro}></label>
       <label>Unit<input data-f="uom" value="${esc(uom)}" placeholder="KG"${ro}></label>

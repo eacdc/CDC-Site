@@ -14,7 +14,7 @@ import {
   ensureSupplierPortalReady, AutoQuote, MappingProposal, MasterCategory, MasterProduct, MasterRate, withSuppliers,
 } from '../db/mongo.js';
 import { currentProposals } from '../models/proposals.js';
-import { nameKey, perKg, FORMS, SUPPLY } from '../models/item-master.js';
+import { nameKey, perKg, currentRates, FORMS, SUPPLY } from '../models/item-master.js';
 import { viewUrl } from '../../lib/r2-storage.js';
 
 function fail(status, message) {
@@ -87,9 +87,9 @@ export async function loadMatcher() {
   await ensureSupplierPortalReady();
   const [products, rates] = await Promise.all([
     MasterProduct.find({}).lean(),
-    MasterRate.find({}).select('productId supplier supplierItemKey').lean(),
+    MasterRate.find({}).select('productId supplier supplierItemKey replaces withdrawn').lean(),
   ]);
-  return buildMatcher(products, rates);
+  return buildMatcher(products, currentRates(rates));
 }
 
 /**
@@ -102,12 +102,12 @@ export async function masterSnapshot() {
   const [categories, products, rates] = await Promise.all([
     MasterCategory.find({}).sort({ group: 1, category: 1, sub: 1 }).lean(),
     MasterProduct.find({}).lean(),
-    MasterRate.find({}).select('productId supplier supplierItemKey').lean(),
+    MasterRate.find({}).select('productId supplier supplierItemKey replaces withdrawn').lean(),
   ]);
   return {
     categories: categories.map((c) => ({ group: c.group, category: c.category, sub: c.sub || '' })),
     products: products.map((p) => ({ ...brief(p), key: p.key })),
-    rates: rates.map((r) => ({ productId: r.productId, supplier: r.supplier, supplierItemKey: r.supplierItemKey })),
+    rates: currentRates(rates).map((r) => ({ productId: r.productId, supplier: r.supplier, supplierItemKey: r.supplierItemKey })),
   };
 }
 
@@ -222,9 +222,12 @@ export async function quoteForMaster(id) {
   ]);
   const lines = (await withSuppliers(currentProposals(proposals)))
     .sort((a, b) => (a.lineNo ?? 1e9) - (b.lineNo ?? 1e9));
-  const savedBy = new Map(saved.map((r) => [r.lineNo, r]));
+  const savedBy = new Map(currentRates(saved).filter((r) => r.lineNo != null).map((r) => [r.lineNo, r]));
   return {
-    quote: { ...quote, fileUrl: await viewUrl(quote.fileKey, 3600), quoteDate: quoteDate(quote.documentDate) },
+    quote: {
+      ...quote, fileUrl: await viewUrl(quote.fileKey, 3600),
+      quoteDate: quoteDate(quote.documentDate), validTillDate: quoteDate(quote.validTill),
+    },
     lines: lines.map((p) => {
       const inMaster = savedBy.get(p.lineNo) || null;
       return {
@@ -234,10 +237,30 @@ export async function quoteForMaster(id) {
         rate: p.rate,
         site: p.site,
         inMaster: inMaster && { ...inMaster, product: brief(matcher.byId.get(String(inMaster.productId))) },
-        match: inMaster ? null : classifyLine(matcher, { supplier: p.supplier?.name || quote.supplier?.name, productName: p.line?.productName }),
+        match: inMaster ? null : lineMatch(matcher, p, quote),
       };
     }),
   };
+}
+
+/**
+ * What a line is in the master: the run's proposal when it made one (checked
+ * against the master as it is now), else the matcher's. The matcher's closest
+ * products are offered either way.
+ */
+export function lineMatch(matcher, p, quote) {
+  const live = classifyLine(matcher, { supplier: p.supplier?.name || quote.supplier?.name, productName: p.line?.productName });
+  const m = p.master;
+  if (!m) return live;
+  const named = m.productId ? matcher.byId.get(String(m.productId)) : null;
+  const candidates = [...(named ? [{ ...brief(named), score: 1 }] : []), ...live.candidates.filter((c) => String(c._id) !== String(m.productId))];
+  if ((m.status === 'KNOWN' || m.status === 'SUGGESTED') && named) {
+    return { status: m.status, product: brief(named), candidates, why: m.rationale || live.why, by: 'run', confidence: m.confidence ?? null };
+  }
+  if (m.status === 'NEW' && m.newProduct) {
+    return { status: 'NEW', product: null, newProduct: m.newProduct, candidates, why: m.rationale || 'The run proposes a new product.', by: 'run', confidence: m.confidence ?? null };
+  }
+  return { status: 'QUESTION', product: null, candidates, why: m.question || m.rationale || live.why, by: 'run' };
 }
 
 /* ---------- Saving lines to the master ---------- */
@@ -342,6 +365,69 @@ async function productFor(np, actor) {
   const key = nameKey(clean.genericName);
   const same = await MasterProduct.findOne({ key, manufacturer: clean.manufacturer, group: clean.group, category: clean.category, sub: clean.sub }).lean();
   return same || MasterProduct.create({ ...clean, key, addedBy: actor });
+}
+
+/* ---------- Correcting a rate ---------- */
+
+const Correction = z.object({
+  productId: z.string().regex(/^[0-9a-f]{24}$/).nullish(),
+  newProduct: NewProduct.nullish(),
+  form: z.enum(FORMS).optional(),
+  supply: z.enum(SUPPLY).optional(),
+  gsmFrom: z.number().positive().nullish(),
+  gsmTo: z.number().positive().nullish(),
+  uom: z.string().trim().max(20).nullish(),
+  rate: z.number().positive().nullish(),
+  plant: z.enum(['KOL', 'AHM', 'NOT_STATED']).optional(),
+  quoteDate: z.string().nullish(),
+  validTill: z.string().nullish(),
+  withdraw: z.boolean().default(false),
+  note: z.string().trim().min(3, 'Say why the rate is being corrected.').max(500),
+}).refine((c) => !(c.productId && c.newProduct), 'Pick a product or name a new one, not both.');
+
+/**
+ * An approver's correction: a new record that replaces the rate, which stays
+ * as it was. Fields not sent keep the old rate's values. With `withdraw`, the
+ * rate leaves search altogether. A rate already replaced is refused, so two
+ * approvers cannot correct the same rate twice over each other.
+ */
+export async function replaceRate(rateId, input, actor) {
+  await ensureSupplierPortalReady();
+  const c = parse(Correction, input);
+  const old = await MasterRate.findById(rateId).lean();
+  if (!old) throw fail(404, 'Rate not found.');
+  if (old.withdrawn) throw fail(409, 'This rate was withdrawn.');
+  if (await MasterRate.exists({ replaces: old._id })) throw fail(409, 'This rate was already corrected; correct the newer one.');
+  if (c.newProduct && !(await allowed()).has(triple(c.newProduct))) {
+    throw fail(400, `"${[c.newProduct.group, c.newProduct.category, c.newProduct.sub].filter(Boolean).join(' > ')}" is not a category.`);
+  }
+  if (c.productId && !(await MasterProduct.exists({ _id: c.productId }))) throw fail(400, 'That product is not in the master.');
+
+  const pick = (k) => (c[k] !== undefined ? c[k] : old[k]);
+  const productId = c.newProduct ? (await productFor(c.newProduct, actor))._id : (c.productId || old.productId);
+  const uom = pick('uom') ? String(pick('uom')).toUpperCase() : null;
+  const rate = pick('rate') ?? null;
+  const gsmFrom = pick('gsmFrom') ?? null;
+  const gsmTo = pick('gsmTo') ?? null;
+  if (gsmFrom && gsmTo && gsmTo < gsmFrom) throw fail(400, 'GSM to is below GSM from.');
+  const { _id, createdAt, updatedAt, __v, ...keep } = old;
+  return MasterRate.create({
+    ...keep,
+    productId,
+    form: pick('form'),
+    supply: pick('supply'),
+    gsmFrom, gsmTo,
+    gsmText: gsmFrom == null ? old.gsmText : `${gsmFrom}${gsmTo == null ? '+' : gsmTo !== gsmFrom ? `-${gsmTo}` : ''}`,
+    uom, rate, ratePerKg: perKg(rate, uom),
+    plant: pick('plant'),
+    quoteDate: c.quoteDate !== undefined ? isoDate(c.quoteDate) : old.quoteDate,
+    validTill: c.validTill !== undefined ? isoDate(c.validTill) : old.validTill,
+    source: 'CORRECTION',
+    replaces: old._id,
+    withdrawn: c.withdraw,
+    note: c.note,
+    addedBy: actor,
+  });
 }
 
 /** Names already in use, for the pickers: manufacturers and products. */

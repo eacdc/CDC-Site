@@ -16,8 +16,9 @@
  * filters in memory.
  */
 
-import { ensureSupplierPortalReady, MasterProduct, MasterRate } from '../db/mongo.js';
-import { nameKey } from '../models/item-master.js';
+import { ensureSupplierPortalReady, MasterProduct, MasterRate, SupplierCorrection } from '../db/mongo.js';
+import { nameKey, currentRates } from '../models/item-master.js';
+import { latestCorrections } from '../models/proposals.js';
 
 /** Words that say nothing about the item ("bulk not specified" means: any bulk). */
 const STOP = new Set(['FOR', 'THE', 'AND', 'OF', 'IN', 'WITH', 'A', 'AN', 'ANY', 'ALL', 'RATE', 'RATES', 'PRICE', 'PRICES',
@@ -151,6 +152,7 @@ export function searchRates(products, rates, p = {}) {
     validTill: r.validTill,
     expired: Boolean(r.validTill && new Date(r.validTill).getTime() < now),
     sourceFile: r.sourceFile || null,
+    corrected: r.source === 'CORRECTION' ? { by: r.addedBy, at: r.createdAt, note: r.note || null } : null,
   }));
   // Per KG first (comparable), then other priced rates, then rates with no number.
   const sortKey = (x) => (x.ratePerKg != null ? [0, x.ratePerKg] : x.rate != null ? [1, x.rate] : [2, 0]);
@@ -174,9 +176,20 @@ export function searchRates(products, rates, p = {}) {
   };
 }
 
-/** The search over the live master. */
+/**
+ * The search over the live master: the rates that stand (no replaced or
+ * withdrawn one), each under the supplier its quote now names - an
+ * approver's supplier correction on the quote counts.
+ */
 export async function searchMaster(params) {
   await ensureSupplierPortalReady();
-  const [products, rates] = await Promise.all([MasterProduct.find({}).lean(), MasterRate.find({}).lean()]);
+  const [products, all, corrections] = await Promise.all([
+    MasterProduct.find({}).lean(), MasterRate.find({}).lean(), SupplierCorrection.find({}).lean(),
+  ]);
+  const latest = latestCorrections(corrections);
+  const rates = currentRates(all).map((r) => {
+    const c = r.autoQuoteId && latest.get(String(r.autoQuoteId));
+    return c ? { ...r, supplier: c.supplier.name } : r;
+  });
   return searchRates(products, rates, params);
 }

@@ -12,6 +12,7 @@
 
 const S_PLANT = { KOL: 'Kolkata', AHM: 'Ahmedabad', NOT_STATED: 'Not stated' };
 let sSeq = 0;
+let sRows = []; // the rows on screen, for a correction
 let sTimer = null;
 
 async function searchTab() {
@@ -76,7 +77,9 @@ async function runSearch() {
   try {
     const r = await api(`/master/search?${qs}`);
     if (mine !== sSeq || !out.isConnected) return;
+    sRows = r.rows;
     out.innerHTML = understood(r.understood) + summary(r.summary) + results(r.rows);
+    out.querySelectorAll('[data-fix]').forEach((b) => { b.onclick = () => correctRate(sRows[Number(b.dataset.fix)]); });
   } catch (err) { if (mine === sSeq) out.innerHTML = `<p class="muted">${esc(err.message)}</p>`; }
 }
 
@@ -117,17 +120,83 @@ const cell = (label, html, empty = false, cls = '') => `<td class="${cls}${empty
 function results(rows) {
   if (!rows.length) return '';
   return `<div class="dt-wrap"><table class="dt s-table"><thead><tr>
-      <th>Product</th><th>Supplier</th><th>GSM</th><th>Reel/Sheet</th><th class="num">Rate</th><th class="num">₹/KG</th><th>Plant</th><th>Quoted</th>
+      <th>Product</th><th>Supplier</th><th>GSM</th><th>Reel/Sheet</th><th class="num">Rate</th><th class="num">₹/KG</th><th>Plant</th><th>Quoted</th>${hasRole('APPROVER') ? '<th></th>' : ''}
     </tr></thead><tbody>
-    ${rows.map((r) => `<tr>
+    ${rows.map((r, i) => `<tr>
       <td class="s-prod"><strong>${esc(r.product.genericName)}</strong><small>${esc(r.product.manufacturer)} · ${esc([r.product.category, r.product.sub].filter(Boolean).join(' › '))}</small></td>
-      <td class="s-sup"><span>${esc(r.supplier)}</span><small title="${esc(r.description || '')}">as “${esc(r.supplierItemName)}”</small></td>
+      <td class="s-sup"><span>${esc(r.supplier)}</span><small title="${esc(r.description || '')}">as “${esc(r.supplierItemName)}”</small>${r.corrected ? `<small title="${esc(r.corrected.note || '')}">corrected by ${esc(r.corrected.by)}</small>` : ''}</td>
       ${cell('GSM', gsmCell(r), r.gsmFrom == null && !r.gsmUnknown && !r.gsmText)}
       ${cell('Reel/Sheet', `${esc(r.form === 'Not stated' ? '—' : r.form)}${r.supply && r.supply !== 'Not stated' ? `<small>${esc(r.supply)}</small>` : ''}`, r.form === 'Not stated' && (!r.supply || r.supply === 'Not stated'))}
       ${cell('Rate', r.rate != null ? `₹${fmt(r.rate)}${r.uom ? `<small>/${esc(r.uom)}</small>` : ''}` : `<small>${esc(r.rateText || 'no rate')}</small>`, false, 'num')}
       ${cell('₹/KG', `<strong>${r.ratePerKg != null ? `₹${fmt(r.ratePerKg)}` : '—'}</strong>`, r.ratePerKg == null, 'num s-kg')}
       ${cell('Plant', esc(S_PLANT[r.plant] || r.plant))}
       ${cell('Quoted', `${sDay(r.quoteDate)}${r.expired ? ' <span class="chip REJECTED">expired</span>' : r.validTill ? `<small>till ${sDay(r.validTill)}</small>` : ''}<small class="s-file" title="${esc(r.sourceFile || '')}">${esc(r.sourceFile || '')}</small>`)}
+      ${hasRole('APPROVER') ? `<td class="s-act"><button type="button" class="ghost" data-fix="${i}">Correct</button></td>` : ''}
     </tr>`).join('')}
     </tbody></table></div>`;
+}
+
+/* ---------- An approver's correction ---------- */
+
+const dayValue = (d) => (d ? String(d).slice(0, 10) : '');
+
+/** Replace a wrong rate, or withdraw it. The old rate stays in the history. */
+function correctRate(r) {
+  const body = $('supDlgBody');
+  const sel = (id, list, cur) => `<select id="${id}">${list.map(([v, t]) => opt(v, t, v === cur)).join('')}</select>`;
+  body.innerHTML = `<h3>Correct this rate</h3>
+    <p class="muted" style="margin:0">${esc(r.supplier)} · ${esc(r.supplierItemName)} · ${esc(r.rateText || '')}. The rate as it is now stays in the history; search shows the corrected one.</p>
+    <label class="up-field"><span class="up-label">Product</span>
+      <select id="cxProd">${opt('', `Keep: ${prodLabel(r.product)}`, true)}<option value="__other">Another product from the master…</option><option value="__new">A new product…</option></select></label>
+    <div id="cxOther" hidden><input list="mProducts" id="cxOtherName" placeholder="Type to search the master" aria-label="Product from the master"></div>
+    <div class="m-new" id="cxNew" hidden>
+      <input id="cxGen" placeholder="Product name" aria-label="Product name">
+      <input list="mMakers" id="cxMaker" placeholder="Manufacturer" aria-label="Manufacturer" value="${esc(r.product.manufacturer)}">
+      <select id="cxCat" aria-label="Category">${opt('', 'Category…', true)}${mCats.map((c, k) => opt(k, catLabel(c))).join('')}</select>
+    </div>
+    <div class="m-grid cx-grid">
+      <label>Reel/Sheet${sel('cxForm', M_FORMS.map((f) => [f, f]), r.form)}</label>
+      <label>Supply${sel('cxSupply', M_SUPPLY.map((f) => [f, f]), r.supply)}</label>
+      <label>GSM from<input type="number" id="cxGf" value="${esc(r.gsmFrom ?? '')}"></label>
+      <label>GSM to<input type="number" id="cxGt" value="${esc(r.gsmTo ?? '')}"></label>
+      <label>Unit<input id="cxUom" value="${esc(r.uom || '')}"></label>
+      <label>Rate<input type="number" step="any" id="cxRate" value="${esc(r.rate ?? '')}"></label>
+      <label>Plant${sel('cxPlant', M_PLANTS, r.plant)}</label>
+      <label>Quote date<input type="date" id="cxQd" value="${esc(dayValue(r.quoteDate))}"></label>
+      <label>Valid till<input type="date" id="cxVt" value="${esc(dayValue(r.validTill))}"></label>
+    </div>
+    <label class="up-field"><span class="up-label">Why</span><input id="cxNote" maxlength="500" placeholder="e.g. rate is per MT, not per KG"></label>
+    <label class="s-check"><input type="checkbox" id="cxWithdraw"> Withdraw this rate: it is wrong and should not show in search</label>
+    <div class="buttons"><button type="button" class="ghost" id="cxX">Cancel</button><button type="button" class="primary" id="cxGo">Save correction</button></div>`;
+  const prod = $('cxProd');
+  prod.onchange = () => { $('cxOther').hidden = prod.value !== '__other'; $('cxNew').hidden = prod.value !== '__new'; };
+  $('cxX').onclick = () => $('supDlg').close();
+  $('cxGo').onclick = async () => {
+    const num = (id) => ($(id).value === '' ? null : Number($(id).value));
+    const input = {
+      form: $('cxForm').value, supply: $('cxSupply').value, gsmFrom: num('cxGf'), gsmTo: num('cxGt'),
+      uom: $('cxUom').value.trim() || null, rate: num('cxRate'), plant: $('cxPlant').value,
+      quoteDate: $('cxQd').value || null, validTill: $('cxVt').value || null,
+      note: $('cxNote').value.trim(), withdraw: $('cxWithdraw').checked,
+    };
+    if (prod.value === '__other') {
+      const picked = mNames.products.find((x) => prodLabel(x) === $('cxOtherName').value);
+      if (!picked) { toast('Pick a product from the list.', true); return; }
+      input.productId = picked._id;
+    } else if (prod.value === '__new') {
+      const c = mCats[Number($('cxCat').value)];
+      if (!$('cxGen').value.trim() || !$('cxMaker').value.trim() || !c) { toast('A new product needs a name, a manufacturer and a category.', true); return; }
+      input.newProduct = { genericName: $('cxGen').value, manufacturer: $('cxMaker').value, group: c.group, category: c.category, sub: c.sub };
+    }
+    if (input.note.length < 3) { toast('Say why the rate is being corrected.', true); return; }
+    $('cxGo').disabled = true;
+    try {
+      await api(`/master/rates/${r._id}/replace`, { method: 'POST', body: input });
+      $('supDlg').close();
+      toast(input.withdraw ? 'Rate withdrawn.' : 'Rate corrected.');
+      await loadMasterRefs(true);
+      runSearch();
+    } catch (err) { toast(err.message, true); $('cxGo').disabled = false; }
+  };
+  $('supDlg').showModal();
 }

@@ -186,7 +186,7 @@ async function checkedMasterProposals(lines) {
     MasterCategory.find({}).lean(),
   ]);
   const products = new Set(found.map((p) => String(p._id)));
-  const key = (c) => [c.group, c.category, c.sub || ''].join('');
+  const key = (c) => [c.group, c.category, c.sub || ''].join('\u0001');
   const allowed = new Set(cats.map(key));
   return lines.map((l) => {
     const m = { ...l.master, productId: l.master.productId || null, newProduct: l.master.newProduct || null };

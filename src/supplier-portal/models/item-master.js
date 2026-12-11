@@ -11,7 +11,8 @@
  *                        what rate, GSM, plant and date.
  *
  * Seeded once from the team's sheet (scripts/item-master/seed.mjs); quotes
- * the scheduled run reads are added on the review page's Item master tab.
+ * the scheduled run reads are added on the review page's Item master tab,
+ * and an approver corrects a rate by adding its replacement.
  *
  * APPEND-ONLY, like the proposals (models/proposals.js): inserts, nothing
  * else.
@@ -74,13 +75,27 @@ export const masterRateSchema = new Schema({
   /** The quote the run read, when it came through the portal; with lineNo, one rate per quote line. */
   autoQuoteId: { type: Schema.Types.ObjectId, default: null },
   lineNo: { type: Number, default: null },
-  source: { type: String, enum: ['SHEET', 'QUOTE'], required: true },
+  source: { type: String, enum: ['SHEET', 'QUOTE', 'CORRECTION'], required: true },
+  /**
+   * A correction: an approver's replacement for a rate that was wrong. The
+   * rate it replaces stays as it was; `currentRates` leaves it out. A
+   * withdrawn correction takes the rate out of search altogether.
+   */
+  replaces: { type: Schema.Types.ObjectId, default: null, index: true },
+  withdrawn: { type: Boolean, default: false },
+  note: String,
   sheetLineId: { type: Number, default: null },
   addedBy: { type: String, required: true },
 }, { collection: 'sp_masterRates', timestamps: true });
 masterRateSchema.index({ autoQuoteId: 1, lineNo: 1 }, { unique: true, partialFilterExpression: { source: 'QUOTE' } });
 masterRateSchema.index({ plant: 1, gsmFrom: 1 });
 appendOnly(masterRateSchema);
+
+/** The rates that stand: none an approver replaced, and no withdrawal. */
+export function currentRates(rates) {
+  const replaced = new Set(rates.filter((r) => r.replaces).map((r) => String(r.replaces)));
+  return rates.filter((r) => !replaced.has(String(r._id)) && !r.withdrawn);
+}
 
 /** One spelling for matching: upper case, anything but letters and digits as one space. */
 export function nameKey(s) {

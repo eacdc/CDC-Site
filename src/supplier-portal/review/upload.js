@@ -240,7 +240,8 @@ function correctedChip(quote) {
   return `<span class="chip" title="${esc(c.note || '')}">Supplier changed by ${esc(c.by)}, ${esc(when(c.at))}${esc(was)}</span>`;
 }
 
-async function openSupplierFix(quote) {
+/** `onDone(supplier)` runs after a save; without it the Review tab's quote is reloaded. */
+async function openSupplierFix(quote, { onDone = null } = {}) {
   const dlg = $('supDlg');
   let chosen = null;
   const body = $('supDlgBody');
@@ -248,7 +249,7 @@ async function openSupplierFix(quote) {
   const draw = () => {
     body.innerHTML = `
       <h3>Change the supplier</h3>
-      <p class="muted">Now: ${esc(now)}. Every line of this quote, and the dashboards, will show the new supplier. The run's reading is kept, and so is this change.</p>
+      <p class="muted">Now: ${esc(now)}. Every line of this quote, and its rates in Search, will show the new supplier. The run's reading is kept, and so is this change.</p>
       <div id="supPick"></div>
       ${chosen ? `
         <div class="up-field"><span class="up-label">GSTIN</span>
@@ -292,6 +293,7 @@ async function openSupplierFix(quote) {
       });
       dlg.close();
       toast(`Supplier changed to ${supplier.name}`);
+      if (onDone) { await onDone(supplier); return; }
       suppliersCache = null; supplierData = null; itemData = null;
       await openQuote(String(quote._id), { keepScroll: true });
       loadQuotes();

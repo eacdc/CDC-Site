@@ -8,7 +8,8 @@
  * name), never its rank, so a filter does not repaint the rest.
  */
 
-let tab = ['review', 'item', 'supplier', 'upload', 'master', 'search'].includes(store.get('spTab')) ? store.get('spTab') : 'review';
+// Review and the two dashboards were for Indus mapping, which stopped on 11 Dec 2026; their code stays, their tabs do not.
+let tab = ['master', 'search', 'upload'].includes(store.get('spTab')) ? store.get('spTab') : 'master';
 let dashItem = store.get('spDashItem');
 let dashSupplier = store.get('spDashSupplier');
 let redraw = null; // draws the charts on screen again, at the new width
