@@ -61,8 +61,22 @@ test('a decision needs a known action and a reviewer', async () => {
 test('the run cannot set a status or decision on what it sends', () => {
   const parsed = RunPayloadSchema.parse({
     sha256: 'a'.repeat(64), fileName: 'q.pdf', site: 'KOL', rulesVersion: 'v1', runId: 'r1',
-    lines: [{ line: { productName: 'Tape' }, proposal: { method: 'NONE' }, status: 'APPROVED', decision: { action: 'APPROVE' } }],
+    lines: [{ line: { productName: 'Tape' }, master: { status: 'QUESTION', question: 'Which tape?' }, status: 'APPROVED', decision: { action: 'APPROVE' } }],
   });
   assert.equal(parsed.lines[0].status, undefined);
   assert.equal(parsed.lines[0].decision, undefined);
+});
+
+test('every line the run sends says what it is in the item master, and why', () => {
+  const base = { sha256: 'a'.repeat(64), fileName: 'q.pdf', site: 'KOL', rulesVersion: 'v1', runId: 'r1' };
+  const line = (master) => ({ ...base, lines: [{ line: { productName: 'Tape' }, master }] });
+  const id = 'b'.repeat(24);
+  const np = { genericName: 'BOPP TAPE 48MM', manufacturer: 'Not stated', group: 'Packing Material', category: 'BOPP Tape' };
+  assert.equal(RunPayloadSchema.parse(line({ status: 'KNOWN', productId: id })).lines[0].proposal.method, 'NONE', 'no Indus item any more');
+  assert.ok(RunPayloadSchema.parse(line({ status: 'SUGGESTED', productId: id, rationale: 'same tape, same size' })));
+  assert.ok(RunPayloadSchema.parse(line({ status: 'NEW', newProduct: np, rationale: 'not in the master' })));
+  assert.throws(() => RunPayloadSchema.parse({ ...base, lines: [{ line: { productName: 'Tape' } }] }), 'a line with no master proposal');
+  assert.throws(() => RunPayloadSchema.parse(line({ status: 'SUGGESTED', productId: id })), 'a suggestion needs its reason');
+  assert.throws(() => RunPayloadSchema.parse(line({ status: 'NEW', productId: id, newProduct: np, rationale: 'x' })), 'not both');
+  assert.throws(() => RunPayloadSchema.parse(line({ status: 'QUESTION' })), 'a question needs the question');
 });

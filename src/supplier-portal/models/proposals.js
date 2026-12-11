@@ -118,6 +118,8 @@ export const autoQuoteSchema = new Schema({
   supplier: { name: String, gstin: String },
   documentDate: String,
   effectiveFrom: String,
+  /** The validity the quote prints ("valid till 15/08/26", "valid 15 days"), as printed. */
+  validTill: String,
   materialClass: String,
   terms: Schema.Types.Mixed,
 
@@ -143,6 +145,8 @@ export const mappingProposalSchema = new Schema({
     productCode: String, brand: String, grade: String,
     gsmFrom: Number, gsmTo: Number, sizeText: String,
     packSize: String, rateText: String, uom: String, notes: String,
+    form: String, // Reel | Sheet, only when the quote says
+    supply: String, // Mill order | Ex-stock, only when the quote says
   },
   /** The rate on a comparable basis, and how it got there. */
   rate: { rate: Number, uom: String, ratePerBaseUom: Number, flags: [String] },
@@ -159,6 +163,22 @@ export const mappingProposalSchema = new Schema({
     question: String,
     /** A paper line approved before as a band, proposed as that band again. */
     band: { type: bandSchema, default: null },
+  },
+  /**
+   * What the line is in the supplier item master (models/item-master.js), as
+   * the run proposes it. A person confirms it on the Item master tab; nothing
+   * enters the master before that.
+   */
+  master: {
+    type: new Schema({
+      status: { type: String, enum: ['KNOWN', 'SUGGESTED', 'NEW', 'QUESTION'], required: true },
+      productId: { type: Schema.Types.ObjectId, default: null },
+      newProduct: { genericName: String, manufacturer: String, group: String, category: String, sub: String },
+      confidence: Number,
+      rationale: String,
+      question: String,
+    }, { _id: false }),
+    default: null,
   },
   rulesVersion: { type: String, required: true },
   runId: { type: String, required: true },

@@ -92,6 +92,25 @@ export async function loadMatcher() {
   return buildMatcher(products, rates);
 }
 
+/**
+ * The master as the hourly run matches against it: every category, every
+ * product, and each supplier item name seen against a product. Ids only, no
+ * rates: the run proposes what a line is, not what it costs.
+ */
+export async function masterSnapshot() {
+  await ensureSupplierPortalReady();
+  const [categories, products, rates] = await Promise.all([
+    MasterCategory.find({}).sort({ group: 1, category: 1, sub: 1 }).lean(),
+    MasterProduct.find({}).lean(),
+    MasterRate.find({}).select('productId supplier supplierItemKey').lean(),
+  ]);
+  return {
+    categories: categories.map((c) => ({ group: c.group, category: c.category, sub: c.sub || '' })),
+    products: products.map((p) => ({ ...brief(p), key: p.key })),
+    rates: rates.map((r) => ({ productId: r.productId, supplier: r.supplier, supplierItemKey: r.supplierItemKey })),
+  };
+}
+
 export function buildMatcher(products, rates) {
   const byId = new Map(products.map((p) => [String(p._id), { ...p, names: new Set([p.key]) }]));
   const seen = new Map(); // supplierItemKey -> [{ productId, supplier }]

@@ -18,18 +18,12 @@ const { RunPayloadSchema } = await imp('supplier-portal/services/proposals.js');
 
 const file = process.argv[2];
 if (!file) { console.error('usage: submit.mjs <payload.json>'); process.exit(2); }
-const payload = RunPayloadSchema.parse(readJson(file));
+const raw = readJson(file);
+const unjudged = (raw.lines || []).filter((l) => !l.master).map((l) => l.lineNo);
+if (unjudged.length) throw new Error(`Lines ${unjudged.join(', ')} have no master proposal yet: judge them (RUN.md step 4).`);
+const payload = RunPayloadSchema.parse(raw);
 const item = findManifestItem(payload.sha256);
 if (!item) throw new Error(`No prepared file for ${payload.sha256.slice(0, 8)} in Work/manifest.json`);
-
-for (const l of payload.lines) {
-  if (l.proposal.method === 'JUDGEMENT' && !l.proposal.rationale) {
-    throw new Error(`Line ${l.lineNo}: a judged line needs its reason in proposal.rationale.`);
-  }
-  if (!l.proposal.itemId && !l.proposal.band && l.proposal.method !== 'NONE') {
-    throw new Error(`Line ${l.lineNo}: method ${l.proposal.method} with no item; use NONE and a question.`);
-  }
-}
 
 const form = new FormData();
 form.append('payload', JSON.stringify(payload));

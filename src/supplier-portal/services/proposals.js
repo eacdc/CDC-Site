@@ -13,7 +13,7 @@
 import { z } from 'zod';
 import {
   ensureSupplierPortalReady, AutoQuote, MappingProposal, QuoteDocument, SupplierGroup, SupplierCorrection,
-  withSuppliers,
+  MasterCategory, MasterProduct, withSuppliers,
 } from '../db/mongo.js';
 import { decideProposal, currentProposals, lineKey } from '../models/proposals.js';
 import { SITES, PLANTS } from '../config/constants.js';
@@ -53,6 +53,28 @@ const ProposalSchema = z.object({
   }).nullish(),
 });
 
+/** What the run proposes a line is in the item master. */
+export const MasterProposalSchema = z.object({
+  status: z.enum(['KNOWN', 'SUGGESTED', 'NEW', 'QUESTION']),
+  productId: z.string().regex(/^[0-9a-f]{24}$/).nullish(),
+  newProduct: z.object({
+    genericName: z.string().trim().min(2).max(160),
+    manufacturer: z.string().trim().min(1).max(80),
+    group: z.string().trim().min(1).max(60),
+    category: z.string().trim().min(1).max(80),
+    sub: z.string().trim().max(80).default(''),
+  }).nullish(),
+  confidence: z.number().min(0).max(1).nullish(),
+  rationale: str(),
+  question: str(),
+}).superRefine((m, ctx) => {
+  const need = (ok, message) => { if (!ok) ctx.addIssue({ code: 'custom', message }); };
+  if (m.status === 'KNOWN' || m.status === 'SUGGESTED') need(m.productId && !m.newProduct, `${m.status} needs productId, and no newProduct.`);
+  if (m.status === 'NEW') need(m.newProduct && !m.productId, 'NEW needs newProduct, and no productId.');
+  if (m.status === 'QUESTION') need(Boolean(m.question), 'QUESTION needs the question.');
+  if (m.status !== 'KNOWN') need(Boolean(m.rationale || m.question), 'Say why: rationale, or the question.');
+});
+
 const LineSchema = z.object({
   lineNo: z.number().int().nullish(),
   site: z.enum(SITES).nullish(),
@@ -61,25 +83,14 @@ const LineSchema = z.object({
     productCode: str(), brand: str(), grade: str(),
     gsmFrom: num(), gsmTo: num(), sizeText: str(),
     packSize: str(), rateText: str(), uom: str(), notes: str(),
+    form: z.enum(['Reel', 'Sheet']).nullish(), supply: z.enum(['Mill order', 'Ex-stock']).nullish(),
   }),
   rate: z.object({
     rate: num(), uom: str(), ratePerBaseUom: num(), flags: z.array(z.string().max(60)).max(30).default([]),
   }).default({}),
-  proposal: ProposalSchema,
-});
-
-/**
- * Undecided lines proposed again after the rules changed. Only the proposal:
- * the line, its rate and its quote are copied from the record it refreshes,
- * because what the quote says does not change with the rules.
- */
-export const RefreshPayloadSchema = z.object({
-  rulesVersion: z.string().trim().min(1).max(100),
-  runId: z.string().trim().min(1).max(100),
-  refreshes: z.array(z.object({
-    proposalId: z.string().regex(/^[0-9a-f]{24}$/),
-    proposal: ProposalSchema,
-  })).max(1000),
+  // Indus items are no longer proposed; older payloads may still carry one.
+  proposal: ProposalSchema.default({ method: 'NONE' }),
+  master: MasterProposalSchema,
 });
 
 /** What the run sends with a file. Anything else is dropped, including any status. */
@@ -89,7 +100,7 @@ export const RunPayloadSchema = z.object({
   portalDocumentId: z.string().regex(/^[0-9a-f]{24}$/).nullish(),
   site: z.enum(SITES).nullish(),
   supplier: z.object({ name: str(), gstin: str() }).default({}),
-  documentDate: str(), effectiveFrom: str(), materialClass: str(),
+  documentDate: str(), effectiveFrom: str(), validTill: str(), materialClass: str(),
   terms: z.record(z.string(), z.any()).nullish(),
   questions: z.array(z.object({ kind: z.string().max(40), text: z.string().max(1000), lineNos: z.array(z.number().int()).default([]) })).max(100).default([]),
   rulesVersion: z.string().trim().min(1).max(100),
@@ -124,6 +135,8 @@ export async function recordRun({ file, payload }) {
     throw fail(400, 'Every line needs a site: give the quote one, or each line its own.');
   }
 
+  const masters = await checkedMasterProposals(data.lines);
+
   const stored = await uploadBuffer({ folder: 'supplier-portal/auto-quotes', buffer: file.buffer, contentType: file.mimetype });
   const quote = await AutoQuote.create({
     sha256: data.sha256,
@@ -133,7 +146,8 @@ export async function recordRun({ file, payload }) {
     portalDocumentId: data.portalDocumentId || null,
     site: data.site || null,
     supplier: data.supplier,
-    documentDate: data.documentDate, effectiveFrom: data.effectiveFrom, materialClass: data.materialClass,
+    documentDate: data.documentDate, effectiveFrom: data.effectiveFrom, validTill: data.validTill,
+    materialClass: data.materialClass,
     terms: data.terms || null,
     questions: data.questions,
     rulesVersion: data.rulesVersion,
@@ -142,7 +156,7 @@ export async function recordRun({ file, payload }) {
   });
 
   // Status is not the run's to set: every proposal starts UNAPPROVED.
-  const proposals = data.lines.map((l) => ({
+  const proposals = data.lines.map((l, i) => ({
     autoQuoteId: quote._id,
     site: l.site || data.site,
     supplier: data.supplier,
@@ -150,6 +164,7 @@ export async function recordRun({ file, payload }) {
     line: l.line,
     rate: l.rate,
     proposal: { ...l.proposal, itemId: l.proposal.itemId ?? null, band: l.proposal.band ?? null },
+    master: masters[i],
     rulesVersion: data.rulesVersion,
     runId: data.runId,
     status: 'UNAPPROVED',
@@ -158,79 +173,36 @@ export async function recordRun({ file, payload }) {
   return { autoQuoteId: quote._id, lines: proposals.length };
 }
 
-/** Is this record the one that stands for its line, and still undecided? */
-async function standingUndecided(p) {
-  const key = lineKey(p);
-  const line = await MappingProposal.find({ $or: [{ _id: key }, { refreshOf: key }] })
-    .select('_id refreshOf status createdAt').lean();
-  const [standing] = currentProposals(line);
-  return standing?.status === 'UNAPPROVED' && String(standing._id) === String(p._id);
-}
-
 /**
- * Propose undecided lines again after the rules changed. Each refresh is a
- * new record carrying the old record's line, rate and quote, and the new
- * proposal; the old record is left as it was. Skipped, not refused, when the
- * line was decided or refreshed in the meantime: a reviewer's decision wins.
+ * The run's master proposals, held to the master as it is now: a product it
+ * names must exist, and a new product must sit in a category that exists.
+ * One that does not becomes a question for the reviewer rather than refusing
+ * the whole quote.
  */
-export async function recordRefresh(payload) {
-  await ensureSupplierPortalReady();
-  const data = RefreshPayloadSchema.parse(payload);
-  const added = [];
-  const skipped = [];
-  for (const r of data.refreshes) {
-    const old = await MappingProposal.findById(r.proposalId).lean();
-    if (!old) throw fail(404, `Proposal ${r.proposalId} not found.`);
-    if (!(await standingUndecided(old))) { skipped.push(r.proposalId); continue; }
-    const doc = await MappingProposal.create({
-      autoQuoteId: old.autoQuoteId,
-      site: old.site,
-      supplier: old.supplier,
-      lineNo: old.lineNo,
-      line: old.line,
-      rate: old.rate,
-      proposal: { ...r.proposal, itemId: r.proposal.itemId ?? null, band: r.proposal.band ?? null },
-      rulesVersion: data.rulesVersion,
-      runId: data.runId,
-      refreshOf: lineKey(old),
-      status: 'UNAPPROVED',
-    });
-    added.push({ proposalId: r.proposalId, refreshedAs: doc._id });
-  }
-  return { added, skipped };
-}
-
-/**
- * The undecided lines with nothing proposed, as they stand, with their
- * quote's material class: what a refresh looks at. `lastDecisionAt` is when a
- * reviewer last decided anything, since a decision changes what the rules
- * find too.
- */
-export async function openUnmapped({ sites = SITES } = {}) {
-  await ensureSupplierPortalReady();
-  const all = await MappingProposal.find({ site: { $in: sites } })
-    .select('autoQuoteId site supplier lineNo line rate proposal rulesVersion refreshOf status decision.at createdAt').lean();
-  const lastDecisionAt = all.reduce((at, p) => (p.decision?.at && (!at || p.decision.at > at) ? p.decision.at : at), null);
-  const open = await withSuppliers(currentProposals(all)
-    .filter((p) => p.status === 'UNAPPROVED' && !p.proposal?.itemId && !p.proposal?.band?.quality));
-  const classes = new Map((await AutoQuote.find({ _id: { $in: [...new Set(open.map((p) => String(p.autoQuoteId)))] } })
-    .select('materialClass').lean()).map((q) => [String(q._id), q.materialClass || null]));
-  return {
-    lastDecisionAt,
-    lines: open.map((p) => ({ ...p, materialClass: classes.get(String(p.autoQuoteId)) ?? null })),
-  };
-}
-
-/**
- * The proposals that stand for each line, for these sites, for the run's
- * approved-first matching. Records a refresh replaced are left out, so an
- * old guess does not count as evidence twice.
- */
-export async function proposalsForMatching({ sites = SITES } = {}) {
-  await ensureSupplierPortalReady();
-  return withSuppliers(currentProposals(await MappingProposal.find({ site: { $in: sites } })
-    .select('autoQuoteId site supplier line rate proposal.itemId proposal.itemName proposal.band refreshOf status decision createdAt')
-    .lean()));
+async function checkedMasterProposals(lines) {
+  const ids = lines.map((l) => l.master?.productId).filter(Boolean);
+  const [found, cats] = await Promise.all([
+    MasterProduct.find({ _id: { $in: ids } }).select('_id').lean(),
+    MasterCategory.find({}).lean(),
+  ]);
+  const products = new Set(found.map((p) => String(p._id)));
+  const key = (c) => [c.group, c.category, c.sub || ''].join('');
+  const allowed = new Set(cats.map(key));
+  return lines.map((l) => {
+    const m = { ...l.master, productId: l.master.productId || null, newProduct: l.master.newProduct || null };
+    if (m.productId && !products.has(m.productId)) {
+      return { status: 'QUESTION', question: `The run named a product that is not in the master. ${m.rationale || ''}`.trim(), rationale: m.rationale || null };
+    }
+    if (m.newProduct && !allowed.has(key(m.newProduct))) {
+      const where = [m.newProduct.group, m.newProduct.category, m.newProduct.sub].filter(Boolean).join(' > ');
+      return {
+        status: 'QUESTION',
+        question: `New product ${m.newProduct.genericName} (${m.newProduct.manufacturer}) needs a category: "${where}" is not in the list. An approver may add it.`,
+        rationale: m.rationale || null,
+      };
+    }
+    return m;
+  });
 }
 
 /**
