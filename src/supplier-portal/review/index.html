@@ -191,6 +191,18 @@
   .kpi .k { font-size: 12px; color: var(--muted); font-weight: 600; }
   .kpi .v { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.25; }
   .kpi .s { font-size: 12px; color: var(--muted); }
+  /* Search tab */
+  .s-box { display: flex; gap: 8px; }
+  .s-box input { flex: 1; font-size: 16px; min-height: 44px; }
+  .s-filters { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)) auto; gap: 8px; align-items: end; }
+  .s-filters label { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
+  .s-filters select, .s-filters input:not([type=checkbox]) { width: 100%; }
+  .s-filters .s-check { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink); padding-bottom: 8px; white-space: nowrap; }
+  .s-read { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .s-kpis { margin: 4px 0; }
+  .s-note { margin: 0; font-size: 12px; }
+  .s-table td small { display: block; }
+  .s-prod strong { overflow-wrap: anywhere; }
   /* Item master tab */
   .m-tools { display: flex; gap: 8px; }
   .m-dates { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
@@ -280,12 +292,23 @@
 
   @media (max-width: 1099px) {
     .m-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .s-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .s-filters .s-check { grid-column: 1 / -1; }
     .line-head { display: none; }
     .line { grid-template-columns: 1fr auto; gap: 10px 16px; }
     .line .cell-status { grid-row: 1; grid-column: 2; text-align: right; }
     .line .cell-rate { grid-column: 1 / -1; }
     .line .cell-item { grid-column: 1 / -1; }
     .line .lbl { display: block; }
+  }
+
+  /* Six tabs: the title gives way to them until the header has room */
+  @media (min-width: 1100px) and (max-width: 1199px) { .brand h1 { display: none; } .tabs button { padding: 3px 7px; } }
+  @media (min-width: 761px) and (max-width: 1099px) {
+    :root { --header: 98px; }
+    header { flex-wrap: wrap; }
+    .tabs { order: 4; width: 100%; margin: 0; display: flex; }
+    .tabs button { flex: 1; }
   }
 
   /* Phone: one pane at a time, thumb-sized buttons */
@@ -319,6 +342,14 @@
     .up-table td:first-child { grid-column: 1 / -1; }
     #dash { padding: 10px; gap: 10px; }
     .m-grid { grid-template-columns: 1fr 1fr; }
+    .s-filters { grid-template-columns: 1fr 1fr; }
+    .s-table thead { display: none; }
+    .s-table tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; padding: 12px 0; border-top: 1px solid var(--line); }
+    .s-table td { border: 0; padding: 0; }
+    .s-table td.s-prod, .s-table td.s-sup { grid-column: 1 / -1; }
+    .s-table td.num { text-align: left; }
+    .s-table td[data-l]::before { content: attr(data-l); display: block; font-size: 11px; color: var(--muted); }
+    .s-table td.s-empty, .s-table .s-file { display: none; }
     .m-new { grid-template-columns: 1fr; }
     .m-dates { grid-template-columns: 1fr; }
     .kpis { grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -339,6 +370,7 @@
     <button type="button" data-tab="supplier" aria-pressed="false">Supplier dashboard</button>
     <button type="button" data-tab="upload" aria-pressed="false">Upload</button>
     <button type="button" data-tab="master" aria-pressed="false">Item master</button>
+    <button type="button" data-tab="search" aria-pressed="false">Search</button>
   </nav>
   <div class="header-controls">
     <div class="seg" role="group" aria-label="Site">
@@ -938,5 +970,6 @@ async function compare(itemId, button) {
 <script src="dashboard.js"></script>
 <script src="upload.js"></script>
 <script src="master.js"></script>
+<script src="search.js"></script>
 </body>
 </html>
