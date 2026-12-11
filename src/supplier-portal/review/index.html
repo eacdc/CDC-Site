@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Quote Mapping Review</title>
+<title>Supplier Quotes</title>
 <script>
   // Before first paint, so a dark choice never flashes light.
   try { const t = localStorage.getItem('spTheme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch { /* storage blocked */ }
@@ -191,6 +191,18 @@
   .kpi .k { font-size: 12px; color: var(--muted); font-weight: 600; }
   .kpi .v { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.25; }
   .kpi .s { font-size: 12px; color: var(--muted); }
+  /* Search tab */
+  .s-box { display: flex; gap: 8px; }
+  .s-box input { flex: 1; font-size: 16px; min-height: 44px; }
+  .s-filters { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)) auto; gap: 8px; align-items: end; }
+  .s-filters label { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
+  .s-filters select, .s-filters input:not([type=checkbox]) { width: 100%; }
+  .s-filters .s-check { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink); padding-bottom: 8px; white-space: nowrap; }
+  .s-read { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .s-kpis { margin: 4px 0; }
+  .s-note { margin: 0; font-size: 12px; }
+  .s-table td small { display: block; }
+  .s-prod strong { overflow-wrap: anywhere; }
   /* Item master tab */
   .m-tools { display: flex; gap: 8px; }
   .m-dates { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
@@ -207,6 +219,9 @@
   .m-line select, .m-line input:not([type=checkbox]) { width: 100%; }
   .m-save { position: sticky; bottom: 0; background: var(--panel); padding: 10px 0; border-top: 1px solid var(--line); }
   .m-cats { max-height: 60vh; overflow: auto; display: grid; gap: 6px; }
+  #supDlg .cx-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #supDlg .s-check { display: flex; gap: 8px; align-items: center; }
+  .s-table td.s-act { white-space: nowrap; }
   .m-cats ul { margin: 6px 0 4px; padding-left: 18px; display: grid; gap: 2px; }
   /* Upload tab */
   .up-pane { width: 100%; max-width: 980px; margin: 0 auto; padding: 18px; display: grid; gap: 14px; }
@@ -280,6 +295,8 @@
 
   @media (max-width: 1099px) {
     .m-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .s-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .s-filters .s-check { grid-column: 1 / -1; }
     .line-head { display: none; }
     .line { grid-template-columns: 1fr auto; gap: 10px 16px; }
     .line .cell-status { grid-row: 1; grid-column: 2; text-align: right; }
@@ -309,9 +326,8 @@
     .actions button { flex: 1 1 calc(50% - 6px); min-height: 42px; }
     .detail-head .seg { width: 100%; }
     .detail-head .seg button { flex: 1; }
-    .tabs { order: 4; width: 100%; margin: 0; display: grid; grid-template-columns: 1fr 1fr; }
+    .tabs { order: 4; width: 100%; margin: 0; display: grid; grid-template-columns: repeat(3, 1fr); }
     .tabs button { padding: 3px 6px; }
-    .tabs button:last-child:nth-child(odd) { grid-column: 1 / -1; }
     .up-pane { padding: 14px; }
     .up-table thead { display: none; }
     .up-table tr { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 10px; padding: 10px 0; border-top: 1px solid var(--line); }
@@ -319,6 +335,15 @@
     .up-table td:first-child { grid-column: 1 / -1; }
     #dash { padding: 10px; gap: 10px; }
     .m-grid { grid-template-columns: 1fr 1fr; }
+    #supDlg .cx-grid { grid-template-columns: 1fr 1fr; }
+    .s-filters { grid-template-columns: 1fr 1fr; }
+    .s-table thead { display: none; }
+    .s-table tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; padding: 12px 0; border-top: 1px solid var(--line); }
+    .s-table td { border: 0; padding: 0; }
+    .s-table td.s-prod, .s-table td.s-sup { grid-column: 1 / -1; }
+    .s-table td.num { text-align: left; }
+    .s-table td[data-l]::before { content: attr(data-l); display: block; font-size: 11px; color: var(--muted); }
+    .s-table td.s-empty, .s-table .s-file { display: none; }
     .m-new { grid-template-columns: 1fr; }
     .m-dates { grid-template-columns: 1fr; }
     .kpis { grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -332,13 +357,11 @@
 </head>
 <body>
 <header>
-  <div class="brand"><div class="logo">CDC</div><h1>Quote mapping review</h1></div>
+  <div class="brand"><div class="logo">CDC</div><h1>Supplier quotes</h1></div>
   <nav class="seg tabs" id="tabs" aria-label="View" hidden>
-    <button type="button" data-tab="review" aria-pressed="true">Review</button>
-    <button type="button" data-tab="item" aria-pressed="false">Item dashboard</button>
-    <button type="button" data-tab="supplier" aria-pressed="false">Supplier dashboard</button>
+    <button type="button" data-tab="master" aria-pressed="true">Item master</button>
+    <button type="button" data-tab="search" aria-pressed="false">Search</button>
     <button type="button" data-tab="upload" aria-pressed="false">Upload</button>
-    <button type="button" data-tab="master" aria-pressed="false">Item master</button>
   </nav>
   <div class="header-controls">
     <div class="seg" role="group" aria-label="Site">
@@ -938,5 +961,6 @@ async function compare(itemId, button) {
 <script src="dashboard.js"></script>
 <script src="upload.js"></script>
 <script src="master.js"></script>
+<script src="search.js"></script>
 </body>
 </html>

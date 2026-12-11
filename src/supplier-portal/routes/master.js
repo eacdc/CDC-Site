@@ -7,6 +7,9 @@
  *   GET  /master/quotes                read quotes with lines not yet in the master (?site=)
  *   GET  /master/quotes/:id            one quote: each line, and what it is or may be in the master
  *   POST /master/quotes/:id/lines      { lines: [...] } -> add lines to the master (BUYER, APPROVER)
+ *   POST /master/rates/:id/replace     { productId? | newProduct?, fields to change, note, withdraw? } -> correct a rate (APPROVER)
+ *   GET  /master/search                every rate for a search, cheapest first
+ *                                      (?q=&group=&category=&sub=&gsm=&plant=KOL|AHM&form=Reel|Sheet&latest=0)
  *
  * Everything is a new record. A buyer picks categories; only an approver adds one.
  */
@@ -14,8 +17,9 @@
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import {
-  listCategories, addCategory, masterNames, quotesWaiting, quoteForMaster, saveLines,
+  listCategories, addCategory, masterNames, quotesWaiting, quoteForMaster, saveLines, replaceRate,
 } from '../services/item-master.js';
+import { searchMaster } from '../services/master-search.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -42,6 +46,24 @@ router.get('/quotes/:id', async (req, res, next) => {
 
 router.post('/quotes/:id/lines', requireRole('BUYER', 'APPROVER'), async (req, res, next) => {
   try { res.status(201).json({ saved: await saveLines(req.params.id, req.body?.lines, req.sp.actor) }); } catch (err) { next(err); }
+});
+
+router.post('/rates/:id/replace', requireRole('APPROVER'), async (req, res, next) => {
+  try {
+    if (!/^[0-9a-f]{24}$/.test(req.params.id)) return res.status(404).json({ error: 'Rate not found.' });
+    res.status(201).json(await replaceRate(req.params.id, req.body || {}, req.sp.actor));
+  } catch (err) { next(err); }
+});
+
+router.get('/search', async (req, res, next) => {
+  try {
+    const { q = '', group = '', category = '', sub = '', gsm = '', plant = '', form = '', latest } = req.query;
+    res.json(await searchMaster({
+      q, group: group || null, category: category || null, sub: sub || null,
+      gsm: Number.isFinite(Number(gsm)) && gsm !== '' ? Number(gsm) : null, plant: ['KOL', 'AHM'].includes(plant) ? plant : null,
+      form: ['Reel', 'Sheet'].includes(form) ? form : null, latest: latest !== '0',
+    }));
+  } catch (err) { next(err); }
 });
 
 export default router;

@@ -1,10 +1,11 @@
 /**
- * Mapping proposals: what the scheduled run thinks each quote line is.
+ * Quotes as read, and each line with what it may be.
  *
- * The scheduled run (a Claude session on CDC's PC, not an API call from this
- * server) reads each new quote, proposes an Indus item for every line, and
- * sends both here through the automation API. Nothing it proposes is used for
- * a price until a person approves it.
+ * A quote is read when a user clicks Check on an uploaded file
+ * (services/quote-check.js); each line carries what the item master makes of
+ * it (`master`). Until 11 Dec 2026 an hourly run read quotes and proposed an
+ * Indus item per line (`proposal`); those records stay as they were. Nothing
+ * here is used for a price until a person saves the line to the master.
  *
  * APPEND-ONLY, BY CONSTRUCTION. Both collections take inserts and nothing
  * else - no update, replace or delete, from any caller - with one exception:
@@ -103,7 +104,7 @@ const evidenceSchema = new Schema({
 }, { _id: false });
 
 /**
- * One file the scheduled run read. The file itself is in R2; `fileKey` finds
+ * One file that was read. The file itself is in R2; `fileKey` finds
  * it for the review page.
  */
 export const autoQuoteSchema = new Schema({
@@ -118,6 +119,8 @@ export const autoQuoteSchema = new Schema({
   supplier: { name: String, gstin: String },
   documentDate: String,
   effectiveFrom: String,
+  /** The validity the quote prints ("valid till 15/08/26", "valid 15 days"), as printed. */
+  validTill: String,
   materialClass: String,
   terms: Schema.Types.Mixed,
 
@@ -143,6 +146,8 @@ export const mappingProposalSchema = new Schema({
     productCode: String, brand: String, grade: String,
     gsmFrom: Number, gsmTo: Number, sizeText: String,
     packSize: String, rateText: String, uom: String, notes: String,
+    form: String, // Reel | Sheet, only when the quote says
+    supply: String, // Mill order | Ex-stock, only when the quote says
   },
   /** The rate on a comparable basis, and how it got there. */
   rate: { rate: Number, uom: String, ratePerBaseUom: Number, flags: [String] },
@@ -159,6 +164,22 @@ export const mappingProposalSchema = new Schema({
     question: String,
     /** A paper line approved before as a band, proposed as that band again. */
     band: { type: bandSchema, default: null },
+  },
+  /**
+   * What the line is in the supplier item master (models/item-master.js), as
+   * the matcher found it. A person confirms it on the Item master tab; nothing
+   * enters the master before that.
+   */
+  master: {
+    type: new Schema({
+      status: { type: String, enum: ['KNOWN', 'SUGGESTED', 'NEW', 'QUESTION'], required: true },
+      productId: { type: Schema.Types.ObjectId, default: null },
+      newProduct: { genericName: String, manufacturer: String, group: String, category: String, sub: String },
+      confidence: Number,
+      rationale: String,
+      question: String,
+    }, { _id: false }),
+    default: null,
   },
   rulesVersion: { type: String, required: true },
   runId: { type: String, required: true },

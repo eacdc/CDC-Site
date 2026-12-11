@@ -62,11 +62,11 @@ test('every provider honours the interface the rest of the app calls', async () 
   });
 });
 
-test('quotes get no model call: only invoices are read through a provider', async () => {
+test('a quote is read on Check, but no line is matched by model call', async () => {
   await withEnv({ ANTHROPIC_API_KEY: 'test-key' }, async () => {
     for (const name of ['anthropic', 'openai']) {
       const provider = await getProvider(name);
-      await assert.rejects(provider.extractQuote({ pages: [{ url: 'x' }] }), { code: 'MODEL_CALLS_REMOVED' });
+      await assert.rejects(provider.extractQuote({}), /needs at least one page|page image or a text layer|at least one/i, 'extractQuote is live, and checks its input');
       await assert.rejects(provider.adjudicate({ line: {}, candidates: [] }), { code: 'MODEL_CALLS_REMOVED' });
       assert.throws(() => { provider.extractQuote = null; }, TypeError, 'the view cannot be patched');
     }

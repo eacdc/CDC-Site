@@ -1,14 +1,8 @@
-/**
- * Sign-in for internal users and for supplier logins.
- *
- * The two live on separate paths against separate collections. Nothing here
- * looks a supplier up in the internal collection or the reverse.
- */
+/** Sign-in for CDC users: email and password, or ERP credentials. */
 
 import { Router } from 'express';
 import {
-  loginUser, loginErpUser, loginSupplierUser, logout, requireAuth,
-  requireSupplierAuth, erpLoginEnabled,
+  loginUser, loginErpUser, logout, requireAuth, erpLoginEnabled,
 } from '../middleware/auth.js';
 
 const router = Router();
@@ -55,18 +49,6 @@ router.get('/methods', (req, res) => {
   res.json({ password: true, erp: erpLoginEnabled() });
 });
 
-router.post('/supplier-login', async (req, res, next) => {
-  try {
-    const result = await loginSupplierUser({
-      email: req.body?.email,
-      password: req.body?.password,
-      userAgent: req.get('user-agent'),
-      ip: req.ip,
-    });
-    res.json(result);
-  } catch (err) { next(err); }
-});
-
 router.post('/logout', async (req, res, next) => {
   try {
     const token = (req.headers.authorization || '').split(' ')[1];
@@ -90,17 +72,6 @@ router.get('/me', requireAuth, (req, res) => {
   });
 });
 
-router.get('/supplier-me', requireSupplierAuth, (req, res) => {
-  const { supplierUser } = req.sp;
-  res.json({
-    supplierUser: {
-      id: supplierUser._id,
-      email: supplierUser.email,
-      displayName: supplierUser.displayName,
-      supplierGroupId: supplierUser.supplierGroupId,
-    },
-  });
-});
 
 /**
  * Change the receiving context without signing out.

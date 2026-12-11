@@ -11,7 +11,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import mongoose from 'mongoose';
 import { autoQuoteSchema, mappingProposalSchema, lockModel, decideProposal } from '../models/proposals.js';
-import { RunPayloadSchema } from '../services/proposals.js';
 
 const conn = mongoose.createConnection();
 conn.set('bufferCommands', false);
@@ -56,13 +55,4 @@ test('a new record is allowed through', async () => {
 test('a decision needs a known action and a reviewer', async () => {
   await assert.rejects(decideProposal(Proposal, { id, action: 'DELETE', by: 'a@b' }), REFUSED);
   await assert.rejects(decideProposal(Proposal, { id, action: 'APPROVE' }), /no reviewer/);
-});
-
-test('the run cannot set a status or decision on what it sends', () => {
-  const parsed = RunPayloadSchema.parse({
-    sha256: 'a'.repeat(64), fileName: 'q.pdf', site: 'KOL', rulesVersion: 'v1', runId: 'r1',
-    lines: [{ line: { productName: 'Tape' }, proposal: { method: 'NONE' }, status: 'APPROVED', decision: { action: 'APPROVE' } }],
-  });
-  assert.equal(parsed.lines[0].status, undefined);
-  assert.equal(parsed.lines[0].decision, undefined);
 });

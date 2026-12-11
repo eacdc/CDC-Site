@@ -73,3 +73,28 @@ test('a quote\'s printed date, day first', () => {
   assert.equal(quoteDate('19th August, 2026').toISOString().slice(0, 10), '2026-08-19');
   assert.equal(quoteDate('soon'), null);
 });
+
+test('a corrected rate stands in for the one it replaces; a withdrawn one leaves', async () => {
+  const { currentRates } = await import('../models/item-master.js');
+  const rates = [
+    { _id: 'r1' }, { _id: 'r2' }, { _id: 'r3' },
+    { _id: 'c1', replaces: 'r1' },
+    { _id: 'c2', replaces: 'r2', withdrawn: true },
+  ];
+  assert.deepEqual(currentRates(rates).map((r) => r._id), ['r3', 'c1']);
+});
+
+test('the run\'s proposal is shown, held to the master as it is', async () => {
+  const { lineMatch } = await import('../services/item-master.js');
+  const quote = { supplier: { name: 'New Trader' } };
+  const p = (master, productName = 'Prima fold board') => ({ supplier: quote.supplier, line: { productName }, master });
+  assert.equal(lineMatch(matcher, p({ status: 'SUGGESTED', productId: 'p2', rationale: 'same board' }), quote).product.genericName, 'CENTURY PRIMA FOLD');
+  const np = { genericName: 'NEW BOARD', manufacturer: 'X', group: 'Paper & Board', category: 'FBB', sub: '' };
+  const n = lineMatch(matcher, p({ status: 'NEW', newProduct: np, rationale: 'not in the master' }), quote);
+  assert.equal(n.status, 'NEW');
+  assert.equal(n.newProduct.genericName, 'NEW BOARD');
+  assert.equal(lineMatch(matcher, p({ status: 'SUGGESTED', productId: 'gone', rationale: 'x' }), quote).status, 'QUESTION',
+    'a product no longer in the master becomes a question');
+  assert.equal(lineMatch(matcher, p(null, 'ITC PEARL XL PAC'), { supplier: { name: 'SUDARSHAN PAPER AND BOARD PRIVATE LIMITED' } }).status, 'KNOWN',
+    'no proposal: the matcher decides');
+});

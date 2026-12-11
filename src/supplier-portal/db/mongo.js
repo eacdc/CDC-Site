@@ -19,7 +19,6 @@ import {
 } from '../models/proposals.js';
 import { poOrderSchema } from '../models/po-orders.js';
 import { masterCategorySchema, masterProductSchema, masterRateSchema } from '../models/item-master.js';
-import { UOM_SEED, AMBIGUOUS_UOMS } from '../config/uom-seed.js';
 
 /** Append-only: insert, and a reviewer's decision, and nothing else (models/proposals.js). */
 const APPEND_ONLY = {
@@ -34,21 +33,11 @@ let connecting = null;
 /** Live bindings — null until `ensureSupplierPortalReady()` has resolved. */
 export let SupplierGroup = null;
 export let QuoteDocument = null;
-export let QuoteLine = null;
-export let SupplierItem = null;
-export let ItemMapping = null;
-export let RateHistory = null;
-export let MappingQueue = null;
 export let DocumentSet = null;
-export let UomNormalisation = null;
 export let AuditLog = null;
 export let User = null;
-export let SupplierUser = null;
 export let Session = null;
-export let ItemClassification = null;
 export let DeliveryDateSnapshot = null;
-export let PaperBrandRule = null;
-export let InkTermRule = null;
 export let AutoQuote = null;
 export let MappingProposal = null;
 export let SupplierCorrection = null;
@@ -58,11 +47,8 @@ export let MasterProduct = null;
 export let MasterRate = null;
 
 const BINDINGS = [
-  'SpSupplierGroup', 'SpQuoteDocument', 'SpQuoteLine', 'SpSupplierItem',
-  'SpItemMapping', 'SpRateHistory', 'SpMappingQueue', 'SpDocumentSet',
-  'SpUomNormalisation', 'SpAuditLog', 'SpUser', 'SpSupplierUser',
-  'SpSession', 'SpItemClassification', 'SpDeliveryDateSnapshot',
-  'SpPaperBrandRule', 'SpInkTermRule', 'SpAutoQuote', 'SpMappingProposal', 'SpSupplierCorrection',
+  'SpSupplierGroup', 'SpQuoteDocument', 'SpDocumentSet', 'SpAuditLog', 'SpUser',
+  'SpSession', 'SpDeliveryDateSnapshot', 'SpAutoQuote', 'SpMappingProposal', 'SpSupplierCorrection',
   'SpPoOrder', 'SpMasterCategory', 'SpMasterProduct', 'SpMasterRate',
 ];
 
@@ -70,21 +56,11 @@ function assign(models) {
   ({
     SpSupplierGroup: SupplierGroup,
     SpQuoteDocument: QuoteDocument,
-    SpQuoteLine: QuoteLine,
-    SpSupplierItem: SupplierItem,
-    SpItemMapping: ItemMapping,
-    SpRateHistory: RateHistory,
-    SpMappingQueue: MappingQueue,
     SpDocumentSet: DocumentSet,
-    SpUomNormalisation: UomNormalisation,
     SpAuditLog: AuditLog,
     SpUser: User,
-    SpSupplierUser: SupplierUser,
     SpSession: Session,
-    SpItemClassification: ItemClassification,
     SpDeliveryDateSnapshot: DeliveryDateSnapshot,
-    SpPaperBrandRule: PaperBrandRule,
-    SpInkTermRule: InkTermRule,
     SpAutoQuote: AutoQuote,
     SpMappingProposal: MappingProposal,
     SpSupplierCorrection: SupplierCorrection,
@@ -130,7 +106,6 @@ export async function ensureSupplierPortalReady() {
       // Indexes are built explicitly rather than on model registration so a
       // slow build is visible in the logs instead of racing the first request.
       await Promise.all(Object.values(models).map((m) => m.ensureIndexes()));
-      await seedUomNormalisation();
     })();
   }
 
@@ -154,23 +129,6 @@ export async function withSuppliers(records = [], { quoteIdOf = (r) => r.autoQuo
   const ids = [...new Set(records.map((r) => String(quoteIdOf(r))))];
   const corrections = await SupplierCorrection.find({ autoQuoteId: { $in: ids } }).lean();
   return applyCorrections(records, corrections, { quoteIdOf });
-}
-
-/**
- * Seed the UOM table on first run. Existing rows are left alone — the purchase
- * team edits this table, and a redeploy must not undo their corrections.
- */
-async function seedUomNormalisation() {
-  const existing = await UomNormalisation.estimatedDocumentCount();
-  if (existing > 0) return;
-  const rows = [
-    ...UOM_SEED.map((u) => ({ ...u, raw: u.raw.toUpperCase(), isAmbiguous: false })),
-    ...AMBIGUOUS_UOMS.map((raw) => ({
-      raw: raw.toUpperCase(), canonical: null, factor: 1, isAmbiguous: true,
-    })),
-  ];
-  await UomNormalisation.insertMany(rows, { ordered: false });
-  console.log(`[SP] Seeded ${rows.length} UOM normalisation rows`);
 }
 
 /** The raw connection, for transactions and health checks. */

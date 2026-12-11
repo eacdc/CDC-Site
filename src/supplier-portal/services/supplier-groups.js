@@ -34,7 +34,7 @@
  */
 
 import {
-  ensureSupplierPortalReady, SupplierGroup, SupplierItem, RateHistory,
+  ensureSupplierPortalReady, SupplierGroup,
 } from '../db/mongo.js';
 import { supplierLedgers, suppliedItemGroupsByLedger } from './erp-ledgers.js';
 import { normaliseName, tokenSetRatio } from '../lib/text.js';
@@ -351,8 +351,7 @@ export async function refreshHistoricalGroups(site) {
 }
 
 /**
- * Merge one supplier into another: ledger refs, aliases, GSTINs, supplier items
- * and rate history all move, and the source name is kept as an alias so a
+ * Merge one supplier into another: ledger refs, aliases and GSTINs all move, and the source name is kept as an alias so a
  * future quote printing it still identifies.
  *
  * This is the correction path for the whole design. Suppliers are independent
@@ -381,17 +380,10 @@ export async function mergeGroups(sourceId, targetId, { actor } = {}) {
     },
   });
 
-  const [items, rates] = await Promise.all([
-    SupplierItem.updateMany({ supplierGroupId: source._id }, { $set: { supplierGroupId: target._id } }),
-    RateHistory.updateMany({ supplierGroupId: source._id }, { $set: { supplierGroupId: target._id } }),
-  ]);
-
   await SupplierGroup.deleteOne({ _id: source._id });
 
   return {
     mergedInto: target.name,
-    movedItems: items.modifiedCount,
-    movedRates: rates.modifiedCount,
     actor: actor || null,
   };
 }

@@ -1,10 +1,8 @@
 /**
  * Authentication and session context.
  *
- * Internal users and supplier users are separate identity spaces and the two
- * collections are never joined. A token identifies which space it belongs to,
- * and `requireAuth` refuses a supplier token on an internal route by
- * construction rather than by a check somebody has to remember to write.
+ * Only CDC users sign in here; a session of any other principal type is
+ * refused by `requireAuth`.
  *
  * The session carries the receiving context — `{site, erpUserId,
  * employeeLedgerId, warehouseId}` — because `UserMaster` and `LedgerMaster`
@@ -15,7 +13,7 @@
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import {
-  ensureSupplierPortalReady, User, SupplierUser, Session,
+  ensureSupplierPortalReady, User, Session,
 } from '../db/mongo.js';
 import { SITES } from '../config/constants.js';
 import { erpUserByName } from '../services/erp-ledgers.js';
@@ -264,45 +262,6 @@ export async function loginErpUser({
   };
 }
 
-/** Sign in a supplier user. Separate collection, separate principal type. */
-export async function loginSupplierUser({ email, password, userAgent, ip }) {
-  await ensureSupplierPortalReady();
-  const supplierUser = await SupplierUser.findOne({
-    email: String(email || '').toLowerCase().trim(), isActive: true,
-  });
-  const invalid = new Error('Email or password is incorrect.');
-  invalid.status = 401;
-  if (!supplierUser) throw invalid;
-  if (!await bcrypt.compare(String(password || ''), supplierUser.passwordHash)) throw invalid;
-
-  const token = crypto.randomBytes(32).toString('hex');
-  const expiresAt = new Date(Date.now() + SESSION_DAYS * 86400000);
-
-  await Session.create({
-    token,
-    principalType: 'SUPPLIER_USER',
-    principalId: supplierUser._id,
-    context: {},
-    expiresAt,
-    userAgent,
-    ip,
-  });
-
-  supplierUser.lastLoginAt = new Date();
-  await supplierUser.save();
-
-  return {
-    token,
-    expiresAt,
-    supplierUser: {
-      id: supplierUser._id,
-      email: supplierUser.email,
-      displayName: supplierUser.displayName,
-      supplierGroupId: supplierUser.supplierGroupId,
-    },
-  };
-}
-
 export async function logout(token) {
   await ensureSupplierPortalReady();
   await Session.deleteOne({ token });
@@ -311,9 +270,7 @@ export async function logout(token) {
 /**
  * Require an internal user.
  *
- * Populates `req.sp = {user, context, session}`. A supplier token is rejected
- * here rather than being allowed through to a controller that might forget to
- * scope its query.
+ * Populates `req.sp = {user, context, session}`.
  */
 export async function requireAuth(req, res, next) {
   try {
@@ -343,42 +300,6 @@ export async function requireAuth(req, res, next) {
       session,
       context: { ...session.context, site: requestedSite || session.context?.site },
       actor: user.email,
-    };
-    return next();
-  } catch (err) {
-    return next(err);
-  }
-}
-
-/**
- * Require a supplier user, and scope every downstream query to their group.
- *
- * `req.sp.supplierGroupId` is set here and is the only supplier id a supplier
- * route may use. Scoping at this layer rather than in each controller is what
- * keeps one supplier from ever seeing another's rates.
- */
-export async function requireSupplierAuth(req, res, next) {
-  try {
-    await ensureSupplierPortalReady();
-    const token = bearerToken(req);
-    if (!token) return res.status(401).json({ error: 'Not signed in.' });
-
-    const session = await Session.findOne({ token }).lean();
-    if (!session || session.expiresAt < new Date()) {
-      return res.status(401).json({ error: 'Session has expired. Sign in again.' });
-    }
-    if (session.principalType !== 'SUPPLIER_USER') {
-      return res.status(403).json({ error: 'This endpoint is for supplier logins.' });
-    }
-
-    const supplierUser = await SupplierUser.findById(session.principalId).lean();
-    if (!supplierUser?.isActive) return res.status(401).json({ error: 'Account is no longer active.' });
-
-    req.sp = {
-      supplierUser,
-      session,
-      supplierGroupId: supplierUser.supplierGroupId,
-      actor: supplierUser.email,
     };
     return next();
   } catch (err) {
@@ -421,21 +342,4 @@ export async function hashPassword(plain) {
     throw new Error('Password must be at least 8 characters.');
   }
   return bcrypt.hash(String(plain), 10);
-}
-
-/**
- * The scheduled run's key: `X-SP-Automation-Key`, matched against
- * `SP_AUTOMATION_KEY`. It opens the automation routes and nothing else - it is
- * not a session, carries no role, and cannot decide a proposal.
- */
-export function requireAutomationKey(req, res, next) {
-  const expected = String(process.env.SP_AUTOMATION_KEY || '').trim();
-  if (expected.length < 32) return res.status(503).json({ error: 'Automation is not configured on this server.' });
-  const given = Buffer.from(String(req.get('X-SP-Automation-Key') || ''));
-  const want = Buffer.from(expected);
-  if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) {
-    return res.status(401).json({ error: 'Automation key is missing or wrong.' });
-  }
-  req.sp = { automation: true, actor: 'scheduled-run' };
-  return next();
 }
