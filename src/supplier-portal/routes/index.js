@@ -57,6 +57,7 @@
  *   /proposals/*    reviewing and deciding its proposals (APPROVER)
  *   /dashboard/*    quote lines by item and by supplier, read-only (routes/dashboard.js)
  *   /po/*           Create PO: purchase orders from approved prices (routes/po.js)
+ *   /master/*       the supplier item master: categories, and adding read quotes to it (routes/master.js)
  */
 
 import { Router } from 'express';
@@ -76,6 +77,7 @@ import automationRoutes from './automation.js';
 import proposalRoutes from './proposals.js';
 import dashboardRoutes from './dashboard.js';
 import poRoutes from './po.js';
+import masterRoutes from './master.js';
 import { ensureSupplierPortalReady } from '../db/mongo.js';
 
 const router = Router();
@@ -115,6 +117,7 @@ router.use('/automation', automationRoutes);
 router.use('/proposals', proposalRoutes);
 router.use('/dashboard', dashboardRoutes);
 router.use('/po', poRoutes);
+router.use('/master', masterRoutes);
 
 /**
  * Error handler.
