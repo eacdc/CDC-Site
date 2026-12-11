@@ -58,7 +58,7 @@ function refuse(what) {
  * decision key, and a decision may only $set the decision fields on a
  * document still UNAPPROVED.
  */
-function appendOnly(schema, { decidable = false } = {}) {
+export function appendOnly(schema, { decidable = false } = {}) {
   schema.pre(WRITE_HOOKS, function guard() {
     if (!decidable || decisionScope.getStore() !== true || this.op !== 'updateOne') throw refuse(`${this.op}`);
     const update = this.getUpdate() || {};

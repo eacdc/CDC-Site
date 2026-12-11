@@ -18,11 +18,13 @@ import {
   autoQuoteSchema, mappingProposalSchema, supplierCorrectionSchema, lockModel, applyCorrections,
 } from '../models/proposals.js';
 import { poOrderSchema } from '../models/po-orders.js';
+import { masterCategorySchema, masterProductSchema, masterRateSchema } from '../models/item-master.js';
 import { UOM_SEED, AMBIGUOUS_UOMS } from '../config/uom-seed.js';
 
 /** Append-only: insert, and a reviewer's decision, and nothing else (models/proposals.js). */
 const APPEND_ONLY = {
   SpAutoQuote: autoQuoteSchema, SpMappingProposal: mappingProposalSchema, SpSupplierCorrection: supplierCorrectionSchema,
+  SpMasterCategory: masterCategorySchema, SpMasterProduct: masterProductSchema, SpMasterRate: masterRateSchema,
 };
 const SCHEMAS = { ...BASE_SCHEMAS, ...APPEND_ONLY, SpPoOrder: poOrderSchema };
 
@@ -51,6 +53,9 @@ export let AutoQuote = null;
 export let MappingProposal = null;
 export let SupplierCorrection = null;
 export let PoOrder = null;
+export let MasterCategory = null;
+export let MasterProduct = null;
+export let MasterRate = null;
 
 const BINDINGS = [
   'SpSupplierGroup', 'SpQuoteDocument', 'SpQuoteLine', 'SpSupplierItem',
@@ -58,7 +63,7 @@ const BINDINGS = [
   'SpUomNormalisation', 'SpAuditLog', 'SpUser', 'SpSupplierUser',
   'SpSession', 'SpItemClassification', 'SpDeliveryDateSnapshot',
   'SpPaperBrandRule', 'SpInkTermRule', 'SpAutoQuote', 'SpMappingProposal', 'SpSupplierCorrection',
-  'SpPoOrder',
+  'SpPoOrder', 'SpMasterCategory', 'SpMasterProduct', 'SpMasterRate',
 ];
 
 function assign(models) {
@@ -84,6 +89,9 @@ function assign(models) {
     SpMappingProposal: MappingProposal,
     SpSupplierCorrection: SupplierCorrection,
     SpPoOrder: PoOrder,
+    SpMasterCategory: MasterCategory,
+    SpMasterProduct: MasterProduct,
+    SpMasterRate: MasterRate,
   } = models);
 }
 

@@ -1,0 +1,47 @@
+/**
+ * The supplier item master (services/item-master.js).
+ *
+ *   GET  /master/categories            the allowed Group > Category > Sub Category
+ *   POST /master/categories            { group, category, sub?, note? } -> add one (APPROVER)
+ *   GET  /master/names                 manufacturers and products, for the pickers
+ *   GET  /master/quotes                read quotes with lines not yet in the master (?site=)
+ *   GET  /master/quotes/:id            one quote: each line, and what it is or may be in the master
+ *   POST /master/quotes/:id/lines      { lines: [...] } -> add lines to the master (BUYER, APPROVER)
+ *
+ * Everything is a new record. A buyer picks categories; only an approver adds one.
+ */
+
+import { Router } from 'express';
+import { requireAuth, requireRole } from '../middleware/auth.js';
+import {
+  listCategories, addCategory, masterNames, quotesWaiting, quoteForMaster, saveLines,
+} from '../services/item-master.js';
+
+const router = Router();
+router.use(requireAuth);
+
+router.get('/categories', async (req, res, next) => {
+  try { res.json({ categories: await listCategories() }); } catch (err) { next(err); }
+});
+
+router.post('/categories', requireRole('APPROVER'), async (req, res, next) => {
+  try { res.status(201).json(await addCategory(req.body || {}, req.sp.actor)); } catch (err) { next(err); }
+});
+
+router.get('/names', async (req, res, next) => {
+  try { res.json(await masterNames()); } catch (err) { next(err); }
+});
+
+router.get('/quotes', async (req, res, next) => {
+  try { res.json({ quotes: await quotesWaiting({ site: req.query.site || null }) }); } catch (err) { next(err); }
+});
+
+router.get('/quotes/:id', async (req, res, next) => {
+  try { res.json(await quoteForMaster(req.params.id)); } catch (err) { next(err); }
+});
+
+router.post('/quotes/:id/lines', requireRole('BUYER', 'APPROVER'), async (req, res, next) => {
+  try { res.status(201).json({ saved: await saveLines(req.params.id, req.body?.lines, req.sp.actor) }); } catch (err) { next(err); }
+});
+
+export default router;
