@@ -36,6 +36,7 @@ const { setDb, ready, closeDieBlock } = await import('../db.js');
 const { LocalStorage, setStorage } = await import('../storage.js');
 const { default: router } = await import('../routes.js');
 const { setErpSource, clearClientCache } = await import('../erp.js');
+const { drain } = await import('../bills/queue.js');
 
 /**
  * A made-up ERP: tests put job cards in fakeErp.jobs, each
@@ -173,6 +174,11 @@ function makeClient(base) {
 		const bytes = Buffer.from(await res.arrayBuffer());
 		let json = null;
 		if ((res.headers.get('content-type') || '').includes('json') && bytes.length) json = JSON.parse(bytes.toString('utf8'));
+		// a bill is read in the background: tests get it back once read (opts.noWait: as the upload answers)
+		if (method === 'POST' && res.status === 200 && !opts.noWait && /^\/invoices(\/[0-9a-f]{24}\/extract)?$/.test(path) && json?.id) {
+			await drain();
+			return call('GET', `/invoices/${json.id}`, undefined, opts);
+		}
 		return { status: res.status, body: json, bytes, headers: res.headers, text: bytes.toString('utf8') };
 	}
 	const c = {

@@ -1,6 +1,7 @@
 /**
  * Bills: upload a scan, read it, confirm and map, run the checks, pass or hold,
- * post reasons, reject.
+ * post reasons, reject. Reading is done in the background (bills/queue.js):
+ * an upload answers at once with the bill queued.
  */
 
 import { Router } from 'express';
@@ -18,6 +19,7 @@ import { upload, rateCardFor } from './core.js';
 import { qbool } from './orders.js';
 import { parse, z, isoDate } from '../validate.js';
 import { syncOrder } from '../fms.js';
+import { kick, setWorker, queuePositions } from '../bills/queue.js';
 
 const router = Router();
 const coordinator = requireRole('coordinator');
@@ -30,6 +32,11 @@ export const ORDER_FIELDS = Object.fromEntries([
 
 const failedChecks = (inv) => (inv.checks || []).filter((c) => !c.passed);
 const words = (s) => String(s).replace(/_/g, ' ');
+const WAITING = ['queued', 'reading'];
+/** A bill still in the reading queue cannot be changed yet (the reader would overwrite it). */
+function notWhileReading(inv) {
+	if (WAITING.includes(inv.read_state)) throw new ApiError(409, 'This bill is still being read. Try again once it is read.');
+}
 
 async function invoiceFor(id) {
 	const inv = await db().collection('invoices').findOne({ _id: oid(id, 'Bill not found') });
@@ -78,6 +85,8 @@ export async function invoiceView(inv) {
 	const d = jsonable(inv);
 	const v = inv.vendor_id ? await d0.collection('vendors').findOne({ _id: inv.vendor_id }) : null;
 	d.vendor_name = v ? v.name : null;
+	d.read_state = inv.read_state || 'done';
+	d.queue_position = inv.read_state === 'queued' ? (await queuePositions()).get(String(inv._id)) ?? null : null;
 	const ids = new Map();
 	for (const ln of inv.lines || []) {
 		for (const x of [ln.order_id, ...(ln.options || [])]) {
@@ -109,9 +118,12 @@ router.get('/invoices', h(async (req, res) => {
 	const vs = await db().collection('vendors').find({}, { projection: { name: 1 } }).toArray();
 	const names = new Map(vs.map((v) => [String(v._id), v.name]));
 	const list = await db().collection('invoices').find(q, { projection: { 'extraction.raw': 0 } }).sort({ uploaded_at: -1 }).limit(500).toArray();
+	const places = await queuePositions();
 	res.json(list.map((inv) => ({
 		id: String(inv._id), vendor_name: names.get(String(inv.vendor_id)) ?? null, invoice_no: inv.invoice_no ?? null, invoice_date: inv.invoice_date ?? null,
 		total: inv.total ?? null, status: inv.status, lines: (inv.lines || []).length, failed: failedChecks(inv).length, uploaded_at: jsonable(inv.uploaded_at ?? null),
+		read_state: inv.read_state || 'done', queue_position: places.get(String(inv._id)) ?? null,
+		read_error: inv.read_state === 'failed' ? inv.extraction?.error ?? null : null,
 	})));
 }));
 
@@ -126,7 +138,7 @@ async function buyerName() {
 	return s?.company?.name || '';
 }
 
-/** Run the reader and store its proposal (fields + mapping). Leaves the bill in draft. */
+/** Run the reader and store its proposal (fields + mapping). Leaves the bill in draft. -> the error, if it could not be read */
 async function read(inv, data, contentType, vendor) {
 	let raw = null;
 	let error = null;
@@ -152,7 +164,34 @@ async function read(inv, data, contentType, vendor) {
 		}
 	}
 	await db().collection('invoices').updateOne({ _id: inv._id }, { $set: upd });
+	return error;
 }
+
+/** The queue's worker: page pictures of a PDF for the screen, then the reader. */
+async function readQueued(inv) {
+	const { doc, data } = await loadFile(inv.scan_file);
+	const ctype = doc.content_type || inv.scan_type;
+	if (ctype === 'application/pdf' && !(inv.scan_pages || []).length) {
+		let pngs = [];
+		try {
+			pngs = await pagesInWorker(data, 110, 6);
+		} catch {
+			pngs = []; // the scan is kept; the screen shows the original instead
+		}
+		const by = inv.uploaded_by ? { _id: inv.uploaded_by } : null;
+		const name = doc.original_name || 'invoice';
+		const pages = [];
+		for (const [i, png] of pngs.entries()) pages.push((await saveFile(png, `${name}-page${i + 1}.png`, 'preview', 'image/png', by))._id);
+		if (pages.length) await db().collection('invoices').updateOne({ _id: inv._id }, { $set: { scan_pages: pages } });
+	}
+	const vendor = await db().collection('vendors').findOne({ _id: inv.vendor_id });
+	if (!vendor) {
+		await db().collection('invoices').updateOne({ _id: inv._id }, { $set: { extraction: { raw: null, error: 'The vendor of this bill is not found', model: null, at: utcnow(), confirmed_by: null, confirmed_at: null } } });
+		return 'vendor not found';
+	}
+	return read({ ...inv, lines: [] }, data, ctype, vendor);
+}
+setWorker(readQueued);
 
 router.post('/invoices', coordinator, upload.single('file'), h(async (req, res) => {
 	const vendor = await db().collection('vendors').findOne({ _id: oid(String(req.body?.vendor_id || ''), 'Vendor not found') });
@@ -164,34 +203,24 @@ router.post('/invoices', coordinator, upload.single('file'), h(async (req, res) 
 	if (!SCAN_TYPES.includes(ctype)) throw new ApiError(422, 'Upload the scan as a PDF or an image (JPG or PNG)');
 	const name = req.file.originalname || 'invoice';
 	const scan = await saveFile(data, name, 'invoice_scan', ctype, req.user);
-	const pages = [];
-	if (isPdf) {
-		let pngs = [];
-		try {
-			pngs = await pagesInWorker(data, 110, 6);
-		} catch {
-			pngs = []; // the scan is kept; the screen shows the original instead
-		}
-		for (const [i, png] of pngs.entries()) pages.push((await saveFile(png, `${name}-page${i + 1}.png`, 'preview', 'image/png', req.user))._id);
-	}
+	// the reading (and the page pictures) happen in the queue; the answer comes back at once
 	const inv = {
-		vendor_id: vendor._id, status: 'draft', scan_file: scan._id, scan_pages: pages, scan_type: ctype, invoice_no: null, invoice_date: null, fy: null,
+		vendor_id: vendor._id, status: 'draft', scan_file: scan._id, scan_pages: [], scan_type: ctype, read_state: 'queued', queued_at: utcnow(), invoice_no: null, invoice_date: null, fy: null,
 		po_numbers: [], lines: [], header_charges: [], taxable_value: null, tax: { cgst: 0, sgst: 0, igst: 0 }, round_off: 0, total: null,
 		checks: [], notes: [], legacy: false, uploaded_by: req.user._id, uploaded_at: utcnow(),
 	};
 	inv._id = (await db().collection('invoices').insertOne(inv)).insertedId;
 	await audit(req.user, 'invoice', inv._id, 'upload', null, { vendor_id: vendor._id, scan_file: scan._id });
-	await read(inv, data, ctype, vendor);
+	kick();
 	res.json(await invoiceView(await db().collection('invoices').findOne({ _id: inv._id })));
 }));
 
 router.post('/invoices/:id/extract', coordinator, h(async (req, res) => {
 	const inv = await invoiceFor(req.params.id);
 	if (inv.status !== 'draft') throw new ApiError(409, 'Only a draft bill can be read again');
-	const vendor = await db().collection('vendors').findOne({ _id: inv.vendor_id });
-	const { doc, data } = await loadFile(inv.scan_file);
-	await db().collection('invoices').updateOne({ _id: inv._id }, { $set: { lines: [] } });
-	await read({ ...inv, lines: [] }, data, doc.content_type || inv.scan_type, vendor);
+	notWhileReading(inv);
+	await db().collection('invoices').updateOne({ _id: inv._id }, { $set: { lines: [], read_state: 'queued', queued_at: utcnow() } });
+	kick();
 	res.json(await invoiceView(await db().collection('invoices').findOne({ _id: inv._id })));
 }));
 
@@ -236,6 +265,7 @@ router.put('/invoices/:id', coordinator, h(async (req, res) => {
 	// Save what the coordinator typed or corrected, without running the checks.
 	const inv = await invoiceFor(req.params.id);
 	if (!OPEN.includes(inv.status)) throw new ApiError(409, `A ${words(inv.status)} bill cannot be changed`);
+	notWhileReading(inv);
 	const body = parse(InvoiceIn, req.body);
 	const upd = fieldsFrom(body);
 	if (body.vendor_id && inv.status === 'draft') upd.vendor_id = oid(body.vendor_id, 'Vendor not found');
@@ -278,6 +308,7 @@ router.post('/invoices/:id/confirm', coordinator, h(async (req, res) => {
 	// The coordinator confirms the bill and its mapping; the checks run and the bill passes or is held.
 	const inv = await invoiceFor(req.params.id);
 	if (!OPEN.includes(inv.status)) throw new ApiError(409, `A ${words(inv.status)} bill cannot be confirmed again`);
+	notWhileReading(inv);
 	const body = parse(InvoiceIn, req.body);
 	const fields = fieldsFrom(body);
 	if (body.vendor_id && inv.status === 'draft') fields.vendor_id = oid(body.vendor_id, 'Vendor not found');
