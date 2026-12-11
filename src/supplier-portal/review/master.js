@@ -37,11 +37,23 @@ async function masterTab() {
       </div>
       <div id="mQuotes"><div class="skeleton"></div></div>
     </section>
-    <section class="panel up-pane" id="mOne" hidden></section>`;
+    <section class="panel up-pane" id="mOne" hidden></section>
+    <section class="panel up-pane" id="mProd">
+      <div class="up-actions"><div><h2>Products in the master</h2>
+        <span class="muted" id="mpCount">Loading…</span></div></div>
+      <div class="s-filters mp-filters">
+        <label>Group<select id="mpGroup"></select></label>
+        <label>Category<select id="mpCat"></select></label>
+        <label class="mp-q">Name<input type="search" id="mpQ" placeholder="e.g. Pearl, Technomelt, BOPP" autocomplete="off"></label>
+      </div>
+      <div id="mpList"><div class="skeleton"></div></div>
+    </section>`;
   $('mCatsBtn').onclick = showCategories;
   if ($('mAddCat')) $('mAddCat').onclick = () => addCategoryDlg();
   await loadMasterRefs();
   loadMasterQuotes();
+  productFilters();
+  loadProducts();
 }
 
 async function loadMasterRefs(force = false) {
@@ -69,7 +81,7 @@ async function loadMasterQuotes() {
 
 async function openMasterQuote(id) {
   const one = $('mOne');
-  one.hidden = false; $('mList').hidden = true;
+  one.hidden = false; $('mList').hidden = true; $('mProd').hidden = true;
   one.innerHTML = '<div class="skeleton"></div>';
   window.scrollTo(0, 0);
   try {
@@ -80,7 +92,7 @@ async function openMasterQuote(id) {
 
 function closeMasterQuote() {
   mQuote = null;
-  $('mOne').hidden = true; $('mList').hidden = false;
+  $('mOne').hidden = true; $('mList').hidden = false; $('mProd').hidden = false;
   loadMasterQuotes();
 }
 
@@ -296,4 +308,65 @@ function masterDatalists() {
   if (!$('mProducts')) document.body.insertAdjacentHTML('beforeend', '<datalist id="mProducts"></datalist><datalist id="mMakers"></datalist>');
   $('mProducts').innerHTML = mNames.products.map((p) => `<option value="${esc(prodLabel(p))}">`).join('');
   $('mMakers').innerHTML = mNames.manufacturers.map((m) => `<option value="${esc(m)}">`).join('');
+}
+
+/* ---------- Products in the master ---------- */
+
+let mpSeq = 0;
+let mpTimer = null;
+
+/** Group, then the categories in it: only what the master holds. */
+function productFilters(group = '') {
+  const groups = [...new Set(mCats.map((c) => c.group))];
+  $('mpGroup').innerHTML = `<option value="">All groups</option>${groups.map((g) => opt(g, g, g === group)).join('')}`;
+  const cats = group ? [...new Set(mCats.filter((c) => c.group === group).map((c) => c.category))] : [];
+  $('mpCat').innerHTML = `<option value="">All categories</option>${cats.map((c) => opt(c, c)).join('')}`;
+  $('mpCat').disabled = !cats.length;
+  $('mpGroup').onchange = () => { productFilters($('mpGroup').value); loadProducts(); };
+  $('mpCat').onchange = loadProducts;
+  $('mpQ').oninput = () => { clearTimeout(mpTimer); mpTimer = setTimeout(loadProducts, 300); };
+}
+
+async function loadProducts() {
+  const mine = ++mpSeq;
+  const qs = new URLSearchParams({ group: $('mpGroup').value, category: $('mpCat').value, q: $('mpQ').value.trim(), site });
+  try {
+    const { products } = await api(`/master/products?${qs}`);
+    if (mine !== mpSeq || !$('mpList')) return;
+    renderProducts(products);
+  } catch (err) { if ($('mpList')) $('mpList').innerHTML = `<p class="muted">${esc(err.message)}</p>`; }
+}
+
+const kg = (v) => (v == null ? '—' : `₹${Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`);
+const mpDay = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: '2-digit' }) : '—');
+
+function renderProducts(rows) {
+  const suppliers = rows.reduce((n, r) => n + r.rates, 0);
+  $('mpCount').textContent = `${rows.length} product${rows.length === 1 ? '' : 's'}, ${suppliers} rate${suppliers === 1 ? '' : 's'} for ${SITE_NAME[site] || site} (and rates with no plant). Click a product for its rates.`;
+  if (!rows.length) { $('mpList').innerHTML = '<p class="muted">No product matches.</p>'; return; }
+  let last = null;
+  const body = rows.map((r, i) => {
+    const head = `${r.group} › ${r.category}`;
+    const band = head !== last ? `<tr class="mp-band"><td colspan="5">${esc(head)}</td></tr>` : '';
+    last = head;
+    return `${band}<tr class="mp-row" data-p="${i}" tabindex="0">
+      <td class="s-prod"><strong>${esc(r.genericName)}</strong><small>${esc(r.manufacturer)}${r.sub ? ` · ${esc(r.sub)}` : ''}</small></td>
+      <td data-l="Suppliers">${r.suppliers}</td>
+      <td class="num" data-l="Lowest ₹/KG"><strong>${kg(r.lowestPerKg)}</strong></td>
+      <td data-l="Newest quote">${mpDay(r.newestQuote)}</td>
+      <td class="s-act"><button type="button" class="ghost" data-p="${i}">Rates</button></td>
+    </tr>`;
+  }).join('');
+  $('mpList').innerHTML = `<div class="dt-wrap"><table class="dt s-table mp-table"><thead><tr>
+    <th>Product</th><th>Suppliers</th><th class="num">Lowest ₹/KG</th><th>Newest quote</th><th></th></tr></thead><tbody>${body}</tbody></table></div>`;
+  const open = (i) => {
+    const r = rows[Number(i)];
+    store.set('spSearch', JSON.stringify({ q: r.genericName, group: r.group, category: r.category, sub: r.sub || '', plant: site, latest: true }));
+    showTab('search');
+    window.scrollTo(0, 0);
+  };
+  $('mpList').querySelectorAll('.mp-row').forEach((tr) => {
+    tr.onclick = () => open(tr.dataset.p);
+    tr.onkeydown = (e) => { if (e.key === 'Enter') open(tr.dataset.p); };
+  });
 }
