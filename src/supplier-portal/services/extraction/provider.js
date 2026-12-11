@@ -2,10 +2,10 @@
  * Extraction provider interface.
  *
  * Claude (the default) and GPT-4o vision sit behind a single interface so
- * either can be swapped in. They read SUPPLIER INVOICES only, for receiving
- * (GRN Creator). Quotes are read by the scheduled run and the portal makes no
- * model call for them: `getProvider` hands out the invoice methods and
- * refuses `extractQuote` and `adjudicate`. Everything downstream — review screen, matching,
+ * either can be swapped in. They read supplier invoices for receiving (GRN
+ * Creator), and a supplier quote when a user clicks Check on it
+ * (services/quote-check.js). `getProvider` refuses `adjudicate`: matching a
+ * quote line is the item master's, with no model call. Everything downstream — review screen, matching,
  * rate history — consumes the shape defined here and never the provider's own
  * response.
  *
@@ -338,11 +338,12 @@ export const AdjudicationSchema = z.object({
  */
 
 /**
- * Quote reading and line matching are the scheduled run's: a Claude session on
- * CDC's PC that reads the quotes folder and portal uploads every hour and
- * posts to /automation. No model is called for a quote from this server.
+ * Quotes are read when a user clicks Check on an uploaded file
+ * (services/quote-check.js), one extraction call per file; CDC allowed this
+ * on 11 Dec 2026. Matching a line to the item master makes no model call, so
+ * `adjudicate` stays refused.
  */
-export const MODEL_CALLS_REMOVED = 'The supplier portal no longer reads quotes itself: the scheduled run reads them within the hour and its proposals appear on the review page.';
+export const MODEL_CALLS_REMOVED = 'Matching quote lines by model is switched off: the item master matcher does it.';
 
 export function modelCallsRemoved() {
   const err = new Error(MODEL_CALLS_REMOVED);
@@ -351,14 +352,14 @@ export function modelCallsRemoved() {
   return err;
 }
 
-/** What a caller may use: invoices for receiving, and nothing for quotes. */
+/** What a caller may use: invoices for receiving, and reading a quote on Check. */
 function invoicesOnly(provider) {
   const refuse = async () => { throw modelCallsRemoved(); };
   return Object.freeze({
     name: provider.name,
     extractInvoice: provider.extractInvoice.bind(provider),
     detectOrientation: provider.detectOrientation.bind(provider),
-    extractQuote: refuse,
+    extractQuote: provider.extractQuote.bind(provider),
     adjudicate: refuse,
   });
 }

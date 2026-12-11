@@ -1,5 +1,6 @@
 /**
- * Reviewing what the scheduled run proposed.
+ * Quotes that were read: the uploads list, and correcting who sent a quote.
+ * The Indus-item routes below served the Review tab, retired on 11 Dec 2026.
  *
  *   GET  /proposals/quotes                 quotes with lines waiting (?all=1 for every quote)
  *   GET  /proposals/quotes/:id             one quote: its file and every line
@@ -12,7 +13,7 @@
  *   GET  /proposals/uploads                files uploaded on the review page at the site, and whether they were read
  *
  * A decision is the only change any of these records ever takes, and it needs
- * a signed-in APPROVER: the automation key does not open this router. A
+ * a signed-in APPROVER. A
  * supplier correction is a new record beside the quote, also an APPROVER's.
  */
 

@@ -1,228 +1,29 @@
 /**
- * Quotes read by the scheduled run, and the item proposed for each line.
- *
- * The run is a Claude session on CDC's PC, started hourly by a scheduled task.
- * It reads the folder, matches lines with the same rules as the portal plus
- * its own judgement, and posts the result here. It never writes to Mongo
- * itself, and this server makes no model calls for it.
+ * Quotes read on Check (services/quote-check.js) and their lines: the uploads
+ * list, and an approver's correction of who sent a quote. Indus-item
+ * decisions on the lines are kept for the records made before 11 Dec 2026,
+ * when quotes moved to the item master.
  *
  * Everything written here is a new record (models/proposals.js). The only
  * change ever made to one is a reviewer's decision.
  */
 
-import { z } from 'zod';
 import {
   ensureSupplierPortalReady, AutoQuote, MappingProposal, QuoteDocument, SupplierGroup, SupplierCorrection,
-  MasterCategory, MasterProduct, withSuppliers,
+  withSuppliers,
 } from '../db/mongo.js';
 import { decideProposal, currentProposals, lineKey } from '../models/proposals.js';
-import { SITES, PLANTS } from '../config/constants.js';
-import { sha256Of } from './quote-files.js';
+import { PLANTS } from '../config/constants.js';
 import { getItem, getItems, paperItemsInGsmRange } from './erp-items.js';
 import {
   PAPER_GROUP_IDS, cleanBand, itemInBand, itemInBandRule, bandLabel, bandChoices,
 } from './paper/band.js';
-import { uploadBuffer, viewUrl } from '../../lib/r2-storage.js';
-
-const str = () => z.string().trim().max(2000).nullish();
-const num = () => z.number().finite().nullish();
-
-const EvidenceSchema = z.object({ kind: z.string().max(40), text: z.string().max(2000) });
-
-const ProposalSchema = z.object({
-  itemId: z.number().int().positive().nullish(),
-  itemName: str(),
-  method: z.enum(['APPROVED_MAPPING', 'PRODUCT_CODE', 'BILL_HISTORY', 'RATE_ANCHOR', 'SPEC_TUPLE',
-    'NAME_SIMILARITY', 'PAPER_BAND', 'JUDGEMENT', 'NONE']),
-  confidence: z.number().min(0).max(1).nullish(),
-  rationale: str(),
-  evidence: z.array(EvidenceSchema).max(20).default([]),
-  alternatives: z.array(z.object({ itemId: z.number().int(), itemName: str(), lastPaidRate: num() })).max(8).default([]),
-  question: str(),
-  // A paper band (paper/band.js): one a reviewer approved for this wording,
-  // proposed again, or the one the rules read off the quote (PAPER_BAND).
-  band: z.object({
-    quality: z.string().trim().min(1).max(200),
-    mills: z.array(z.string().trim().max(200)).max(50).default([]),
-    groupIds: z.array(z.number().int()).max(2).default([]),
-    gsmFrom: z.number().positive(),
-    gsmTo: z.number().positive(),
-    excludeItemIds: z.array(z.number().int().positive()).max(5000).default([]),
-    includeItemIds: z.array(z.number().int().positive()).max(5000).default([]),
-    itemCount: z.number().int().nullish(),
-  }).nullish(),
-});
-
-/** What the run proposes a line is in the item master. */
-export const MasterProposalSchema = z.object({
-  status: z.enum(['KNOWN', 'SUGGESTED', 'NEW', 'QUESTION']),
-  productId: z.string().regex(/^[0-9a-f]{24}$/).nullish(),
-  newProduct: z.object({
-    genericName: z.string().trim().min(2).max(160),
-    manufacturer: z.string().trim().min(1).max(80),
-    group: z.string().trim().min(1).max(60),
-    category: z.string().trim().min(1).max(80),
-    sub: z.string().trim().max(80).default(''),
-  }).nullish(),
-  confidence: z.number().min(0).max(1).nullish(),
-  rationale: str(),
-  question: str(),
-}).superRefine((m, ctx) => {
-  const need = (ok, message) => { if (!ok) ctx.addIssue({ code: 'custom', message }); };
-  if (m.status === 'KNOWN' || m.status === 'SUGGESTED') need(m.productId && !m.newProduct, `${m.status} needs productId, and no newProduct.`);
-  if (m.status === 'NEW') need(m.newProduct && !m.productId, 'NEW needs newProduct, and no productId.');
-  if (m.status === 'QUESTION') need(Boolean(m.question), 'QUESTION needs the question.');
-  if (m.status !== 'KNOWN') need(Boolean(m.rationale || m.question), 'Say why: rationale, or the question.');
-});
-
-const LineSchema = z.object({
-  lineNo: z.number().int().nullish(),
-  site: z.enum(SITES).nullish(),
-  line: z.object({
-    productName: z.string().trim().min(1).max(500),
-    productCode: str(), brand: str(), grade: str(),
-    gsmFrom: num(), gsmTo: num(), sizeText: str(),
-    packSize: str(), rateText: str(), uom: str(), notes: str(),
-    form: z.enum(['Reel', 'Sheet']).nullish(), supply: z.enum(['Mill order', 'Ex-stock']).nullish(),
-  }),
-  rate: z.object({
-    rate: num(), uom: str(), ratePerBaseUom: num(), flags: z.array(z.string().max(60)).max(30).default([]),
-  }).default({}),
-  // Indus items are no longer proposed; older payloads may still carry one.
-  proposal: ProposalSchema.default({ method: 'NONE' }),
-  master: MasterProposalSchema,
-});
-
-/** What the run sends with a file. Anything else is dropped, including any status. */
-export const RunPayloadSchema = z.object({
-  sha256: z.string().regex(/^[0-9a-f]{64}$/),
-  fileName: z.string().trim().min(1).max(300),
-  portalDocumentId: z.string().regex(/^[0-9a-f]{24}$/).nullish(),
-  site: z.enum(SITES).nullish(),
-  supplier: z.object({ name: str(), gstin: str() }).default({}),
-  documentDate: str(), effectiveFrom: str(), validTill: str(), materialClass: str(),
-  terms: z.record(z.string(), z.any()).nullish(),
-  questions: z.array(z.object({ kind: z.string().max(40), text: z.string().max(1000), lineNos: z.array(z.number().int()).default([]) })).max(100).default([]),
-  rulesVersion: z.string().trim().min(1).max(100),
-  runId: z.string().trim().min(1).max(100),
-  lines: z.array(LineSchema).max(1000),
-});
+import { viewUrl } from '../../lib/r2-storage.js';
 
 function fail(status, message) {
   const err = new Error(message);
   err.status = status;
   return err;
-}
-
-/** Has this exact file been read before? */
-export async function findBySha(sha256) {
-  await ensureSupplierPortalReady();
-  return AutoQuote.findOne({ sha256 }).select('_id fileName createdAt').lean();
-}
-
-/**
- * Store one run's reading of one file: the file to R2, then the quote and its
- * proposals as new records. Refused when the file was already read - a second
- * reading is not a correction, and nothing here can be overwritten.
- */
-export async function recordRun({ file, payload }) {
-  await ensureSupplierPortalReady();
-  const data = RunPayloadSchema.parse(payload);
-  if (!file?.buffer?.length) throw fail(400, 'The quote file is required.');
-  if (sha256Of(file.buffer) !== data.sha256) throw fail(400, 'The file does not match its sha256.');
-  if (await findBySha(data.sha256)) throw fail(409, 'This file has already been read.');
-  if (!data.site && data.lines.some((l) => !l.site)) {
-    throw fail(400, 'Every line needs a site: give the quote one, or each line its own.');
-  }
-
-  const masters = await checkedMasterProposals(data.lines);
-
-  const stored = await uploadBuffer({ folder: 'supplier-portal/auto-quotes', buffer: file.buffer, contentType: file.mimetype });
-  const quote = await AutoQuote.create({
-    sha256: data.sha256,
-    fileName: data.fileName,
-    fileKey: stored.key || stored,
-    contentType: file.mimetype,
-    portalDocumentId: data.portalDocumentId || null,
-    site: data.site || null,
-    supplier: data.supplier,
-    documentDate: data.documentDate, effectiveFrom: data.effectiveFrom, validTill: data.validTill,
-    materialClass: data.materialClass,
-    terms: data.terms || null,
-    questions: data.questions,
-    rulesVersion: data.rulesVersion,
-    runId: data.runId,
-    lineCount: data.lines.length,
-  });
-
-  // Status is not the run's to set: every proposal starts UNAPPROVED.
-  const proposals = data.lines.map((l, i) => ({
-    autoQuoteId: quote._id,
-    site: l.site || data.site,
-    supplier: data.supplier,
-    lineNo: l.lineNo ?? null,
-    line: l.line,
-    rate: l.rate,
-    proposal: { ...l.proposal, itemId: l.proposal.itemId ?? null, band: l.proposal.band ?? null },
-    master: masters[i],
-    rulesVersion: data.rulesVersion,
-    runId: data.runId,
-    status: 'UNAPPROVED',
-  }));
-  if (proposals.length) await MappingProposal.insertMany(proposals, { ordered: true });
-  return { autoQuoteId: quote._id, lines: proposals.length };
-}
-
-/**
- * The run's master proposals, held to the master as it is now: a product it
- * names must exist, and a new product must sit in a category that exists.
- * One that does not becomes a question for the reviewer rather than refusing
- * the whole quote.
- */
-async function checkedMasterProposals(lines) {
-  const ids = lines.map((l) => l.master?.productId).filter(Boolean);
-  const [found, cats] = await Promise.all([
-    MasterProduct.find({ _id: { $in: ids } }).select('_id').lean(),
-    MasterCategory.find({}).lean(),
-  ]);
-  const products = new Set(found.map((p) => String(p._id)));
-  const key = (c) => [c.group, c.category, c.sub || ''].join('\u0001');
-  const allowed = new Set(cats.map(key));
-  return lines.map((l) => {
-    const m = { ...l.master, productId: l.master.productId || null, newProduct: l.master.newProduct || null };
-    if (m.productId && !products.has(m.productId)) {
-      return { status: 'QUESTION', question: `The run named a product that is not in the master. ${m.rationale || ''}`.trim(), rationale: m.rationale || null };
-    }
-    if (m.newProduct && !allowed.has(key(m.newProduct))) {
-      const where = [m.newProduct.group, m.newProduct.category, m.newProduct.sub].filter(Boolean).join(' > ');
-      return {
-        status: 'QUESTION',
-        question: `New product ${m.newProduct.genericName} (${m.newProduct.manufacturer}) needs a category: "${where}" is not in the list. An approver may add it.`,
-        rationale: m.rationale || null,
-      };
-    }
-    return m;
-  });
-}
-
-/**
- * Quotes uploaded through the portal that no run has read yet. The portal
- * makes no model calls any more, so these wait for the next scheduled run.
- */
-export async function pendingPortalUploads({ limit = 50 } = {}) {
-  await ensureSupplierPortalReady();
-  const read = await AutoQuote.find({ portalDocumentId: { $ne: null } }).distinct('portalDocumentId');
-  const docs = await QuoteDocument.find({
-    _id: { $nin: read }, storageKey: { $ne: null }, status: { $nin: ['REJECTED', 'DELETED'] },
-  }).sort({ createdAt: 1 }).limit(limit)
-    .select('_id originalFilename mimeType sha256 storageKey plantScope supplierGroupId uploaderSupplier uploadNote uploadedBy createdAt').lean();
-  const groups = await groupsById(docs.map((d) => d.supplierGroupId));
-  return Promise.all(docs.map(async (d) => ({
-    portalDocumentId: d._id, fileName: d.originalFilename, mimeType: d.mimeType, sha256: d.sha256,
-    plantScope: d.plantScope || [], uploadedAt: d.createdAt, uploadedBy: d.uploadedBy || null,
-    supplier: uploaderSupplier(d, groups), note: d.uploadNote || null,
-    downloadUrl: await viewUrl(d.storageKey, 900),
-  })));
 }
 
 async function groupsById(ids = []) {
@@ -251,7 +52,7 @@ export async function recentPortalUploads({ site = null, limit = 50 } = {}) {
     // Uploads name the plant (KOLKATA); none named means either.
     ...(site ? { $or: [{ plantScope: PLANTS[site] || site }, { plantScope: { $size: 0 } }] } : {}),
   }).sort({ createdAt: -1 }).limit(Math.min(Number(limit) || 50, 200))
-    .select('_id originalFilename mimeType plantScope supplierGroupId uploaderSupplier uploadNote uploadedBy status createdAt').lean();
+    .select('_id originalFilename mimeType plantScope supplierGroupId uploaderSupplier uploadNote uploadedBy status extraction createdAt').lean();
   const quotes = await AutoQuote.find({ portalDocumentId: { $in: docs.map((d) => d._id) } })
     .select('_id portalDocumentId supplier lineCount createdAt').lean();
   const byDoc = new Map((await withSuppliers(quotes, { quoteIdOf: (q) => q._id })).map((q) => [String(q.portalDocumentId), q]));
@@ -262,7 +63,8 @@ export async function recentPortalUploads({ site = null, limit = 50 } = {}) {
       _id: d._id, fileName: d.originalFilename, mimeType: d.mimeType, plantScope: d.plantScope || [],
       uploadedBy: d.uploadedBy || null, uploadedAt: d.createdAt, note: d.uploadNote || null,
       supplier: uploaderSupplier(d, groups),
-      state: q ? 'READ' : (d.status === 'REJECTED' ? 'REJECTED' : 'WAITING'),
+      state: q ? 'CHECKED' : d.status === 'REJECTED' ? 'REJECTED' : d.status === 'EXTRACTING' ? 'CHECKING' : d.extraction?.error ? 'FAILED' : 'WAITING',
+      error: q ? null : d.extraction?.error || null,
       quote: q ? { _id: q._id, supplier: q.supplier, lineCount: q.lineCount, readAt: q.createdAt } : null,
     };
   });

@@ -1,10 +1,11 @@
 /**
- * Mapping proposals: what the scheduled run thinks each quote line is.
+ * Quotes as read, and each line with what it may be.
  *
- * The scheduled run (a Claude session on CDC's PC, not an API call from this
- * server) reads each new quote, proposes an Indus item for every line, and
- * sends both here through the automation API. Nothing it proposes is used for
- * a price until a person approves it.
+ * A quote is read when a user clicks Check on an uploaded file
+ * (services/quote-check.js); each line carries what the item master makes of
+ * it (`master`). Until 11 Dec 2026 an hourly run read quotes and proposed an
+ * Indus item per line (`proposal`); those records stay as they were. Nothing
+ * here is used for a price until a person saves the line to the master.
  *
  * APPEND-ONLY, BY CONSTRUCTION. Both collections take inserts and nothing
  * else - no update, replace or delete, from any caller - with one exception:
@@ -103,7 +104,7 @@ const evidenceSchema = new Schema({
 }, { _id: false });
 
 /**
- * One file the scheduled run read. The file itself is in R2; `fileKey` finds
+ * One file that was read. The file itself is in R2; `fileKey` finds
  * it for the review page.
  */
 export const autoQuoteSchema = new Schema({
@@ -166,7 +167,7 @@ export const mappingProposalSchema = new Schema({
   },
   /**
    * What the line is in the supplier item master (models/item-master.js), as
-   * the run proposes it. A person confirms it on the Item master tab; nothing
+   * the matcher found it. A person confirms it on the Item master tab; nothing
    * enters the master before that.
    */
   master: {

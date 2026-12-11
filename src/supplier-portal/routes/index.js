@@ -20,14 +20,13 @@
  *   POST   /suppliers/reconcile     map unassigned ledgers to groups
  *   POST   /suppliers/merge
  *
- *   POST   /quotes/file             upload a quote file for the hourly run (routes/quotes.js)
+ *   POST   /quotes/file             upload a quote file; POST /quotes/:id/check reads it (routes/quotes.js)
  *
  *   POST   /receiving/document-sets
  *   POST   /receiving/document-sets/:id/extract
  *   POST   /receiving/document-sets/:id/match
  *   POST   /receiving/document-sets/:id/post
  *
- *   /automation/*   the scheduled run's add-only API (automation key)
  *   /proposals/*    the quotes the run read, and correcting a quote's supplier (APPROVER)
  *   /dashboard/*    quote lines by item and by supplier, read-only (routes/dashboard.js)
  *   /po/*           Create PO: purchase orders (routes/po.js)
@@ -40,7 +39,6 @@ import erpRoutes from './erp.js';
 import supplierRoutes from './suppliers.js';
 import quoteRoutes from './quotes.js';
 import receivingRoutes from './receiving.js';
-import automationRoutes from './automation.js';
 import proposalRoutes from './proposals.js';
 import dashboardRoutes from './dashboard.js';
 import poRoutes from './po.js';
@@ -73,7 +71,6 @@ router.use('/erp', erpRoutes);
 router.use('/suppliers', supplierRoutes);
 router.use('/quotes', quoteRoutes);
 router.use('/receiving', receivingRoutes);
-router.use('/automation', automationRoutes);
 router.use('/proposals', proposalRoutes);
 router.use('/dashboard', dashboardRoutes);
 router.use('/po', poRoutes);

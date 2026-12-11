@@ -11,7 +11,7 @@
  *                        what rate, GSM, plant and date.
  *
  * Seeded once from the team's sheet (scripts/item-master/seed.mjs); quotes
- * the scheduled run reads are added on the review page's Item master tab,
+ * read on Check are added on the review page's Item master tab,
  * and an approver corrects a rate by adding its replacement.
  *
  * APPEND-ONLY, like the proposals (models/proposals.js): inserts, nothing

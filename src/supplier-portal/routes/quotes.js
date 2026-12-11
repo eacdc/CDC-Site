@@ -3,10 +3,11 @@
  *
  *   POST /quotes/file        { file, plantScope, supplierGroupId | supplierName, note } (BUYER, APPROVER)
  *   POST /quotes/worksheet   the same, under its old name
+ *   POST /quotes/:id/check   read the uploaded file with Claude and match its lines to the master (BUYER, APPROVER)
+ *   GET  /quotes/:id/check   where that check stands: CHECKING, CHECKED, FAILED or WAITING
  *
- * A file is stored, not read: the portal makes no model calls. The hourly run
- * reads it (/automation/portal-uploads) and its lines appear on the Item
- * master tab.
+ * Uploading stores the file. Check reads it (services/quote-check.js), in the
+ * background; its lines then appear on the Item master tab.
  */
 
 import { Router } from 'express';
@@ -14,6 +15,7 @@ import multer from 'multer';
 import { requireAuth, requireRole, requireSite } from '../middleware/auth.js';
 import { ensureSupplierPortalReady, QuoteDocument, SupplierGroup } from '../db/mongo.js';
 import { sha256Of, sameFileUploaded } from '../services/quote-files.js';
+import { startCheck, checkStatus } from '../services/quote-check.js';
 import { uploadBuffer } from '../../lib/r2-storage.js';
 
 const router = Router();
@@ -38,7 +40,7 @@ function docTypeFor({ mimeType, originalFilename }) {
 }
 
 /**
- * Upload a quote: store it for the hourly run to read.
+ * Upload a quote: store it, for Check to read.
  *
  * The file comes through the API rather than going straight to storage on a
  * presigned URL. That costs a hop through this process — 25 MB at CDC's volume
@@ -99,18 +101,11 @@ async function uploadQuoteFile(req, res, next) {
       uploadedBy: req.sp.actor,
     });
 
-    // Stored, not read: the portal makes no model calls. The scheduled run
-    // picks this up from /automation/portal-uploads within the hour, and its
-    // lines appear on the Item master tab.
-    return res.status(202).json({
-      documentId: doc._id,
-      queued: true,
-      message: 'Uploaded. The scheduled run will read it within the hour; its lines will appear on the Item master tab.',
-    });
+    return res.status(201).json({ documentId: doc._id, message: 'Uploaded. Click Check to read it.' });
   } catch (err) { return next(err); }
 }
 
-/** What the scheduled run can lay out for reading (scripts/supplier-portal-run/prepare.mjs). */
+/** What Check can read (services/quote-check.js). */
 export const READABLE_QUOTE_FILES = ['.pdf', '.jpg', '.jpeg', '.png', '.webp', '.xlsx', '.xls', '.csv', '.docx', '.txt'];
 export const readableQuoteFile = (name) => READABLE_QUOTE_FILES.includes(String(name || '').toLowerCase().match(/\.[a-z0-9]+$/)?.[0]);
 
@@ -120,5 +115,15 @@ router.post('/file', ...uploadGuards, uploadQuoteFile);
 // The same handler under its old name. `/worksheet` predates this route
 // handling every format, and a deployed frontend may still be calling it.
 router.post('/worksheet', ...uploadGuards, uploadQuoteFile);
+
+const objectId = (req, res, next) => (/^[0-9a-f]{24}$/.test(req.params.id) ? next() : res.status(404).json({ error: 'Upload not found.' }));
+
+router.post('/:id/check', objectId, requireRole('BUYER', 'APPROVER'), async (req, res, next) => {
+  try { res.status(202).json(await startCheck(req.params.id, req.sp.actor)); } catch (err) { next(err); }
+});
+
+router.get('/:id/check', objectId, async (req, res, next) => {
+  try { res.json(await checkStatus(req.params.id)); } catch (err) { next(err); }
+});
 
 export default router;

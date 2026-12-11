@@ -1,5 +1,5 @@
 /**
- * The review page's Item master tab: adding the quotes the run read to the
+ * The review page's Item master tab: adding the quotes read on Check to the
  * supplier item master (routes/master.js).
  *
  * Each line arrives with what the master makes of it: Known (the same name is
@@ -127,7 +127,7 @@ function savedLine(l) {
 function openLine(l, i) {
   const m = l.match || { status: 'NEW', candidates: [] };
   const p = m.product;
-  const np = m.status === 'NEW' ? m.newProduct : null; // the run's proposed new product
+  const np = m.status === 'NEW' ? m.newProduct : null; // a proposed new product
   const line = l.line || {};
   const rate = l.rate?.rate ?? (Number.isFinite(Number(line.rateText)) ? Number(line.rateText) : '');
   const uom = (l.rate?.uom || line.uom || '').toUpperCase();
@@ -146,7 +146,7 @@ function openLine(l, i) {
       <span class="muted">${esc(line.rateText || '')}</span>
     </div>
     ${line.notes ? `<div class="muted m-notes">${esc(line.notes)}</div>` : ''}
-    <div class="m-why ${m.status === 'QUESTION' ? '' : 'muted'}">${m.by === 'run' ? '<strong>Run:</strong> ' : ''}${esc(m.why || '')}</div>
+    <div class="m-why ${m.status === 'QUESTION' ? '' : 'muted'}">${esc(m.why || '')}</div>
     <label class="up-field"><span class="up-label">Product</span>
       <select data-f="product"${ro}>
         ${p || np ? '' : opt('', 'Choose a product…', true)}
