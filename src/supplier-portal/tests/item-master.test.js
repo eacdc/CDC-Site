@@ -98,3 +98,28 @@ test('the run\'s proposal is shown, held to the master as it is', async () => {
   assert.equal(lineMatch(matcher, p(null, 'ITC PEARL XL PAC'), { supplier: { name: 'SUDARSHAN PAPER AND BOARD PRIVATE LIMITED' } }).status, 'KNOWN',
     'no proposal: the matcher decides');
 });
+
+test('the product list: each product\'s suppliers and lowest current rate per KG, for the plant', async () => {
+  const { productOverview } = await import('../services/item-master.js');
+  const prods = [
+    { _id: 'a', genericName: 'ITC PEARL XL PAC', manufacturer: 'ITC', group: 'Paper & Board', category: 'FBB', sub: 'Bulk 1.4 to 1.5' },
+    { _id: 'b', genericName: 'TECHNOMELT Q 970', manufacturer: 'Henkel', group: 'Adhesive', category: 'Book Binding', sub: 'Main Glue - Uncoated Paper' },
+    { _id: 'c', genericName: 'AHM ONLY INK', manufacturer: 'X', group: 'Ink', category: 'UV', sub: 'Process' },
+  ];
+  const rates = [
+    { _id: 'r1', productId: 'a', supplier: 'Sudarshan', ratePerKg: 75.5, plant: 'KOL', quoteDate: new Date('2026-08-10'), supplierItemName: 'ITC PEARL XL PAC' },
+    { _id: 'r2', productId: 'a', supplier: 'Krishna Vanijya', ratePerKg: 79, plant: 'NOT_STATED', supplierItemName: 'PEARL XL' },
+    { _id: 'r3', productId: 'a', supplier: 'Sudarshan', ratePerKg: 70, plant: 'KOL' },
+    { _id: 'r4', productId: 'a', supplier: 'Sudarshan', ratePerKg: 76, plant: 'KOL', replaces: 'r3' },
+    { _id: 'r5', productId: 'b', supplier: 'Impel', ratePerKg: 422.4, plant: 'KOL' },
+    { _id: 'r6', productId: 'c', supplier: 'Printac', ratePerKg: 220, plant: 'AHM' },
+  ];
+  const kol = productOverview(prods, rates, { site: 'KOL' });
+  assert.deepEqual(kol.map((r) => r.genericName), ['ITC PEARL XL PAC', 'TECHNOMELT Q 970'], 'paper first; an Ahmedabad-only product is not listed');
+  assert.equal(kol[0].suppliers, 2);
+  assert.equal(kol[0].lowestPerKg, 75.5, 'a replaced rate does not count');
+  assert.equal(kol[0].newestQuote.toISOString().slice(0, 10), '2026-08-10');
+  assert.equal(productOverview(prods, rates, {}).length, 3);
+  assert.deepEqual(productOverview(prods, rates, { q: 'pearl xl' }).map((r) => r._id), ['a']);
+  assert.deepEqual(productOverview(prods, rates, { group: 'Adhesive' }).map((r) => r._id), ['b']);
+});

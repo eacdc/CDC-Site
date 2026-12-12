@@ -4,6 +4,7 @@
  *   GET  /master/categories            the allowed Group > Category > Sub Category
  *   POST /master/categories            { group, category, sub?, note? } -> add one (APPROVER)
  *   GET  /master/names                 manufacturers and products, for the pickers
+ *   GET  /master/products              every product with its supplier count and lowest rate per KG (?group&category&sub&q&site)
  *   GET  /master/quotes                read quotes with lines not yet in the master (?site=)
  *   GET  /master/quotes/:id            one quote: each line, and what it is or may be in the master
  *   POST /master/quotes/:id/lines      { lines: [...] } -> add lines to the master (BUYER, APPROVER)
@@ -17,7 +18,7 @@
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import {
-  listCategories, addCategory, masterNames, quotesWaiting, quoteForMaster, saveLines, replaceRate,
+  listCategories, addCategory, masterNames, quotesWaiting, quoteForMaster, saveLines, replaceRate, masterProducts,
 } from '../services/item-master.js';
 import { searchMaster } from '../services/master-search.js';
 
@@ -34,6 +35,16 @@ router.post('/categories', requireRole('APPROVER'), async (req, res, next) => {
 
 router.get('/names', async (req, res, next) => {
   try { res.json(await masterNames()); } catch (err) { next(err); }
+});
+
+router.get('/products', async (req, res, next) => {
+  try {
+    const { group = '', category = '', sub = '', q = '', site = '' } = req.query;
+    res.json({ products: await masterProducts({
+      group: group || null, category: category || null, sub: sub || null, q: String(q).slice(0, 200),
+      site: ['KOL', 'AHM'].includes(site) ? site : null,
+    }) });
+  } catch (err) { next(err); }
 });
 
 router.get('/quotes', async (req, res, next) => {

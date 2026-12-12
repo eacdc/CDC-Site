@@ -420,3 +420,58 @@ export async function masterNames() {
     products: products.map(brief),
   };
 }
+
+/* ---------- Browsing the master ---------- */
+
+/**
+ * Every product in the master with what its rates say: how many suppliers
+ * quote it, the lowest current rate per KG, and the newest quote. Only the
+ * rates that stand count (no replaced or withdrawn one). With `site`, only
+ * products quoted for that plant (or with no plant stated) are listed, with
+ * their figures from those rates. Paper & Board comes first, as on the sheet.
+ */
+export function productOverview(products, rates, { group = null, category = null, sub = null, q = '', site = null } = {}) {
+  const words = nameKey(q).split(' ').filter(Boolean);
+  const byProduct = new Map();
+  for (const r of currentRates(rates)) {
+    if (site && r.plant !== site && r.plant !== 'NOT_STATED') continue;
+    const k = String(r.productId);
+    if (!byProduct.has(k)) byProduct.set(k, []);
+    byProduct.get(k).push(r);
+  }
+  const rows = [];
+  for (const p of products) {
+    if (group && p.group !== group) continue;
+    if (category && p.category !== category) continue;
+    if (sub && (p.sub || '') !== sub) continue;
+    const own = byProduct.get(String(p._id)) || [];
+    if (site && !own.length) continue;
+    if (words.length) {
+      const hay = nameKey([p.genericName, p.manufacturer, ...own.map((r) => r.supplierItemName)].join(' '));
+      if (!words.every((w) => hay.includes(w))) continue;
+    }
+    const perKg = own.map((r) => r.ratePerKg).filter((v) => v != null);
+    // The date printed on a quote, not when the rate was entered: a rate with none has no date here.
+    const dates = own.map((r) => r.quoteDate).filter(Boolean).map((d) => new Date(d).getTime());
+    rows.push({
+      ...brief(p),
+      suppliers: new Set(own.map((r) => nameKey(r.supplier))).size,
+      rates: own.length,
+      lowestPerKg: perKg.length ? Math.min(...perKg) : null,
+      newestQuote: dates.length ? new Date(Math.max(...dates)) : null,
+    });
+  }
+  const paperFirst = (g) => (g === 'Paper & Board' ? 0 : 1);
+  return rows.sort((a, b) => paperFirst(a.group) - paperFirst(b.group) || a.group.localeCompare(b.group) || a.category.localeCompare(b.category)
+    || (a.sub || '').localeCompare(b.sub || '') || a.genericName.localeCompare(b.genericName));
+}
+
+/** The product list over the live master. */
+export async function masterProducts(params = {}) {
+  await ensureSupplierPortalReady();
+  const [products, rates] = await Promise.all([
+    MasterProduct.find({}).lean(),
+    MasterRate.find({}).select('productId supplier supplierItemName ratePerKg plant quoteDate replaces withdrawn').lean(),
+  ]);
+  return productOverview(products, rates, params);
+}
