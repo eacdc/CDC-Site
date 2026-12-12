@@ -162,3 +162,18 @@ test('a quiet group is skipped until it has not been fetched for an hour', () =>
   assert.equal(shouldPoll({ _id: 'new@g.us' }, active, now), true, 'never fetched');
   assert.equal(shouldPoll({ _id: 'quiet@g.us', lastRunAt: recent, lastRunStatus: 'ok' }, null, now), true, 'activity unknown');
 });
+
+// ── owners' ACK chats ──
+
+import { shouldCheckOwner } from './router/acknowledge.js';
+
+test('an owner chat with no recent activity is not fetched, except hourly', () => {
+  const now = Date.parse('2026-12-02T10:00:00Z');
+  const active = new Set(['919800000001@c.us']);
+  const checked = { lastAckCheckAt: new Date(now - 10 * 60_000) };
+  assert.equal(shouldCheckOwner('919800000001', checked, active, now), true, 'chat had activity');
+  assert.equal(shouldCheckOwner('919800000002', checked, active, now), false, 'quiet chat');
+  assert.equal(shouldCheckOwner('919800000002', { lastAckCheckAt: new Date(now - 61 * 60_000) }, active, now), true, 'hourly safety net');
+  assert.equal(shouldCheckOwner('919800000002', {}, active, now), true, 'never checked');
+  assert.equal(shouldCheckOwner('919800000002', checked, null, now), true, 'activity unknown');
+});
