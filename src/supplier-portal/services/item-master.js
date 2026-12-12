@@ -152,16 +152,22 @@ export function classifyLine(matcher, { supplier, productName }) {
 /* ---------- Quotes waiting for the master ---------- */
 
 const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-/** A quote's printed date (Indian day-first) as a Date, or null when it is not clear. */
+/**
+ * A quote's printed date as a Date, or null when it is not clear. Numbers are
+ * read day first (Indian); a written month may come first, as emails print it
+ * ("Sat, Dec 12, 2026"); a leading weekday is ignored.
+ */
 export function quoteDate(text) {
-  const s = tidy(text).toUpperCase();
+  const s = tidy(text).toUpperCase().replace(/^(?:MON|TUE|WED|THU|FRI|SAT|SUN)[A-Z]*\.?,?\s+/, '');
   let m = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})$/);
   if (m) return utc(m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]), Number(m[2]), Number(m[1]));
-  m = s.match(/^(\d{1,2})(?:ST|ND|RD|TH)?\s+([A-Z]+),?\s+(\d{4})\.?$/);
-  if (m) {
-    const mo = MONTHS.indexOf(m[2].slice(0, 3)) + 1;
-    return mo ? utc(Number(m[3]), mo, Number(m[1])) : null;
-  }
+  m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (m) return utc(Number(m[1]), Number(m[2]), Number(m[3]));
+  const month = (w) => MONTHS.indexOf(w.slice(0, 3)) + 1;
+  m = s.match(/^(\d{1,2})(?:ST|ND|RD|TH)?[\s-]+([A-Z]{3,})[,.]?[\s-]+(\d{4})\.?$/);
+  if (m) return month(m[2]) ? utc(Number(m[3]), month(m[2]), Number(m[1])) : null;
+  m = s.match(/^([A-Z]{3,})\.?\s+(\d{1,2})(?:ST|ND|RD|TH)?,?\s+(\d{4})\.?$/);
+  if (m) return month(m[1]) ? utc(Number(m[3]), month(m[1]), Number(m[2])) : null;
   return null;
 }
 function utc(y, mo, d) {

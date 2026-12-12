@@ -71,6 +71,14 @@ test('a quote\'s printed date, day first', () => {
   assert.equal(quoteDate('04/07/2026').toISOString().slice(0, 10), '2026-07-04');
   assert.equal(quoteDate('14/07/26').toISOString().slice(0, 10), '2026-07-14');
   assert.equal(quoteDate('19th August, 2026').toISOString().slice(0, 10), '2026-08-19');
+  // As emails print it: weekday, month first.
+  assert.equal(quoteDate('Sat, Dec 12, 2026').toISOString().slice(0, 10), '2026-12-12');
+  assert.equal(quoteDate('December 3rd, 2026').toISOString().slice(0, 10), '2026-12-03');
+  assert.equal(quoteDate('Monday, 7 December 2026').toISOString().slice(0, 10), '2026-12-07');
+  assert.equal(quoteDate('12-Dec-2026').toISOString().slice(0, 10), '2026-12-12');
+  assert.equal(quoteDate('2026-12-12').toISOString().slice(0, 10), '2026-12-12');
+  assert.equal(quoteDate('Effective Dec 2026'), null);
+  assert.equal(quoteDate(null), null);
   assert.equal(quoteDate('soon'), null);
 });
 
