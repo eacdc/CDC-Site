@@ -911,3 +911,13 @@ test('PO lines carry their own discount %: amount, totals and the net rate', asy
 	assert.equal(t.taxable, 1150);
 	assert.equal(t.total, Math.round(1150 * 1.18));
 });
+
+test('PO export: which lines are pending, and their value at the net rate', async () => {
+	const { lineState } = await import('./services/purchase-export.js');
+	const open = { lines: [{ qty: 10, rate: 100, discPct: 10, billedQty: 4 }, { qty: 2, rate: 50, billedQty: 2 }] };
+	assert.deepEqual(lineState(open, open.lines[0]), { pending: 6, pendingValue: 540, state: 'Part billed', waiting: true });
+	assert.equal(lineState(open, open.lines[1]).state, 'Billed');
+	assert.equal(lineState(open, open.lines[1]).waiting, false);
+	const closed = { closed: true, lines: [{ qty: 3, rate: 10, billedQty: 0 }] };
+	assert.deepEqual(lineState(closed, closed.lines[0]), { pending: 3, pendingValue: 0, state: 'Not billed, PO closed', waiting: false });
+});

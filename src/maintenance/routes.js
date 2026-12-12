@@ -64,6 +64,7 @@
  *   GET  /pos/:key · PUT /pos/:key       one PO; change it while nothing is billed or received
  *   GET  /pos/:key/pdf                   the page to send to the supplier
  *   POST /pos/:key/close { reason } · POST /pos/:key/reopen
+ *   POST /pos/export { poNos } · POST /bills/export { billIds }   the ones on screen as Excel (pending items, every line, one row each)
  *   POST /pos/import { fileBase64, apply }  the Excel PO register: preview, or bring in
  *
  * Bills (admin): upload → Claude reads and matches → review → submit.
@@ -111,6 +112,7 @@ import {
 	supplierBody, supplierIdParam, poKeyParam, poListQuery, poBody, poUpdateBody, closePoBody,
 	billIdParam, billUploadBody, billsQuery, billSaveBody, cancelBillBody,
 	itemCodeParam, stockQuery, plantQuery, receivableQuery, receiveBody, grnNoParam, issueBody, openingBody, adjustBody, moveIdParam, undoBody, openingImportBody,
+	posExportBody, billsExportBody,
 	ticketsQuery, ticketsExportBody, ticketNoParam, raiseTicketBody, publicReportBody, assignBody, closeBody, closeTimeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
 } from './schemas.js';
 import {
@@ -120,6 +122,7 @@ import {
 import { whatsappStatus } from './services/wa-post.js';
 import { misWeeks, misCsv, misData, misDataCsv, misKey, misKeyOk } from './services/mis.js';
 import { downtimeReport, downtimeCsv, downtimeDataCsv } from './services/downtime.js';
+import { posWorkbook, billsWorkbook } from './services/purchase-export.js';
 import {
 	listMachines, getMachine, createMachine, updateMachine, setStatus, setCriticality, retireMachine, restoreMachine,
 	machinesForLabels, qrUrl,
@@ -562,6 +565,21 @@ router.put('/suppliers/:id', buying, async (req, res) => {
 
 router.get('/items', seeBuying, async (req, res) => {
 	res.json({ items: await listItems() });
+});
+
+const xlsx = (res, name, buffer) => {
+	res.set('Content-Disposition', `attachment; filename="${name}-${new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10)}.xlsx"`);
+	res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').send(buffer);
+};
+
+// The POs on screen as Excel: pending items, every item, and one row per PO.
+router.post('/pos/export', seeBuying, async (req, res) => {
+	xlsx(res, 'purchase-orders', await posWorkbook(req.mt.user, parse(posExportBody, req.body).poNos));
+});
+
+// The bills on screen as Excel: every bill line with where it went, and one row per bill.
+router.post('/bills/export', seeBuying, async (req, res) => {
+	xlsx(res, 'bills', await billsWorkbook(req.mt.user, parse(billsExportBody, req.body).billIds));
 });
 
 router.get('/pos', seeBuying, async (req, res) => {
