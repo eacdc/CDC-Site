@@ -138,7 +138,7 @@ export async function authenticate(req, res, next) {
 }
 
 /** What a view-only user may still send: their own PIN and language, and the tickets Excel (a download). */
-const VIEW_ONLY_WRITES = new Set(['/me/pin', '/me/language', '/tickets/export']);
+const VIEW_ONLY_WRITES = new Set(['/me/pin', '/me/language', '/tickets/export', '/pos/export', '/bills/export']);
 
 /** After authenticate: a view-only user can look at everything in their plants and change nothing. */
 export function viewOnlyGuard(req, res, next) {

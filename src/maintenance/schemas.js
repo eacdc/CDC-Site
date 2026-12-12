@@ -184,6 +184,13 @@ export const ticketsQuery = z.object({
 });
 
 /** The tickets on screen, in their order, for the Excel download. */
+/** The POs / bills on screen, for the Excel export. */
+export const posExportBody = z.object({
+	poNos: z.array(z.string().trim().toUpperCase().refine((k) => parsePoNo(k), 'Not a PO number.')).min(1, 'No POs to export.').max(5000),
+});
+export const billsExportBody = z.object({
+	billIds: z.array(z.string().trim().toUpperCase().regex(/^BL-(PAN|AHM)-\d{4,}$/, 'Not a bill id.')).min(1, 'No bills to export.').max(5000),
+});
 export const ticketsExportBody = z.object({
 	ticketNos: z.array(z.string().trim().toUpperCase().regex(/^TK-(PAN|AHM)-\d{4,6}$/, 'Not a ticket number.')).min(1, 'No tickets to export.').max(5000),
 });
