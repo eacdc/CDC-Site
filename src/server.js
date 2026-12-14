@@ -36,6 +36,8 @@ import { startMaintenanceJobs } from './maintenance/jobs.js';
 import { appUrl as maintenanceAppUrl, ASSET_ID_PATTERN as MAINT_ASSET_ID } from './maintenance/config.js';
 import dieBlockRoutes from './die-block/routes.js';
 import { ready as dieBlockReady, closeDieBlock } from './die-block/db.js';
+import expenseRoutes from './expenses/routes.js';
+import { closeExpenses } from './expenses/db.js';
 import { corsOrigins as issueToolCorsOrigins } from './issue-tool/config.js';
 import { scheduleJobs as scheduleSupplierPortalJobs } from './supplier-portal/jobs/index.js';
 import { closeSupplierPortal } from './supplier-portal/db/mongo.js';
@@ -205,6 +207,11 @@ app.get('/m/:assetId', (req, res) => {
 // users. Its screens are the "Die Block Portal" folder of CDC Site.
 app.use('/api/die-block', dieBlockRoutes);
 
+// Expense Tracker: daily expenses against monthly / yearly budgets per category.
+// Own Mongo database (MONGODB_URI_EXPENSES or MONGODB_URI, EXPENSE_DB_NAME); sign-in
+// by mobile number, each number its own tracker. Screens: repo eacdc/expense-tracker.
+app.use('/api/expenses', expenseRoutes);
+
 // Contractor PO System routes (loaded as CommonJS via createRequire)
 // Keep Contractor PO under a dedicated prefix to avoid collisions with shared /api routes.
 app.use('/api/contractor-po/auth',        require('./contractor-po/routes/auth.js'));
@@ -258,6 +265,7 @@ process.on('SIGINT', async () => {
 	await closeSupplierPortalWritePools();
 	await closeSupplierPortal();
 	await closeDieBlock();
+	await closeExpenses();
 	await mongoose.connection.close();
 	server.close(() => {
 		console.log('Server closed');
@@ -273,6 +281,7 @@ process.on('SIGTERM', async () => {
 	await closeSupplierPortalWritePools();
 	await closeSupplierPortal();
 	await closeDieBlock();
+	await closeExpenses();
 	await mongoose.connection.close();
 	server.close(() => {
 		console.log('Server closed');
