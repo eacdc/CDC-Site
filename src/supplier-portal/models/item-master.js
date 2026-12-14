@@ -102,6 +102,19 @@ export function nameKey(s) {
   return String(s ?? '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
 }
 
+/**
+ * A group, category or sub category, typed or picked, as a test on a name.
+ * When it is one of the names (any case) only that name passes; otherwise any
+ * name containing it does, so "gloss" finds "Gloss" and "Matt Gold / Silver"
+ * finds itself, while "coat" finds every coating.
+ */
+export function levelFilter(value, names) {
+  const v = nameKey(value);
+  if (!v) return () => true;
+  const exact = [...names].some((n) => nameKey(n) === v);
+  return (name) => (exact ? nameKey(name) === v : nameKey(name).includes(v));
+}
+
 /** The rate per KG, where the unit allows it. */
 export function perKg(rate, uom) {
   if (typeof rate !== 'number' || !Number.isFinite(rate)) return null;

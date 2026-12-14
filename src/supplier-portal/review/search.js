@@ -28,49 +28,38 @@ async function searchTab() {
         <button class="primary" type="submit">Search</button>
       </form>
       <div class="s-filters">
-        <label>Group<select id="sGroup"></select></label>
-        <label>Category<select id="sCat"></select></label>
-        <label>Sub category<select id="sSub"></select></label>
+        ${pickBox('sGroup', 'Group')}
+        ${pickBox('sCat', 'Category')}
+        ${pickBox('sSub', 'Sub category')}
         <label>GSM<input type="number" inputmode="numeric" id="sGsm" min="1" value="${esc(last.gsm || '')}" placeholder="Any"></label>
-        <label>Plant<select id="sPlant">${[['', 'Both'], ['KOL', 'Kolkata'], ['AHM', 'Ahmedabad']].map(([v, t]) => `<option value="${v}"${(last.plant || '') === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
-        <label>Reel/Sheet<select id="sForm2">${[['', 'Any'], ['Reel', 'Reel'], ['Sheet', 'Sheet']].map(([v, t]) => `<option value="${v}"${(last.form || '') === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+        ${pickBox('sPlant', 'Plant', 'Both', ['Kolkata', 'Ahmedabad'])}
+        ${pickBox('sForm2', 'Reel/Sheet', 'Any', ['Reel', 'Sheet'])}
         <label class="s-check"><input type="checkbox" id="sLatest"${last.latest === false ? '' : ' checked'}> Newest rate per supplier only</label>
       </div>
       <div id="sOut"><p class="muted">Type what you want to buy, or pick from the lists.</p></div>
     </section>`;
   try { await loadMasterRefs(); } catch (err) { toast(err.message, true); }
-  fillCats(last);
+  const later = () => { clearTimeout(sTimer); sTimer = setTimeout(runSearch, 400); };
+  levelBoxes({ group: 'sGroup', category: 'sCat', sub: 'sSub' }, last, later);
+  // An older saved search holds plant codes (KOL); show them as names.
+  $('sPlant').value = S_PLANT[last.plant] || last.plant || '';
+  $('sForm2').value = last.form || '';
   $('sForm').onsubmit = (e) => { e.preventDefault(); runSearch(); };
-  $('sQ').oninput = () => { clearTimeout(sTimer); sTimer = setTimeout(runSearch, 400); };
-  $('sGroup').onchange = () => { fillCats({ group: $('sGroup').value }); runSearch(); };
-  $('sCat').onchange = () => { fillCats({ group: $('sGroup').value, category: $('sCat').value }); runSearch(); };
-  for (const id of ['sSub', 'sPlant', 'sForm2', 'sLatest']) $(id).onchange = runSearch;
-  $('sGsm').oninput = () => { clearTimeout(sTimer); sTimer = setTimeout(runSearch, 400); };
-  if (last.q || last.group || last.gsm) runSearch();
+  for (const id of ['sQ', 'sGsm', 'sPlant', 'sForm2']) $(id).oninput = later;
+  $('sLatest').onchange = runSearch;
+  if (last.q || last.group || last.category || last.sub || last.gsm) runSearch();
   $('sQ').focus();
 }
 
-/** The three lists, each narrowed by the one above it. */
-function fillCats({ group = '', category = '', sub = '' } = {}) {
-  const cats = mCats || [];
-  const uniq = (a) => [...new Set(a)].filter((x) => x !== '');
-  const sel = (id, values, chosen, anyLabel) => {
-    $(id).innerHTML = `<option value="">${anyLabel}</option>${values.map((v) => `<option${v === chosen ? ' selected' : ''}>${esc(v)}</option>`).join('')}`;
-    $(id).disabled = !values.length;
-  };
-  sel('sGroup', uniq(cats.map((c) => c.group)), group, 'Any');
-  sel('sCat', group ? uniq(cats.filter((c) => c.group === group).map((c) => c.category)) : [], category, 'Any');
-  sel('sSub', group && category ? uniq(cats.filter((c) => c.group === group && c.category === category).map((c) => c.sub)) : [], sub, 'Any');
-}
-
 async function runSearch() {
+  const v = (id) => $(id).value.trim();
   const p = {
-    q: $('sQ').value.trim(), group: $('sGroup').value, category: $('sCat').value, sub: $('sSub').value,
-    gsm: $('sGsm').value, plant: $('sPlant').value, form: $('sForm2').value, latest: $('sLatest').checked,
+    q: v('sQ'), group: v('sGroup'), category: v('sCat'), sub: v('sSub'),
+    gsm: v('sGsm'), plant: v('sPlant'), form: v('sForm2'), latest: $('sLatest').checked,
   };
   store.set('spSearch', JSON.stringify(p));
   const out = $('sOut');
-  if (!p.q && !p.group && !p.gsm) { out.innerHTML = '<p class="muted">Type what you want to buy, or pick from the lists.</p>'; return; }
+  if (!p.q && !p.group && !p.category && !p.sub && !p.gsm) { out.innerHTML = '<p class="muted">Type what you want to buy, or pick from the lists.</p>'; return; }
   const mine = ++sSeq;
   out.innerHTML = '<div class="skeleton"></div>';
   const qs = new URLSearchParams({ ...p, latest: p.latest ? '1' : '0' });

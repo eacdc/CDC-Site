@@ -6,7 +6,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readQuery, searchRates, coversGsm } from '../services/master-search.js';
+import { readQuery, searchRates, coversGsm, plantFrom, formFrom } from '../services/master-search.js';
 
 const P = (id, genericName, group, category, sub, manufacturer = 'M') => ({ _id: id, genericName, group, category, sub, manufacturer });
 const R = (productId, supplier, extra = {}) => ({
@@ -72,4 +72,30 @@ test('a GSM falls in the range; "and above" has no top; "all GSM" covers any', (
   assert.equal(coversGsm({ gsmFrom: 100, gsmTo: null }, 280), true);
   assert.equal(coversGsm({ gsmFrom: null, gsmText: 'ALL GSM' }, 280), true);
   assert.equal(coversGsm({ gsmFrom: null }, 280), 'UNKNOWN');
+});
+
+test('the filter boxes are typed or picked, each on its own', () => {
+  const ids = (p) => searchRates(products, rates, p).rows.map((x) => x.product._id).sort();
+  // A sub category alone, no group or category.
+  assert.deepEqual(ids({ sub: 'Gloss' }), ['bopp']);
+  // Any case; an exact name finds only itself, not the names containing it.
+  assert.deepEqual(ids({ sub: 'main glue - uncoated paper' }), ['glue']);
+  // Part of a name finds every name containing it.
+  assert.deepEqual(ids({ sub: 'main glue' }), ['glue', 'glue2']);
+  assert.deepEqual(ids({ group: 'lamin' }), ['bopp']);
+  assert.deepEqual(ids({ category: 'fbb', sub: '1.55' }), ['fbb2', 'fbb2', 'fbb2']);
+  // A name that is no name finds nothing.
+  assert.deepEqual(ids({ group: 'Toner' }), []);
+});
+
+test('the plant and reel/sheet boxes take names or codes', () => {
+  assert.equal(plantFrom('Kolkata'), 'KOL');
+  assert.equal(plantFrom('kol'), 'KOL');
+  assert.equal(plantFrom('AHM'), 'AHM');
+  assert.equal(plantFrom('ahmedabad'), 'AHM');
+  assert.equal(plantFrom('Both'), null);
+  assert.equal(plantFrom(''), null);
+  assert.equal(formFrom('reels'), 'Reel');
+  assert.equal(formFrom('Sheet'), 'Sheet');
+  assert.equal(formFrom('Any'), null);
 });

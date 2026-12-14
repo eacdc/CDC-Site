@@ -14,7 +14,7 @@ import {
   ensureSupplierPortalReady, AutoQuote, MappingProposal, MasterCategory, MasterProduct, MasterRate, withSuppliers,
 } from '../db/mongo.js';
 import { currentProposals } from '../models/proposals.js';
-import { nameKey, perKg, currentRates, FORMS, SUPPLY } from '../models/item-master.js';
+import { nameKey, perKg, currentRates, levelFilter, FORMS, SUPPLY } from '../models/item-master.js';
 import { viewUrl } from '../../lib/r2-storage.js';
 
 function fail(status, message) {
@@ -445,11 +445,12 @@ export function productOverview(products, rates, { group = null, category = null
     if (!byProduct.has(k)) byProduct.set(k, []);
     byProduct.get(k).push(r);
   }
+  const inGroup = levelFilter(group, products.map((x) => x.group));
+  const inCategory = levelFilter(category, products.map((x) => x.category));
+  const inSub = levelFilter(sub, products.map((x) => x.sub || ''));
   const rows = [];
   for (const p of products) {
-    if (group && p.group !== group) continue;
-    if (category && p.category !== category) continue;
-    if (sub && (p.sub || '') !== sub) continue;
+    if (!inGroup(p.group) || !inCategory(p.category) || !inSub(p.sub || '')) continue;
     const own = byProduct.get(String(p._id)) || [];
     if (site && !own.length) continue;
     if (words.length) {

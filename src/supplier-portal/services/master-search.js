@@ -17,7 +17,7 @@
  */
 
 import { ensureSupplierPortalReady, MasterProduct, MasterRate, SupplierCorrection } from '../db/mongo.js';
-import { nameKey, currentRates } from '../models/item-master.js';
+import { nameKey, currentRates, levelFilter } from '../models/item-master.js';
 import { latestCorrections } from '../models/proposals.js';
 
 /** Words that say nothing about the item ("bulk not specified" means: any bulk). */
@@ -55,6 +55,17 @@ export function readQuery(q) {
   }
   out.words = [...new Set(out.words)];
   return out;
+}
+
+/** A plant box as typed or picked - "KOL", "Kolkata", "ahmedabad" - or null for both. */
+export function plantFrom(text) {
+  for (const w of words(text)) if (PLANT_WORDS[w]) return PLANT_WORDS[w];
+  return null;
+}
+/** A reel/sheet box as typed or picked, or null for any. */
+export function formFrom(text) {
+  for (const w of words(text)) if (FORM_WORDS[w]) return FORM_WORDS[w];
+  return null;
 }
 
 /** The words a rate can be found by, prefixes allowed: "uncoat" finds "uncoated". */
@@ -99,14 +110,15 @@ export function searchRates(products, rates, p = {}) {
   const latest = p.latest !== false;
   const byId = new Map(products.map((x) => [String(x._id), x]));
   const now = Date.now();
+  const inGroup = levelFilter(p.group, products.map((x) => x.group));
+  const inCategory = levelFilter(p.category, products.map((x) => x.category));
+  const inSub = levelFilter(p.sub, products.map((x) => x.sub || ''));
 
   let hits = [];
   for (const r of rates) {
     const prod = byId.get(String(r.productId));
     if (!prod) continue;
-    if (p.group && prod.group !== p.group) continue;
-    if (p.category && prod.category !== p.category) continue;
-    if (p.sub && (prod.sub || '') !== p.sub) continue;
+    if (!inGroup(prod.group) || !inCategory(prod.category) || !inSub(prod.sub || '')) continue;
     if (plant && r.plant !== plant && r.plant !== 'NOT_STATED') continue;
     if (form && r.form !== form && r.form !== 'Not stated') continue;
     const covers = coversGsm(r, gsm);
