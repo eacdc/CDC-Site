@@ -5042,6 +5042,103 @@ router.post('/inventory-summary/po-noclient-update-client', async (req, res) => 
     }
 });
 
+/**
+ * Adds to each invoice register row, in place:
+ *   itemGroupId, itemGroup   from ItemMaster / ItemGroupMaster by ItemID
+ *   poRate, poRateUnit       the PO line's PurchaseRate and PurchaseUnit, by
+ *                            PO voucher number + ItemID (null when not found)
+ *   invoiceRate              the proc's Rate, under an explicit name
+ * A row's PO Number may hold several POs separated by commas; the first one
+ * with a line for the item gives the rate.
+ */
+async function enrichInvoiceRegisterRecords(pool, records) {
+    for (const r of records) {
+        r.invoiceRate = r.rate;
+        r.itemGroupId = null;
+        r.itemGroup = '';
+        r.poRate = null;
+        r.poRateUnit = '';
+    }
+    if (!records.length) return;
+
+    const splitPos = (value) => String(value || '')
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+
+    const itemIds = [...new Set(records.map((r) => r.itemId).filter((id) => Number.isInteger(id) && id > 0))];
+    const poNos = [...new Set(records.flatMap((r) => splitPos(r.poNumber)))];
+
+    const groupByItem = new Map();
+    if (itemIds.length) {
+        const groupResult = await pool.request()
+            .input('ItemIds', sql.NVarChar(sql.MAX), itemIds.join(','))
+            .query(`
+                SELECT IM.ItemID, IM.ItemGroupID, IGM.ItemGroupName
+                FROM dbo.ItemMaster IM
+                LEFT JOIN dbo.ItemGroupMaster IGM
+                    ON IGM.ItemGroupID = IM.ItemGroupID AND IGM.CompanyID = IM.CompanyID
+                WHERE IM.ItemID IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@ItemIds, ','))
+            `);
+        for (const row of groupResult.recordset || []) {
+            groupByItem.set(Number(row.ItemID), {
+                itemGroupId: row.ItemGroupID == null ? null : Number(row.ItemGroupID),
+                itemGroup: String(row.ItemGroupName || '').trim()
+            });
+        }
+    }
+
+    const poRateByKey = new Map();
+    if (poNos.length && itemIds.length) {
+        const poResult = await pool.request()
+            .input('PoNos', sql.NVarChar(sql.MAX), poNos.join(','))
+            .input('ItemIds', sql.NVarChar(sql.MAX), itemIds.join(','))
+            .query(`
+                ;WITH PoLines AS (
+                    SELECT UPPER(LTRIM(RTRIM(ITM.VoucherNo))) AS PoNo,
+                           ITD.ItemID,
+                           ITD.PurchaseRate,
+                           ITD.PurchaseUnit,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY UPPER(LTRIM(RTRIM(ITM.VoucherNo))), ITD.ItemID
+                               ORDER BY ITD.TransactionDetailID
+                           ) AS rn
+                    FROM dbo.ItemTransactionMain ITM
+                    JOIN dbo.ItemTransactionDetail ITD
+                        ON ITD.TransactionID = ITM.TransactionID AND ITD.CompanyID = ITM.CompanyID
+                    WHERE ITM.VoucherID = -11   -- Purchase order
+                      AND ISNULL(ITM.IsDeletedTransaction, 0) = 0
+                      AND ISNULL(ITD.IsDeletedTransaction, 0) = 0
+                      AND UPPER(LTRIM(RTRIM(ITM.VoucherNo))) IN (SELECT LTRIM(RTRIM(value)) FROM STRING_SPLIT(@PoNos, ','))
+                      AND ITD.ItemID IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@ItemIds, ','))
+                )
+                SELECT PoNo, ItemID, PurchaseRate, PurchaseUnit FROM PoLines WHERE rn = 1
+            `);
+        for (const row of poResult.recordset || []) {
+            poRateByKey.set(`${row.PoNo}|${Number(row.ItemID)}`, {
+                rate: row.PurchaseRate == null ? null : Number(row.PurchaseRate),
+                unit: String(row.PurchaseUnit || '').trim()
+            });
+        }
+    }
+
+    for (const r of records) {
+        const group = groupByItem.get(r.itemId);
+        if (group) {
+            r.itemGroupId = group.itemGroupId;
+            r.itemGroup = group.itemGroup;
+        }
+        for (const po of splitPos(r.poNumber)) {
+            const hit = poRateByKey.get(`${po}|${r.itemId}`);
+            if (hit && hit.rate != null) {
+                r.poRate = hit.rate;
+                r.poRateUnit = hit.unit;
+                break;
+            }
+        }
+    }
+}
+
 // CDC Invoice Wise Inventory: purchase invoice register (dbo.GetPurchaseInvoiceRegister_Manu)
 router.get('/invoice-wise-inventory/purchase-register', async (req, res) => {
     try {
@@ -5134,12 +5231,24 @@ router.get('/invoice-wise-inventory/purchase-register', async (req, res) => {
             total: Number(pick(row, 'Total') || 0)
         }));
 
+        // Item group and PO rate are not in the proc's output: look them up
+        // here so the page can filter by group and compare PO vs invoice rate.
+        // A failure leaves them empty rather than failing the register.
+        const enrichWarnings = [];
+        try {
+            await enrichInvoiceRegisterRecords(pool, records);
+        } catch (enrichErr) {
+            console.error('Invoice wise inventory enrich error:', enrichErr);
+            enrichWarnings.push('Item group / PO rate could not be loaded');
+        }
+
         return res.json({
             status: true,
             database: selectedDatabase,
             fromDate: safeFromDate,
             toDate: safeToDate,
             dateBasis: safeDateBasis,
+            warnings: enrichWarnings,
             count: records.length,
             records
         });
