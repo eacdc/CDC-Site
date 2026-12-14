@@ -5112,6 +5112,7 @@ router.get('/invoice-wise-inventory/purchase-register', async (req, res) => {
             clientRef: pick(row, 'ClientRef'),
             itemId: Number(pick(row, 'ItemID', 'ItemId') || 0) || null,
             itemCode: pick(row, 'ItemCode'),
+            itemGroup: pick(row, 'ItemGroup'),
             item: pick(row, 'Item'),
             uom: pick(row, 'UOM'),
             vendorInvNum: pick(row, 'Vendor Inv Num', 'VendorInvNum'),
@@ -5126,6 +5127,8 @@ router.get('/invoice-wise-inventory/purchase-register', async (req, res) => {
             wtKg: Number(pick(row, 'WT_KG') || 0),
             grnWtKg: row.GRN_WT_KG == null ? null : Number(row.GRN_WT_KG),
             rate: Number(pick(row, 'Rate') || 0),
+            // PO line rate; null when the proc predates the column or the line has no PO
+            poRate: row['PO Rate'] == null ? null : Number(row['PO Rate']),
             value: Number(pick(row, 'Value') || 0),
             taxableValue: Number(pick(row, 'Taxable Value', 'TaxableValue') || 0),
             cgst: Number(pick(row, 'CGST') || 0),
