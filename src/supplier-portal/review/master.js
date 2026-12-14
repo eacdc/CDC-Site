@@ -26,6 +26,35 @@ const catLabel = (c) => [c.group, c.category, c.sub].filter(Boolean).join(' › 
 const prodLabel = (p) => `${p.genericName} · ${p.manufacturer} · ${catLabel(p)}`;
 const opt = (v, label, sel) => `<option value="${esc(v)}"${sel ? ' selected' : ''}>${esc(label)}</option>`;
 
+/*
+ * Filter boxes a user can type in or pick from (an input with a list). Group,
+ * category and sub category each work alone: "Gloss" in Sub category with the
+ * others empty finds every gloss. Each box's list offers the names that fit
+ * what the other two hold. The server reads them the same way
+ * (models/item-master.js levelFilter): the exact name, or any name containing it.
+ */
+const LEVELS = ['group', 'category', 'sub'];
+const lvKey = (s) => String(s ?? '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+const lvFits = (name, typed) => !lvKey(typed) || lvKey(name).includes(lvKey(typed));
+const pickBox = (id, label, placeholder = 'Any', options = []) => `<label>${label}<input id="${id}" list="${id}List" placeholder="${esc(placeholder)}" autocomplete="off" spellcheck="false"><datalist id="${id}List">${options.map((o) => `<option value="${esc(o)}">`).join('')}</datalist></label>`;
+
+/** Wire three level boxes ({ group: id, category: id, sub: id }) and fill their lists. */
+function levelBoxes(ids, values, onChange) {
+  const fill = () => {
+    const cur = Object.fromEntries(LEVELS.map((l) => [l, $(ids[l]).value]));
+    for (const l of LEVELS) {
+      const fits = (mCats || []).filter((c) => LEVELS.every((o) => o === l || lvFits(c[o], cur[o])));
+      const names = [...new Set(fits.map((c) => c[l]).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+      $(`${ids[l]}List`).innerHTML = names.map((n) => `<option value="${esc(n)}">`).join('');
+    }
+  };
+  for (const l of LEVELS) {
+    $(ids[l]).value = values[l] || '';
+    $(ids[l]).oninput = () => { fill(); onChange(); };
+  }
+  fill();
+}
+
 async function masterTab() {
   const d = $('dash');
   d.innerHTML = `
@@ -42,8 +71,9 @@ async function masterTab() {
       <div class="up-actions"><div><h2>Products in the master</h2>
         <span class="muted" id="mpCount">Loading…</span></div></div>
       <div class="s-filters mp-filters">
-        <label>Group<select id="mpGroup"></select></label>
-        <label>Category<select id="mpCat"></select></label>
+        ${pickBox('mpGroup', 'Group', 'All groups')}
+        ${pickBox('mpCat', 'Category', 'All categories')}
+        ${pickBox('mpSub', 'Sub category', 'All')}
         <label class="mp-q">Name<input type="search" id="mpQ" placeholder="e.g. Pearl, Technomelt, BOPP" autocomplete="off"></label>
       </div>
       <div id="mpList"><div class="skeleton"></div></div>
@@ -315,21 +345,18 @@ function masterDatalists() {
 let mpSeq = 0;
 let mpTimer = null;
 
-/** Group, then the categories in it: only what the master holds. */
-function productFilters(group = '') {
-  const groups = [...new Set(mCats.map((c) => c.group))];
-  $('mpGroup').innerHTML = `<option value="">All groups</option>${groups.map((g) => opt(g, g, g === group)).join('')}`;
-  const cats = group ? [...new Set(mCats.filter((c) => c.group === group).map((c) => c.category))] : [];
-  $('mpCat').innerHTML = `<option value="">All categories</option>${cats.map((c) => opt(c, c)).join('')}`;
-  $('mpCat').disabled = !cats.length;
-  $('mpGroup').onchange = () => { productFilters($('mpGroup').value); loadProducts(); };
-  $('mpCat').onchange = loadProducts;
-  $('mpQ').oninput = () => { clearTimeout(mpTimer); mpTimer = setTimeout(loadProducts, 300); };
+/** Group, category and sub category, typed or picked, each on its own; and a name. */
+function productFilters() {
+  const later = () => { clearTimeout(mpTimer); mpTimer = setTimeout(loadProducts, 300); };
+  levelBoxes({ group: 'mpGroup', category: 'mpCat', sub: 'mpSub' }, {}, later);
+  $('mpQ').oninput = later;
 }
 
 async function loadProducts() {
   const mine = ++mpSeq;
-  const qs = new URLSearchParams({ group: $('mpGroup').value, category: $('mpCat').value, q: $('mpQ').value.trim(), site });
+  const qs = new URLSearchParams({
+    group: $('mpGroup').value.trim(), category: $('mpCat').value.trim(), sub: $('mpSub').value.trim(), q: $('mpQ').value.trim(), site,
+  });
   try {
     const { products } = await api(`/master/products?${qs}`);
     if (mine !== mpSeq || !$('mpList')) return;

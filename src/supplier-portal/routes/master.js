@@ -20,7 +20,7 @@ import { requireAuth, requireRole } from '../middleware/auth.js';
 import {
   listCategories, addCategory, masterNames, quotesWaiting, quoteForMaster, saveLines, replaceRate, masterProducts,
 } from '../services/item-master.js';
-import { searchMaster } from '../services/master-search.js';
+import { searchMaster, plantFrom, formFrom } from '../services/master-search.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -40,8 +40,9 @@ router.get('/names', async (req, res, next) => {
 router.get('/products', async (req, res, next) => {
   try {
     const { group = '', category = '', sub = '', q = '', site = '' } = req.query;
+    const box = (v) => String(v).slice(0, 200).trim() || null; // typed or picked
     res.json({ products: await masterProducts({
-      group: group || null, category: category || null, sub: sub || null, q: String(q).slice(0, 200),
+      group: box(group), category: box(category), sub: box(sub), q: String(q).slice(0, 200),
       site: ['KOL', 'AHM'].includes(site) ? site : null,
     }) });
   } catch (err) { next(err); }
@@ -69,10 +70,11 @@ router.post('/rates/:id/replace', requireRole('APPROVER'), async (req, res, next
 router.get('/search', async (req, res, next) => {
   try {
     const { q = '', group = '', category = '', sub = '', gsm = '', plant = '', form = '', latest } = req.query;
+    const box = (v) => String(v).slice(0, 200).trim() || null; // typed or picked
     res.json(await searchMaster({
-      q, group: group || null, category: category || null, sub: sub || null,
-      gsm: Number.isFinite(Number(gsm)) && gsm !== '' ? Number(gsm) : null, plant: ['KOL', 'AHM'].includes(plant) ? plant : null,
-      form: ['Reel', 'Sheet'].includes(form) ? form : null, latest: latest !== '0',
+      q, group: box(group), category: box(category), sub: box(sub),
+      gsm: Number.isFinite(Number(gsm)) && gsm !== '' ? Number(gsm) : null, plant: plantFrom(String(plant).slice(0, 50)),
+      form: formFrom(String(form).slice(0, 50)), latest: latest !== '0',
     }));
   } catch (err) { next(err); }
 });
