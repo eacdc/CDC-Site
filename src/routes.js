@@ -4227,7 +4227,7 @@ router.get('/inventory-summary/group', async (req, res) => {
         const result = await pool.request()
             .input('StartDate', sql.Date, safeFromDate)
             .input('EndDate', sql.Date, safeToDate)
-            .execute('dbo.GetInventorySummaryByGroup');
+            .execute('dbo.GetInventorySummaryByGroup_v2');
 
         const records = (result.recordset || []).map((row) => ({
             itemGroup: row.ItemGroup ?? row.itemgroup ?? '',
@@ -4242,7 +4242,12 @@ router.get('/inventory-summary/group', async (req, res) => {
             stockInKg: row.StockIn_KG ?? row.stockin_kg ?? 0,
             stockOutKg: row.StockOut_KG ?? row.stockout_kg ?? 0,
             closingKg: row.Closing_KG ?? row.closing_kg ?? 0,
-            incomingKg: row.incoming_kg ?? row.Incoming_KG ?? row.IncomingKg ?? 0
+            incomingKg: row.incoming_kg ?? row.Incoming_KG ?? row.IncomingKg ?? 0,
+            openingValue: row.Opening_Value ?? 0,
+            stockInValue: row.StockIn_Value ?? 0,
+            stockOutValue: row.StockOut_Value ?? 0,
+            closingValue: row.Closing_Value ?? 0,
+            incomingValue: row.Incoming_Value ?? 0
         }));
 
         return res.json({ status: true, records });
@@ -4503,7 +4508,7 @@ router.get('/inventory-summary/clientwise', async (req, res) => {
             .input('StartDate', sql.Date, safeFromDate)
             .input('EndDate', sql.Date, safeToDate)
             .input('CompanyId', sql.Int, companyIdNum)
-            .execute('dbo.GetClientWiseStockMovement');
+            .execute('dbo.GetClientWiseStockMovement_v2');
 
         const records = (result.recordset || []).map((row) => ({
             clientName: row.ClientName ?? row.clientname ?? '',
@@ -4515,7 +4520,12 @@ router.get('/inventory-summary/clientwise', async (req, res) => {
             receiptKg: row.ReceiptKG ?? row.receiptkg ?? 0,
             issueKg: row.IssueKG ?? row.issuekg ?? 0,
             closingStockKg: row.ClosingStockKG ?? row.closingstockkg ?? 0,
-            incomingStockKg: row.IncomingStockKG ?? row.incomingstockkg ?? row.IncomingStockKg ?? 0
+            incomingStockKg: row.IncomingStockKG ?? row.incomingstockkg ?? row.IncomingStockKg ?? 0,
+            openingValue: row.OpeningValue ?? 0,
+            receiptValue: row.ReceiptValue ?? 0,
+            issueValue: row.IssueValue ?? 0,
+            closingValue: row.ClosingValue ?? 0,
+            incomingValue: row.IncomingValue ?? 0
         }));
 
         return res.json({ status: true, records });
