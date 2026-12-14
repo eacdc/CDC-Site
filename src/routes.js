@@ -5113,6 +5113,7 @@ router.get('/invoice-wise-inventory/purchase-register', async (req, res) => {
             itemId: Number(pick(row, 'ItemID', 'ItemId') || 0) || null,
             itemCode: pick(row, 'ItemCode'),
             itemGroup: pick(row, 'ItemGroup'),
+            category: pick(row, 'Category'),
             item: pick(row, 'Item'),
             uom: pick(row, 'UOM'),
             vendorInvNum: pick(row, 'Vendor Inv Num', 'VendorInvNum'),
