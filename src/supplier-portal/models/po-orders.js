@@ -68,6 +68,7 @@ const lineSchema = new Schema({
   productHsnId: Number,
   hsnCode: String,
   expectedDate: String, // yyyy-mm-dd
+  remark: String, // the buyer's note for the line: ItemTransactionDetail.Remark
   clientId: Number,
   clientName: String,
   // The job chosen for a line typed without a requisition (its job card content).

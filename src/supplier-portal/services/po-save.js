@@ -256,6 +256,10 @@ export async function preparePo(site, body, { orderId = null, edit = null } = {}
       productHsnId: hsnRow ? Number(hsnRow.ProductHSNID) : 0,
       hsnCode: item.hsnCode,
       expectedDate,
+      // The buyer's note for the line (Manu, 14 Dec 2026): ItemTransactionDetail.Remark,
+      // where the ERP's own PO screen keeps it ("SAKATA PRIME"), and on the PDF.
+      // A screen that sends no remark at all (loaded before remarks) leaves an edited line's as it is.
+      remark: lineRemark(l.remark === undefined && kept ? kept.remark : l.remark),
       clientId,
       clientName,
       job: chosen?.job || null,
@@ -288,6 +292,14 @@ export async function preparePo(site, body, { orderId = null, edit = null } = {}
     allowDuplicateOf: (Array.isArray(b.allowDuplicateOf) ? b.allowDuplicateOf : [])
       .map((v) => String(v).trim()).filter(Boolean).slice(0, 10),
   };
+}
+
+/** ItemTransactionDetail.Remark is nvarchar(512). */
+export const LINE_REMARK_MAX = 512;
+
+/** A line's remark as stored: one line of text, at most 512 characters. */
+export function lineRemark(value) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, LINE_REMARK_MAX);
 }
 
 /**
@@ -624,7 +636,7 @@ export function erpRows(prepared, { userId, voucherDate, fYear, now }) {
       NetAmount: l.net,
       LandedRate: 0,
       ItemNarration: '',
-      Remark: '',
+      Remark: l.remark || '',
       WarehouseID: 0, FloorWarehouseID: 0, DestinationWarehouseID: 0,
       RequisitionItemID: 0,
       RequisitionTransactionID: fromReq ? refs[0].requisitionTransactionId : 0,

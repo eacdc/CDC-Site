@@ -189,7 +189,7 @@ export async function loadPoForEdit(site, transactionId, { exceptEdit = null } =
     `, params),
     query(site, `
       SELECT D.TransID, D.ItemID, D.PurchaseOrderQuantity, D.ChallanWeight, D.PurchaseRate, D.ExpectedDeliveryDate,
-             D.ClientID, D.RequisitionTransactionID, D.RequiredQuantity, D.RefJobCardContentNo,
+             D.Remark, D.ClientID, D.RequisitionTransactionID, D.RequiredQuantity, D.RefJobCardContentNo,
              D.RefJobBookingJobCardContentsID, R.VoucherNo AS ReqNo, LM.LedgerName AS ClientName
       FROM ItemTransactionDetail D
       LEFT JOIN ItemTransactionMain R ON R.TransactionID = D.RequisitionTransactionID AND R.VoucherID = @preq
@@ -227,6 +227,7 @@ export async function loadPoForEdit(site, transactionId, { exceptEdit = null } =
       // PurchaseRate is a `real`: 16.32 comes back as 16.31999969482422.
       rate: Math.round(Number(d.PurchaseRate) * 10000) / 10000,
       expectedDate: isoDate(d.ExpectedDeliveryDate),
+      remark: String(d.Remark || '').trim(),
       clientId: d.ClientID != null && Number(d.ClientID) > 0 ? Number(d.ClientID) : null,
       clientName: d.ClientName || null,
       // The job of a line typed without a requisition: always one job there.
@@ -267,7 +268,7 @@ export async function poForPrint(site, transactionId) {
     `, params),
     query(site, `
       SELECT D.TransID, D.PurchaseOrderQuantity, D.ChallanWeight, D.PurchaseUnit, D.StockUnit, D.PurchaseRate,
-             ISNULL(NULLIF(D.TaxableAmount,0), D.GrossAmount) AS Taxable, D.ExpectedDeliveryDate,
+             ISNULL(NULLIF(D.TaxableAmount,0), D.GrossAmount) AS Taxable, D.ExpectedDeliveryDate, D.Remark,
              D.CGSTPercentage, D.SGSTPercentage, D.IGSTPercentage, D.CGSTAmount, D.SGSTAmount, D.IGSTAmount, D.NetAmount,
              IM.ItemCode, IM.ItemName, IM.StockUnit AS ItemStockUnit, IM.PurchaseUnit AS ItemPurchaseUnit,
              ISNULL(HL.HSNCode, HI.HSNCode) AS HSNCode
@@ -320,6 +321,7 @@ export async function poForPrint(site, transactionId) {
         rate: Math.round(Number(d.PurchaseRate) * 10000) / 10000,
         amount: money(d.Taxable),
         expectedDate: isoDate(d.ExpectedDeliveryDate),
+        remark: String(d.Remark || '').trim(),
         cgstPct: Number(d.CGSTPercentage) || 0,
         sgstPct: Number(d.SGSTPercentage) || 0,
         igstPct: Number(d.IGSTPercentage) || 0,
@@ -431,6 +433,7 @@ export function editSummary(before, prepared) {
     if (Math.abs(o.qty - l.qty) > 0.0001) changes.push(`${l.itemCode} qty ${o.qty} -> ${l.qty}`);
     if (Math.abs(o.rate - l.rate) > 0.00005) changes.push(`${l.itemCode} rate ${o.rate} -> ${l.rate}`);
     if (o.expectedDate !== l.expectedDate) changes.push(`${l.itemCode} expected ${o.expectedDate} -> ${l.expectedDate}`);
+    if ((o.remark || '') !== (l.remark || '')) changes.push(`${l.itemCode} remark "${o.remark || ''}" -> "${l.remark || ''}"`);
   }
   for (const [id] of was) if (!now.has(id)) changes.push(`removed item ${id}`);
   return changes;
