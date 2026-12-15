@@ -155,10 +155,13 @@ const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', '
 /**
  * A quote's printed date as a Date, or null when it is not clear. Numbers are
  * read day first (Indian); a written month may come first, as emails print it
- * ("Sat, Dec 12, 2026"); a leading weekday is ignored.
+ * ("Sat, Dec 12, 2026"); a leading weekday and a trailing time
+ * ("... at 12:38 PM", "12/12/2026 10:30") are ignored.
  */
 export function quoteDate(text) {
-  const s = tidy(text).toUpperCase().replace(/^(?:MON|TUE|WED|THU|FRI|SAT|SUN)[A-Z]*\.?,?\s+/, '');
+  const s = tidy(text).toUpperCase()
+    .replace(/^(?:MON|TUE|WED|THU|FRI|SAT|SUN)[A-Z]*\.?,?\s+/, '')
+    .replace(/,?\s+(?:AT\s+)?\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM|HRS?)?\.?$/, '');
   let m = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})$/);
   if (m) return utc(m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]), Number(m[2]), Number(m[1]));
   m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
