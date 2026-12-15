@@ -118,7 +118,7 @@ function mQuoteBody() {
   const rows = mQuoteRows.filter(mQuoteFits);
   $('mQBody').innerHTML = rows.length
     ? rows.map((q) => `<tr><td>${esc(q.fileName || '')}</td><td>${esc(supName(q))}</td>
-      ${M_QCOLS.map(([k, , val]) => `<td class="num${k === 'NEW' && val(q) ? ' m-new' : ''}">${val(q)}</td>`).join('')}
+      ${M_QCOLS.map(([, , val]) => `<td class="num">${val(q)}</td>`).join('')}
       <td><button type="button" data-q="${esc(q._id)}">Open</button></td></tr>`).join('')
     : `<tr><td colspan="${M_QCOLS.length + 3}" class="muted">No quote fits these filters.</td></tr>`;
   const sum = (k) => rows.reduce((t, q) => t + (M_QCOLS.find((c) => c[0] === k)[2](q)), 0);
