@@ -311,3 +311,21 @@ export const PO_PLANTS = {
 		shipTo: 'AHMEDABAD',
 	},
 };
+
+/**
+ * Tangra's POs run in Panchla's series and numbering (Manu, 15 Dec 2026):
+ * same company GSTIN and addresses, delivered to Tangra by default.
+ */
+PO_PLANTS.TAN = {
+	...PO_PLANTS.PAN,
+	seriesOf: 'PAN',
+	header: [
+		PO_PLANTS.PAN.header[0],
+		'Unit - Plot No. 5, 6, 16, 17, Tangra Industrial Estate - II, 45, Radhanath Chowdhury Road, Kolkata - 700015, India',
+	],
+	billTo: 'TANGRA',
+	shipTo: 'TANGRA',
+};
+
+/** The plant whose PO numbers a plant uses (its own, or the one it shares). */
+export const poSeriesPlant = (plant) => PO_PLANTS[plant]?.seriesOf || plant;

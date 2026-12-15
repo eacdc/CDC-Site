@@ -14,7 +14,7 @@
 
 import { ready, Supplier, Item, PurchaseOrder, Machine, Counter, nextSeq, audit } from '../db.js';
 import { ApiError } from '../errors.js';
-import { PLANTS, PO_PLANTS, PO_TYPES, poTypeKeepsStock, GENERAL_ASSET, GENERAL_NAME } from '../config.js';
+import { PLANTS, PO_PLANTS, poSeriesPlant, PO_TYPES, poTypeKeepsStock, GENERAL_ASSET, GENERAL_NAME } from '../config.js';
 
 import { assertPlant } from '../auth.js';
 import { fyOf, formatPoNo, poTotals, poStatus, poFullyBilled, gstSplit, nameKey, lineAmount } from './po-money.js';
@@ -170,7 +170,7 @@ export async function poSetup(user) {
 	for (const code of user.visiblePlants) {
 		const p = PO_PLANTS[code];
 		if (!p) continue;
-		const counter = await Counter.findById(`po:${code}:${fy}`).lean();
+		const counter = await Counter.findById(`po:${poSeriesPlant(code)}:${fy}`).lean();
 		plants[code] = {
 			name: PLANTS[code].name, ready: p.ready, state: p.state, billTo: p.billTo, shipTo: p.shipTo,
 			addresses: p.addresses.map((a) => ({ code: a.code, text: a.text })),
@@ -247,7 +247,7 @@ export async function createPo(user, body) {
 	await ready();
 	const fields = await buildPo(user, body);
 	const fy = fyOf(fields.date);
-	const seq = await nextSeq(`po:${fields.plant}:${fy}`);
+	const seq = await nextSeq(`po:${poSeriesPlant(fields.plant)}:${fy}`);
 	const poNo = formatPoNo(PO_PLANTS[fields.plant].series, seq, fy);
 	const po = await PurchaseOrder.create({
 		...fields, poNo, fy, seq, total: 0, source: 'app', touched: true, createdBy: actorOf(user), updatedBy: actorOf(user),

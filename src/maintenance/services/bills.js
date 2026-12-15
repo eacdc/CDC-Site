@@ -267,7 +267,8 @@ export async function getBill(user, billId) {
 	const warnings = [];
 	if (b.status === 'review' || b.status === 'submitted') {
 		const mine = PO_PLANTS[b.plant]?.gstin;
-		const other = Object.entries(PO_PLANTS).find(([code, p]) => code !== b.plant && p.gstin && p.gstin === b.buyerGstin);
+		// Tangra and Panchla share a GSTIN: only another GSTIN means another plant.
+		const other = Object.entries(PO_PLANTS).find(([code, p]) => code !== b.plant && p.gstin && p.gstin !== mine && p.gstin === b.buyerGstin);
 		if (other) warnings.push(`This bill is addressed to ${PLANTS[other[0]].name} (GSTIN ${b.buyerGstin}), not ${PLANTS[b.plant].name}.`);
 		else if (b.buyerGstin && mine && b.buyerGstin !== mine) warnings.push(`The buyer GSTIN on the bill (${b.buyerGstin}) is not ${PLANTS[b.plant].name}'s (${mine}).`);
 		if (b.supplierId && b.billKey) {

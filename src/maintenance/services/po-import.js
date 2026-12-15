@@ -21,7 +21,8 @@ import { ApiError } from '../errors.js';
 import { PO_PLANTS } from '../config.js';
 import { parsePoNo, poTotals, nameKey } from './po-money.js';
 
-const PLANT_BY_SERIES = Object.fromEntries(Object.entries(PO_PLANTS).map(([code, p]) => [p.series, code]));
+// A series shared by two plants (Tangra uses Panchla's) is the owner's in the register.
+const PLANT_BY_SERIES = Object.fromEntries(Object.entries(PO_PLANTS).filter(([, p]) => !p.seriesOf).map(([code, p]) => [p.series, code]));
 
 const str = (v) => (v === null || v === undefined ? '' : String(v).trim());
 const num = (v) => {
