@@ -181,22 +181,58 @@ function utc(y, mo, d) {
 /** Read quotes with lines not yet in the master, newest first. */
 export async function quotesWaiting({ site = null, limit = 100 } = {}) {
   await ensureSupplierPortalReady();
-  const [quotes, saved, lines] = await Promise.all([
+  const [quotes, saved, lines, matcher] = await Promise.all([
     AutoQuote.find(site ? { site } : {}).sort({ createdAt: -1 }).limit(500).lean(),
     MasterRate.aggregate([{ $match: { autoQuoteId: { $ne: null } } },
       { $group: { _id: '$autoQuoteId', n: { $sum: 1 }, fromSheet: { $max: { $cond: [{ $eq: ['$source', 'SHEET'] }, 1, 0] } } } }]),
-    MappingProposal.find(site ? { site } : {}).select('autoQuoteId lineNo refreshOf status createdAt').lean(),
+    MappingProposal.find(site ? { site } : {}).select('autoQuoteId lineNo refreshOf status createdAt master supplier line.productName').lean(),
+    loadMatcher(),
   ]);
   const done = new Map(saved.map((s) => [String(s._id), s.n]));
   // A quote the team's sheet already covered is done, whatever its line count.
   const fromSheet = new Set(saved.filter((s) => s.fromSheet).map((s) => String(s._id)));
-  const total = new Map();
-  for (const p of currentProposals(lines)) total.set(String(p.autoQuoteId), (total.get(String(p.autoQuoteId)) || 0) + 1);
+  const byQuote = new Map();
+  for (const p of currentProposals(lines)) {
+    const k = String(p.autoQuoteId);
+    if (!byQuote.has(k)) byQuote.set(k, []);
+    byQuote.get(k).push(p);
+  }
   const open = quotes
-    .map((q) => ({ ...q, lines: total.get(String(q._id)) || 0, inMaster: done.get(String(q._id)) || 0 }))
+    .map((q) => ({ ...q, lines: byQuote.get(String(q._id))?.length || 0, inMaster: done.get(String(q._id)) || 0 }))
     .filter((q) => q.lines > q.inMaster && !fromSheet.has(String(q._id)))
     .slice(0, limit);
-  return withSuppliers(open, { quoteIdOf: (q) => q._id });
+  const named = await withSuppliers(open, { quoteIdOf: (q) => q._id });
+  const counts = await matchCounts(matcher, named, byQuote);
+  return named.map((q) => ({ ...q, matched: counts.get(String(q._id)) }));
+}
+
+/**
+ * For each quote, how its lines not yet in the master match it, as the
+ * quote's own page shows them (lineMatch): { KNOWN, SUGGESTED, NEW }. A line
+ * the run left as a question counts as New: it still needs a product picked.
+ */
+async function matchCounts(matcher, quotes, byQuote) {
+  const ids = quotes.map((q) => q._id);
+  const saved = currentRates(await MasterRate.find({ autoQuoteId: { $in: ids } }).select('autoQuoteId lineNo replaces withdrawn').lean());
+  const savedLine = new Set(saved.filter((r) => r.lineNo != null).map((r) => `${r.autoQuoteId}:${r.lineNo}`));
+  const open = await withSuppliers(quotes.flatMap((q) => (byQuote.get(String(q._id)) || [])
+    .filter((p) => !savedLine.has(`${p.autoQuoteId}:${p.lineNo}`))));
+  const quoteOf = new Map(quotes.map((q) => [String(q._id), q]));
+  const out = new Map(quotes.map((q) => [String(q._id), { KNOWN: 0, SUGGESTED: 0, NEW: 0 }]));
+  for (const p of open) {
+    const status = matchStatus(matcher, p, quoteOf.get(String(p.autoQuoteId)));
+    out.get(String(p.autoQuoteId))[status === 'KNOWN' || status === 'SUGGESTED' ? status : 'NEW'] += 1;
+  }
+  return out;
+}
+
+/** lineMatch(...).status, without working out the closest products when the run already decided. */
+export function matchStatus(matcher, p, quote) {
+  const m = p.master;
+  if (!m) return classifyLine(matcher, { supplier: p.supplier?.name || quote.supplier?.name, productName: p.line?.productName }).status;
+  if ((m.status === 'KNOWN' || m.status === 'SUGGESTED') && m.productId && matcher.byId.get(String(m.productId))) return m.status;
+  if (m.status === 'NEW' && m.newProduct) return 'NEW';
+  return 'QUESTION';
 }
 
 /** One quote and each line: what it is in the master, or what it may be. */

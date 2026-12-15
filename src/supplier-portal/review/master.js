@@ -92,23 +92,74 @@ async function loadMasterRefs(force = false) {
   masterDatalists();
 }
 
+/*
+ * The quotes waiting for the master, with a filter under each heading. Quote
+ * and Supplier take any part of the name; each count takes Any, Some (more
+ * than 0) or None. The filters stay while the tab is open.
+ */
+let mQuoteRows = [];
+const mQFilt = { file: '', sup: '', lines: '', inMaster: '', KNOWN: '', SUGGESTED: '', NEW: '' };
+const M_QCOLS = [
+  ['lines', 'Lines', (q) => q.lines],
+  ['inMaster', 'In master', (q) => q.inMaster],
+  ['KNOWN', 'Known', (q) => q.matched?.KNOWN ?? 0, 'Lines not in the master yet whose product is known: confirm them'],
+  ['SUGGESTED', 'Suggested', (q) => q.matched?.SUGGESTED ?? 0, 'Lines with a close product to confirm or change'],
+  ['NEW', 'New', (q) => q.matched?.NEW ?? 0, 'Lines with no product yet: pick one or name a new one'],
+];
+const supName = (q) => q.supplier?.name || 'Not named';
+
+function mQuoteFits(q) {
+  const has = (text, typed) => !typed.trim() || text.toUpperCase().includes(typed.trim().toUpperCase());
+  if (!has(q.fileName || '', mQFilt.file) || !has(supName(q), mQFilt.sup)) return false;
+  return M_QCOLS.every(([k, , val]) => !mQFilt[k] || (mQFilt[k] === 'some' ? val(q) > 0 : val(q) === 0));
+}
+
+function mQuoteBody() {
+  const rows = mQuoteRows.filter(mQuoteFits);
+  $('mQBody').innerHTML = rows.length
+    ? rows.map((q) => `<tr><td>${esc(q.fileName || '')}</td><td>${esc(supName(q))}</td>
+      ${M_QCOLS.map(([k, , val]) => `<td class="num${k === 'NEW' && val(q) ? ' m-new' : ''}">${val(q)}</td>`).join('')}
+      <td><button type="button" data-q="${esc(q._id)}">Open</button></td></tr>`).join('')
+    : `<tr><td colspan="${M_QCOLS.length + 3}" class="muted">No quote fits these filters.</td></tr>`;
+  const sum = (k) => rows.reduce((t, q) => t + (M_QCOLS.find((c) => c[0] === k)[2](q)), 0);
+  $('mQCount').textContent = `${rows.length === mQuoteRows.length ? `${rows.length} quotes` : `${rows.length} of ${mQuoteRows.length} quotes`} · `
+    + `${sum('KNOWN')} known, ${sum('SUGGESTED')} suggested, ${sum('NEW')} new lines to add`;
+  $('mQClear').hidden = !Object.values(mQFilt).some(Boolean);
+  $('mQBody').querySelectorAll('[data-q]').forEach((btn) => { btn.onclick = () => openMasterQuote(btn.dataset.q); });
+}
+
 async function loadMasterQuotes() {
   const mine = ++mSeq;
   const host = $('mQuotes');
   try {
     const { quotes } = await api(`/master/quotes?site=${encodeURIComponent(site)}`);
     if (mine !== mSeq || !host.isConnected) return;
-    host.innerHTML = quotes.length
-      ? `<div class="dt-wrap"><table class="dt"><thead><tr><th>Quote</th><th>Supplier</th><th class="num">Lines</th><th class="num">In master</th><th></th></tr></thead><tbody>
-        ${quotes.map((q) => `<tr><td>${esc(q.fileName || '')}</td><td>${esc(q.supplier?.name || 'Not named')}</td>
-          <td class="num">${q.lines}</td><td class="num">${q.inMaster}</td>
-          <td><button type="button" data-q="${esc(q._id)}">Open</button></td></tr>`).join('')}
-        </tbody></table></div>`
-      : '<p class="muted">Every quote read so far is in the master.</p>';
-    host.querySelectorAll('[data-q]').forEach((b) => { b.onclick = () => openMasterQuote(b.dataset.q); });
+    mQuoteRows = quotes;
+    if (!quotes.length) { host.innerHTML = '<p class="muted">Every quote read so far is in the master.</p>'; return; }
+    const sups = [...new Set(quotes.map(supName))].sort();
+    const pick = (k) => `<select data-f="${k}" aria-label="Filter ${k}">${[['', 'Any'], ['some', 'Some'], ['none', 'None']]
+      .map(([v, l]) => opt(v, l, mQFilt[k] === v)).join('')}</select>`;
+    host.innerHTML = `<p class="muted" id="mQCount"></p>
+      <div class="dt-wrap"><table class="dt m-quotes"><thead>
+        <tr><th>Quote</th><th>Supplier</th>${M_QCOLS.map(([, l, , tip]) => `<th class="num"${tip ? ` title="${esc(tip)}"` : ''}>${l}</th>`).join('')}<th></th></tr>
+        <tr class="dt-filter">
+          <th><input type="search" data-f="file" placeholder="Any" value="${esc(mQFilt.file)}" aria-label="Filter quote"></th>
+          <th><input type="search" data-f="sup" list="mQSupList" placeholder="Any" value="${esc(mQFilt.sup)}" aria-label="Filter supplier">
+            <datalist id="mQSupList">${sups.map((n) => `<option value="${esc(n)}">`).join('')}</datalist></th>
+          ${M_QCOLS.map(([k]) => `<th class="num">${pick(k)}</th>`).join('')}
+          <th><button type="button" class="ghost" id="mQClear" hidden>Clear</button></th>
+        </tr></thead><tbody id="mQBody"></tbody></table></div>`;
+    host.querySelectorAll('[data-f]').forEach((el) => {
+      el[el.tagName === 'SELECT' ? 'onchange' : 'oninput'] = () => { mQFilt[el.dataset.f] = el.value; mQuoteBody(); };
+    });
+    $('mQClear').onclick = () => {
+      Object.keys(mQFilt).forEach((k) => { mQFilt[k] = ''; });
+      host.querySelectorAll('[data-f]').forEach((el) => { el.value = ''; });
+      mQuoteBody();
+    };
+    mQuoteBody();
   } catch (err) { host.innerHTML = `<p class="muted">${esc(err.message)}</p>`; }
 }
-
 async function openMasterQuote(id) {
   const one = $('mOne');
   one.hidden = false; $('mList').hidden = true; $('mProd').hidden = true;
