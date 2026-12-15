@@ -196,7 +196,20 @@ test('parseSheet reads a sheet by its headers, in any column order', () => {
 import { deriveMachineStatus, minutesBetween, formatTicketNo, dueAtFor, targetLabel, pmDateFor } from './services/tickets.js';
 import { pendingDueDates } from './services/pm-dates.js';
 import { waGroups, waSendEnabled } from './config.js';
-import { reportPost, closedPost, assignedMessage, stoppedMessage, dmTo, fmtMinutes, targetText, isJpeg } from './services/wa-post.js';
+import { reportPost, closedPost, assignedMessage, stoppedMessage, dmTo, fmtMinutes, targetText, isJpeg, groupFor } from './services/wa-post.js';
+
+test("Tangra tickets go to Panchla's WhatsApp group", () => {
+	const saved = process.env.MAINT_WA_GROUPS;
+	process.env.MAINT_WA_GROUPS = 'PAN=111@g.us;AHM=222@g.us';
+	try {
+		assert.equal(groupFor('TAN'), '111@g.us');
+		assert.equal(groupFor('AHM'), '222@g.us');
+		process.env.MAINT_WA_GROUPS = 'PAN=111@g.us;TAN=333@g.us';
+		assert.equal(groupFor('TAN'), '333@g.us');
+	} finally {
+		if (saved === undefined) delete process.env.MAINT_WA_GROUPS; else process.env.MAINT_WA_GROUPS = saved;
+	}
+});
 import { publicReportBody, assignBody, closeBody } from './schemas.js';
 
 const sampleMachine = { assetId: 'PAN-PRT-001', name: 'Heidelberg CD102', departmentName: 'Printing', plantName: 'Panchla' };
