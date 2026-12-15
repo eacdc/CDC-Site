@@ -65,7 +65,7 @@ test('mobile numbers and PINs', () => {
 });
 
 test('roles: who sees which plants, who may do what', () => {
-	assert.deepEqual(visiblePlants({ role: 'coordinator', plants: [] }), ['PAN', 'AHM']);
+	assert.deepEqual(visiblePlants({ role: 'coordinator', plants: [] }), ['PAN', 'AHM', 'TAN']);
 	assert.deepEqual(visiblePlants({ role: 'engineer', plants: ['AHM'] }), ['AHM']);
 	assert.ok(can('management', 'rateCriticality'));
 	assert.ok(!can('coordinator', 'rateCriticality'));

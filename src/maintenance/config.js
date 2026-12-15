@@ -25,13 +25,17 @@
 
 /**
  * The module's plants. Panchla runs on the Kolkata ERP database (KOL), which
- * also still holds the old Tangra machines; Ahmedabad is AHM.
+ * also holds the Tangra machines; Tangra (Manu, 15 Dec 2026) reads it too;
+ * Ahmedabad is AHM.
  */
 export const PLANTS = {
 	PAN: { code: 'PAN', name: 'Panchla', erpSite: 'KOL' },
 	AHM: { code: 'AHM', name: 'Ahmedabad', erpSite: 'AHM' },
+	TAN: { code: 'TAN', name: 'Tangra', erpSite: 'KOL' },
 };
 export const PLANT_CODES = Object.keys(PLANTS);
+/** "PAN|AHM|TAN", for the patterns of IDs that start with the plant. */
+export const PLANT_RE = PLANT_CODES.join('|');
 
 /**
  * Roles, as in the plan's "People and roles" table. `allPlants` roles see both
@@ -111,7 +115,7 @@ export const KINDS = ['Production', 'Utility', 'Material handling', 'Support'];
 
 export const LANGUAGES = ['en', 'hi', 'bn', 'gu'];
 
-export const ASSET_ID_PATTERN = /^(PAN|AHM)-[A-Z]{2,4}-\d{3,4}$/;
+export const ASSET_ID_PATTERN = new RegExp(String.raw`^(${PLANT_RE})-[A-Z]{2,4}-\d{3,4}$`);
 
 /**
  * Chosen in place of a machine on a PO line or a bill line bought for no one
@@ -186,7 +190,7 @@ export function waGroups() {
 	const raw = process.env.MAINT_WA_GROUPS ?? DEFAULT_WA_GROUPS;
 	const out = new Map();
 	for (const part of raw.split(/[;,\s]+/)) {
-		const m = /^(PAN|AHM)=(.+@g\.us)$/i.exec(part.trim());
+		const m = new RegExp(String.raw`^(${PLANT_RE})=(.+@g\.us)$`, 'i').exec(part.trim());
 		if (m) out.set(m[2], m[1].toUpperCase());
 	}
 	return out;

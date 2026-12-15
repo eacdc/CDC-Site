@@ -6,7 +6,7 @@
 import { z } from 'zod';
 import { ApiError } from './errors.js';
 import { normaliseMobile, isValidMobile } from './auth.js';
-import { PLANT_CODES, ROLE_CODES, CRITICALITY, KINDS, LANGUAGES, MANUAL_STATUSES, ASSET_ID_PATTERN, TICKET_TYPES, TICKET_TARGET_CODES, PO_TYPE_CODES, PO_CURRENCIES, GENERAL_ASSET } from './config.js';
+import { PLANT_CODES, PLANT_RE, ROLE_CODES, CRITICALITY, KINDS, LANGUAGES, MANUAL_STATUSES, ASSET_ID_PATTERN, TICKET_TYPES, TICKET_TARGET_CODES, PO_TYPE_CODES, PO_CURRENCIES, GENERAL_ASSET } from './config.js';
 import { parsePoNo } from './services/po-money.js';
 import { isYmd, monthsBetween } from './services/pm-dates.js';
 
@@ -189,14 +189,14 @@ export const posExportBody = z.object({
 	poNos: z.array(z.string().trim().toUpperCase().refine((k) => parsePoNo(k), 'Not a PO number.')).min(1, 'No POs to export.').max(5000),
 });
 export const billsExportBody = z.object({
-	billIds: z.array(z.string().trim().toUpperCase().regex(/^BL-(PAN|AHM)-\d{4,}$/, 'Not a bill id.')).min(1, 'No bills to export.').max(5000),
+	billIds: z.array(z.string().trim().toUpperCase().regex(new RegExp(String.raw`^BL-(${PLANT_RE})-\d{4,}$`), 'Not a bill id.')).min(1, 'No bills to export.').max(5000),
 });
 export const ticketsExportBody = z.object({
-	ticketNos: z.array(z.string().trim().toUpperCase().regex(/^TK-(PAN|AHM)-\d{4,6}$/, 'Not a ticket number.')).min(1, 'No tickets to export.').max(5000),
+	ticketNos: z.array(z.string().trim().toUpperCase().regex(new RegExp(String.raw`^TK-(${PLANT_RE})-\d{4,6}$`), 'Not a ticket number.')).min(1, 'No tickets to export.').max(5000),
 });
 
 export const ticketNoParam = z.object({
-	ticketNo: z.string().trim().toUpperCase().regex(/^TK-(PAN|AHM)-\d{4,6}$/, 'Not a ticket number.'),
+	ticketNo: z.string().trim().toUpperCase().regex(new RegExp(String.raw`^TK-(${PLANT_RE})-\d{4,6}$`), 'Not a ticket number.'),
 });
 
 export const raiseTicketBody = z.object({
@@ -311,7 +311,7 @@ export const closePoBody = z.object({ reason: text(300).min(3, 'Say why the PO i
 
 // ── bills ───────────────────────────────────────────────────────────────
 
-export const billIdParam = z.object({ id: z.string().trim().toUpperCase().regex(/^BL-(PAN|AHM)-\d{4,}$/, 'Not a bill id.') });
+export const billIdParam = z.object({ id: z.string().trim().toUpperCase().regex(new RegExp(String.raw`^BL-(${PLANT_RE})-\d{4,}$`), 'Not a bill id.') });
 export const billUploadBody = z.object({ plant: z.enum(PLANT_CODES, { message: 'Choose the plant the bill is for.' }) });
 export const billsQuery = z.object({
 	plant: z.enum(PLANT_CODES).optional(),
@@ -370,7 +370,7 @@ export const receiveBody = z.object({
 	note: optText(300).default(''),
 	lines: z.array(z.object({ poLine: z.coerce.number().int().positive(), qty: z.coerce.number().min(0).max(1e8) })).min(1).max(80),
 });
-export const grnNoParam = z.object({ grnNo: z.string().trim().toUpperCase().regex(/^GR-(PAN|AHM)-\d{4,}$/, 'Not a goods receipt number.') });
+export const grnNoParam = z.object({ grnNo: z.string().trim().toUpperCase().regex(new RegExp(String.raw`^GR-(${PLANT_RE})-\d{4,}$`), 'Not a goods receipt number.') });
 export const issueBody = z.object({
 	/** Optional: without a ticket, the plant is needed, and a machine or a note. */
 	ticketNo: z.union([z.literal(''), z.string().trim().toUpperCase().regex(/^TK-[A-Z]+-\d+$/, 'Not a ticket number.')]).default(''),

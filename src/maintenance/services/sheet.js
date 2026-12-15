@@ -26,7 +26,7 @@ import { guessMachineType } from '../seed.js';
 export const COLUMNS = [
 	{ key: 'load', header: 'Load (Y/N)', width: 9 },
 	{ key: 'assetId', header: 'Asset ID', width: 13 },
-	{ key: 'plant', header: 'Plant (PAN/AHM)', width: 9 },
+	{ key: 'plant', header: 'Plant (PAN/AHM/TAN)', width: 9 },
 	{ key: 'departmentCode', header: 'Department code', width: 11 },
 	{ key: 'name', header: 'Machine name', width: 30 },
 	{ key: 'machineType', header: 'Machine type', width: 28 },
@@ -54,6 +54,8 @@ export const COLUMNS = [
 ];
 
 const HEADER_TO_KEY = new Map(COLUMNS.map((c) => [c.header.toLowerCase(), c.key]));
+// Sheets downloaded before Tangra was added (15 Dec 2026).
+HEADER_TO_KEY.set('plant (pan/ahm)', 'plant');
 
 function machineToRow(m) {
 	return {
@@ -95,7 +97,8 @@ export function departmentForErp(departments, erpDepartment) {
 }
 
 export function erpToRow(plant, erp, departments) {
-	const old = erp.category === 'old-site';
+	// Tangra's own machines are the Kolkata ERP rows named Tangra.
+	const old = plant !== 'TAN' && erp.category === 'old-site';
 	const bucket = erp.category === 'not-a-machine';
 	return {
 		load: old || bucket ? 'N' : 'Y',
@@ -329,7 +332,7 @@ export function planImport(rows, ctx) {
 		if ((row.load || '').toUpperCase() !== 'Y') { skipped += 1; continue; }
 		if (!ctx.canEdit) { fail('Only admin or coordinator can add machines. Set Load to N.'); continue; }
 		const plant = (row.plant || '').toUpperCase();
-		if (!PLANT_CODES.includes(plant)) { fail('Plant must be PAN or AHM.'); continue; }
+		if (!PLANT_CODES.includes(plant)) { fail('Plant must be PAN, AHM or TAN.'); continue; }
 		if (!ctx.visiblePlants.includes(plant)) { fail(`You do not have access to ${PLANTS[plant].name}.`); continue; }
 		const body = { plant, ...rowToBody(row, { blankIsUnset: false }) };
 		const parsed = machineCreateBody.safeParse(body);

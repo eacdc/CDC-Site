@@ -20,6 +20,7 @@ import { dueDatesBetween, isDueDate, monthRange, monthsBetween, monthTab, monthT
 const PLANT_ADDRESS = {
 	PAN: 'JL No. 27, Mouza - Satgharia, Bikihakola, Panchla, Howrah - 711322, West Bengal',
 	AHM: 'Super Industrial Park, Plot No. 46, 47, 52, 53, Village Dhanvada, Taluka Bavla, Ahmedabad - 382220, Gujarat',
+	TAN: 'Plot No. 5, 6, 16, 17, Tangra Industrial Estate - II, 45 Radhanath Chowdhury Road, Kolkata - 700015, West Bengal',
 };
 const DOC_NO = 'Document no. CDCPPL-MNT-PMC';
 
