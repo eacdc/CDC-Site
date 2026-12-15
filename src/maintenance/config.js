@@ -186,6 +186,9 @@ const DEFAULT_WA_GROUPS = 'PAN=919830312721-1551352436@g.us;AHM=1203634071871423
  * MAINT_WA_GROUPS="PAN=<group id>;AHM=<group id>". A plant can have several
  * groups; a group belongs to one plant.
  */
+/** A plant with no group of its own posts to another plant's (Manu, 15 Dec 2026: Tangra → Panchla's group). */
+export const WA_GROUP_FROM = { TAN: 'PAN' };
+
 export function waGroups() {
 	const raw = process.env.MAINT_WA_GROUPS ?? DEFAULT_WA_GROUPS;
 	const out = new Map();

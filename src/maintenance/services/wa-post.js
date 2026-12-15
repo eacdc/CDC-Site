@@ -21,7 +21,7 @@
  */
 
 import { ready, WaOutbox } from '../db.js';
-import { appUrl, waGroups, waSendEnabled, waPhoneId } from '../config.js';
+import { appUrl, waGroups, waSendEnabled, waPhoneId, WA_GROUP_FROM } from '../config.js';
 
 const MAX_TRIES = 5;
 const RETRY_FOR_MS = 6 * 60 * 60 * 1000;
@@ -32,10 +32,11 @@ const PHOTO_FOLDER = 'maintenance-tickets';
 
 // ── where messages go ───────────────────────────────────────────────────
 
-/** The plant's maintenance WhatsApp group id, or ''. */
+/** The plant's maintenance WhatsApp group id (or the group it shares), or ''. */
 export function groupFor(plant) {
 	for (const [id, p] of waGroups()) if (p === plant) return id;
-	return '';
+	const via = WA_GROUP_FROM[plant];
+	return via && via !== plant ? groupFor(via) : '';
 }
 
 /** A one-to-one chat: Maytapi takes the number with the country code. */
