@@ -101,3 +101,12 @@ test('asking for anthropic without a key says so, rather than just refusing', as
     if (before !== undefined) process.env.ANTHROPIC_API_KEY = before;
   }
 });
+
+test('a long price list has room to be read, and a cut-off reply is not sent again', async () => {
+  const { EXTRACTION_MAX_TOKENS, isCutOff } = await import('../services/extraction/anthropic-provider.js');
+  assert.ok(EXTRACTION_MAX_TOKENS > 32000, 'Transasia (Dec 2026) was cut off at 32,000');
+  assert.ok(EXTRACTION_MAX_TOKENS <= 128000, 'Opus 5.5 writes at most 128,000');
+  assert.equal(isCutOff(new Error('The reply from claude-opus-5-5 was cut off at 32000 output tokens, so part of it is missing.')), true);
+  assert.equal(isCutOff(new Error('Extraction did not match the schema: lines.0.rate')), false);
+  assert.equal(isCutOff(null), false);
+});

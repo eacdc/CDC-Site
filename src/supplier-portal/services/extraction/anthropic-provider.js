@@ -36,8 +36,14 @@ const EFFORT = process.env.SP_ANTHROPIC_EFFORT || 'medium';
   Room for the longest price lists. One extracted line runs to well over a
   hundred tokens, thinking comes out of the same allowance, and a reply cut
   off at the cap is an error (lib/claude.js) rather than a shorter list.
+  128,000 is the most Opus 5.5 will write. 32,000 cut off the Transasia
+  master price list (Dec 2026). Only the tokens written are billed, and the
+  call streams, so a high cap costs nothing on a short quote.
 */
-const EXTRACTION_MAX_TOKENS = 32000;
+export const EXTRACTION_MAX_TOKENS = 128000;
+
+/** A reply cut off at the cap is cut off again the same way: never retried. */
+export const isCutOff = (err) => /cut off at \d+ output tokens/.test(String(err?.message));
 
 /**
  * Content blocks for the pages, in order.
@@ -87,6 +93,7 @@ async function extractWithSchema({ pages, prompt, schema, extraInstructions, fea
       lastError = new Error(`Extraction did not match the schema: ${detail}`);
       correction = `Your previous reply was rejected: ${detail}\nReturn the same data with those fields corrected.`;
     } catch (err) {
+      if (isCutOff(err)) throw err;
       lastError = err;
     }
   }

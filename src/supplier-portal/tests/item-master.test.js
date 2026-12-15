@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { nameKey, perKg, parseGsm } from '../models/item-master.js';
-import { buildMatcher, classifyLine, quoteDate } from '../services/item-master.js';
+import { buildMatcher, classifyLine, quoteDate, lineMatch, matchStatus } from '../services/item-master.js';
 
 const product = (id, genericName, manufacturer, category, sub = '') => ({
   _id: id, genericName, manufacturer, group: 'Paper & Board', category, sub, key: nameKey(genericName),
@@ -77,6 +77,12 @@ test('a quote\'s printed date, day first', () => {
   assert.equal(quoteDate('Monday, 7 December 2026').toISOString().slice(0, 10), '2026-12-07');
   assert.equal(quoteDate('12-Dec-2026').toISOString().slice(0, 10), '2026-12-12');
   assert.equal(quoteDate('2026-12-12').toISOString().slice(0, 10), '2026-12-12');
+  // Email dates carry the time after them (Shailja, Shring, Dec 2026).
+  assert.equal(quoteDate('Sat, Dec 12, 2026 at 12:38 PM').toISOString().slice(0, 10), '2026-12-12');
+  assert.equal(quoteDate('Thu, Aug 20, 2026 at 7:03 PM').toISOString().slice(0, 10), '2026-08-20');
+  assert.equal(quoteDate('12/12/2026 10:30').toISOString().slice(0, 10), '2026-12-12');
+  assert.equal(quoteDate('12-Dec-2026, 18:05:22 hrs').toISOString().slice(0, 10), '2026-12-12');
+  assert.equal(quoteDate('12:38 PM'), null);
   assert.equal(quoteDate('Effective Dec 2026'), null);
   assert.equal(quoteDate(null), null);
   assert.equal(quoteDate('soon'), null);
@@ -130,4 +136,21 @@ test('the product list: each product\'s suppliers and lowest current rate per KG
   assert.equal(productOverview(prods, rates, {}).length, 3);
   assert.deepEqual(productOverview(prods, rates, { q: 'pearl xl' }).map((r) => r._id), ['a']);
   assert.deepEqual(productOverview(prods, rates, { group: 'Adhesive' }).map((r) => r._id), ['b']);
+});
+
+test('the quote list counts each line as the quote page shows it', () => {
+  const quote = { supplier: { name: 'New Trader' } };
+  const lines = [
+    { line: { productName: 'ITC PEARL XL PAC' } }, // no run decision: the matcher's
+    { line: { productName: 'Century Prima Fold Board' } },
+    { line: { productName: 'Hot melt glue stick' } },
+    { line: { productName: 'x' }, master: { status: 'KNOWN', productId: 'p3' } }, // the run's
+    { line: { productName: 'x' }, master: { status: 'SUGGESTED', productId: 'p2' } },
+    { line: { productName: 'x' }, master: { status: 'KNOWN', productId: 'gone' } }, // product no longer there
+    { line: { productName: 'x' }, master: { status: 'NEW', newProduct: { genericName: 'GLUE' } } },
+    { line: { productName: 'x' }, master: { status: 'NEW' } },
+  ];
+  const got = lines.map((p) => matchStatus(matcher, p, quote));
+  assert.deepEqual(got, lines.map((p) => lineMatch(matcher, p, quote).status));
+  assert.deepEqual(got, ['KNOWN', 'SUGGESTED', 'NEW', 'KNOWN', 'SUGGESTED', 'QUESTION', 'NEW', 'QUESTION']);
 });

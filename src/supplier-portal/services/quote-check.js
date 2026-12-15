@@ -26,8 +26,12 @@ import { docxTextLayer } from './extraction/docx-text.js';
 import { loadMatcher, classifyLine } from './item-master.js';
 import { viewUrl } from '../../lib/r2-storage.js';
 
-/** A check that has run this long is taken to have died with its process, and may start again. */
-const STALE_MS = 15 * 60 * 1000;
+/**
+ * A check that has run this long is taken to have died with its process, and
+ * may start again. A long price list read in full (128,000 tokens) takes
+ * about 15 minutes, so this is twice that.
+ */
+const STALE_MS = 30 * 60 * 1000;
 const SITE_OF = { KOLKATA: 'KOL', AHMEDABAD: 'AHM' };
 
 function fail(status, message) {
