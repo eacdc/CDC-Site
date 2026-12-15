@@ -934,3 +934,13 @@ test('PO export: which lines are pending, and their value at the net rate', asyn
 	const closed = { closed: true, lines: [{ qty: 3, rate: 10, billedQty: 0 }] };
 	assert.deepEqual(lineState(closed, closed.lines[0]), { pending: 3, pendingValue: 0, state: 'Not billed, PO closed', waiting: false });
 });
+
+test('Tangra POs share Panchla’s series and numbering', async () => {
+	const { PO_PLANTS, poSeriesPlant } = await import('./config.js');
+	assert.equal(PO_PLANTS.TAN.series, PO_PLANTS.PAN.series);
+	assert.equal(PO_PLANTS.TAN.gstin, PO_PLANTS.PAN.gstin);
+	assert.equal(poSeriesPlant('TAN'), 'PAN');
+	assert.equal(poSeriesPlant('PAN'), 'PAN');
+	assert.equal(poSeriesPlant('AHM'), 'AHM');
+	assert.ok(PO_PLANTS.TAN.addresses.some((a) => a.code === PO_PLANTS.TAN.shipTo));
+});
