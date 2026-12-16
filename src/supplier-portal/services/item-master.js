@@ -11,9 +11,9 @@
 
 import { z } from 'zod';
 import {
-  ensureSupplierPortalReady, AutoQuote, MappingProposal, MasterCategory, MasterProduct, MasterRate, withSuppliers,
+  ensureSupplierPortalReady, AutoQuote, MappingProposal, MasterCategory, MasterProduct, MasterRate, QuoteRemoval, withSuppliers,
 } from '../db/mongo.js';
-import { currentProposals } from '../models/proposals.js';
+import { currentProposals, removalsByQuote, isRemoved } from '../models/proposals.js';
 import { nameKey, perKg, currentRates, levelFilter, FORMS, SUPPLY } from '../models/item-master.js';
 import { viewUrl } from '../../lib/r2-storage.js';
 
@@ -181,25 +181,27 @@ function utc(y, mo, d) {
 /** Read quotes with lines not yet in the master, newest first. */
 export async function quotesWaiting({ site = null, limit = 100 } = {}) {
   await ensureSupplierPortalReady();
-  const [quotes, saved, lines, matcher] = await Promise.all([
+  const [quotes, saved, lines, matcher, removed] = await Promise.all([
     AutoQuote.find(site ? { site } : {}).sort({ createdAt: -1 }).limit(500).lean(),
     MasterRate.aggregate([{ $match: { autoQuoteId: { $ne: null } } },
       { $group: { _id: '$autoQuoteId', n: { $sum: 1 }, fromSheet: { $max: { $cond: [{ $eq: ['$source', 'SHEET'] }, 1, 0] } } } }]),
     MappingProposal.find(site ? { site } : {}).select('autoQuoteId lineNo refreshOf status createdAt master supplier line.productName').lean(),
     loadMatcher(),
+    QuoteRemoval.find({}).select('autoQuoteId lineNo').lean().then(removalsByQuote),
   ]);
   const done = new Map(saved.map((s) => [String(s._id), s.n]));
   // A quote the team's sheet already covered is done, whatever its line count.
   const fromSheet = new Set(saved.filter((s) => s.fromSheet).map((s) => String(s._id)));
   const byQuote = new Map();
   for (const p of currentProposals(lines)) {
+    if (isRemoved(removed, p.autoQuoteId, p.lineNo)) continue; // deleted from this list
     const k = String(p.autoQuoteId);
     if (!byQuote.has(k)) byQuote.set(k, []);
     byQuote.get(k).push(p);
   }
   const open = quotes
     .map((q) => ({ ...q, lines: byQuote.get(String(q._id))?.length || 0, inMaster: done.get(String(q._id)) || 0 }))
-    .filter((q) => q.lines > q.inMaster && !fromSheet.has(String(q._id)))
+    .filter((q) => q.lines > q.inMaster && !fromSheet.has(String(q._id)) && !removed.get(String(q._id))?.all)
     .slice(0, limit);
   const named = await withSuppliers(open, { quoteIdOf: (q) => q._id });
   const counts = await matchCounts(matcher, named, byQuote);
@@ -241,18 +243,24 @@ export async function quoteForMaster(id) {
   const found = await AutoQuote.findById(id).lean();
   if (!found) throw fail(404, 'Quote not found.');
   const [quote] = await withSuppliers([found], { quoteIdOf: (q) => q._id });
-  const [proposals, saved, matcher] = await Promise.all([
+  const [proposals, saved, matcher, removals] = await Promise.all([
     MappingProposal.find({ autoQuoteId: quote._id }).lean(),
     MasterRate.find({ autoQuoteId: quote._id }).lean(),
     loadMatcher(),
+    QuoteRemoval.find({ autoQuoteId: quote._id }).lean(),
   ]);
-  const lines = (await withSuppliers(currentProposals(proposals)))
-    .sort((a, b) => (a.lineNo ?? 1e9) - (b.lineNo ?? 1e9));
   const savedBy = new Map(currentRates(saved).filter((r) => r.lineNo != null).map((r) => [r.lineNo, r]));
+  const removed = removalsByQuote(removals);
+  // A deleted line is left out; a line in the master stays, whatever was deleted after it.
+  const all = currentProposals(proposals);
+  const lines = (await withSuppliers(all.filter((p) => savedBy.has(p.lineNo) || !isRemoved(removed, quote._id, p.lineNo))))
+    .sort((a, b) => (a.lineNo ?? 1e9) - (b.lineNo ?? 1e9));
   return {
     quote: {
       ...quote, fileUrl: await viewUrl(quote.fileKey, 3600),
       quoteDate: quoteDate(quote.documentDate), validTillDate: quoteDate(quote.validTill),
+      deletedLines: all.length - lines.length,
+      deleted: removed.get(String(quote._id))?.all || false,
     },
     lines: lines.map((p) => {
       const inMaster = savedBy.get(p.lineNo) || null;
@@ -325,11 +333,12 @@ export async function saveLines(autoQuoteId, input, actor) {
   const lines = parse(z.array(LineInput).min(1).max(300), input);
   const quote = await AutoQuote.findById(autoQuoteId).lean();
   if (!quote) throw fail(404, 'Quote not found.');
-  const [[withSupplier], proposals, already, cats] = await Promise.all([
+  const [[withSupplier], proposals, already, cats, removals] = await Promise.all([
     withSuppliers([quote], { quoteIdOf: (q) => q._id }),
     MappingProposal.find({ autoQuoteId: quote._id }).lean(),
     MasterRate.find({ autoQuoteId: quote._id }).select('lineNo').lean(),
     allowed(),
+    QuoteRemoval.find({ autoQuoteId: quote._id }).select('autoQuoteId lineNo').lean().then(removalsByQuote),
   ]);
   const byLine = new Map((await withSuppliers(currentProposals(proposals))).map((p) => [p.lineNo, p]));
   const taken = new Set(already.map((r) => r.lineNo));
@@ -338,6 +347,7 @@ export async function saveLines(autoQuoteId, input, actor) {
   for (const l of lines) {
     if (!byLine.has(l.lineNo)) throw fail(400, `Line ${l.lineNo} is not on this quote.`);
     if (taken.has(l.lineNo)) throw fail(409, `Line ${l.lineNo} is already in the master.`);
+    if (isRemoved(removals, quote._id, l.lineNo)) throw fail(409, `Line ${l.lineNo} was deleted from this quote.`);
     if (l.newProduct && !cats.has(triple(l.newProduct))) {
       throw fail(400, `Line ${l.lineNo}: "${[l.newProduct.group, l.newProduct.category, l.newProduct.sub].filter(Boolean).join(' > ')}" is not a category. Pick one from the list, or ask an approver to add it.`);
     }
@@ -380,6 +390,53 @@ export async function saveLines(autoQuoteId, input, actor) {
     }));
   }
   return out;
+}
+
+/* ---------- Deleting lines not in the master ---------- */
+
+const Removal = z.object({
+  all: z.boolean().default(false),
+  lineNos: z.array(z.number().int()).max(1000).default([]),
+  note: z.string().trim().max(500).nullish(),
+}).refine((r) => r.all !== (r.lineNos.length > 0), 'Name the lines to delete, or the whole quote, not both.');
+
+/**
+ * Delete a quote's lines from the Item master list, or the whole quote: lines
+ * not in the master only. Nothing is erased - a record says what was deleted,
+ * by whom and why, and the list leaves it out. A line already in the master
+ * stays; taking its rate out is an approver's withdrawal.
+ *
+ * @returns { deleted: how many lines left the list }
+ */
+export async function removeLines(autoQuoteId, input, actor) {
+  await ensureSupplierPortalReady();
+  const r = parse(Removal, input || {});
+  const quote = await AutoQuote.findById(autoQuoteId).lean();
+  if (!quote) throw fail(404, 'Quote not found.');
+  const [proposals, saved, removals] = await Promise.all([
+    MappingProposal.find({ autoQuoteId: quote._id }).select('autoQuoteId lineNo refreshOf status createdAt').lean(),
+    MasterRate.find({ autoQuoteId: quote._id }).select('lineNo').lean(),
+    QuoteRemoval.find({ autoQuoteId: quote._id }).select('autoQuoteId lineNo').lean().then(removalsByQuote),
+  ]);
+  const onQuote = new Set(currentProposals(proposals).map((p) => p.lineNo));
+  const inMaster = new Set(saved.map((s) => s.lineNo));
+  const open = [...onQuote].filter((n) => !inMaster.has(n) && !isRemoved(removals, quote._id, n));
+  const note = r.note || null;
+
+  if (r.all) {
+    if (removals.get(String(quote._id))?.all) throw fail(409, 'This quote is already deleted.');
+    if (!open.length) throw fail(409, 'Every line of this quote is in the master or deleted already.');
+    await QuoteRemoval.create({ autoQuoteId: quote._id, lineNo: null, note, by: actor });
+    return { deleted: open.length };
+  }
+  const lineNos = [...new Set(r.lineNos)];
+  for (const n of lineNos) {
+    if (!onQuote.has(n)) throw fail(400, `Line ${n} is not on this quote.`);
+    if (inMaster.has(n)) throw fail(409, `Line ${n} is in the master already; an approver can withdraw its rate instead.`);
+    if (isRemoved(removals, quote._id, n)) throw fail(409, `Line ${n} is deleted already.`);
+  }
+  await QuoteRemoval.insertMany(lineNos.map((lineNo) => ({ autoQuoteId: quote._id, lineNo, note, by: actor })), { ordered: true });
+  return { deleted: lineNos.length };
 }
 
 /** The product with this name, maker and category, added if it is not there yet. */

@@ -222,6 +222,41 @@ export const supplierCorrectionSchema = new Schema({
 }, { collection: 'sp_supplierCorrections', timestamps: true });
 appendOnly(supplierCorrectionSchema);
 
+/**
+ * A quote line, or a whole quote, deleted from the Item master list before it
+ * reached the master: a wrong reading, a duplicate, an item CDC does not buy.
+ * The quote and its lines stay as they were read; this record hides them.
+ * `lineNo` null is the whole quote - every line not in the master by then.
+ */
+export const quoteRemovalSchema = new Schema({
+  autoQuoteId: { type: Schema.Types.ObjectId, ref: 'SpAutoQuote', required: true, index: true },
+  lineNo: { type: Number, default: null },
+  note: String,
+  by: { type: String, required: true },
+}, { collection: 'sp_quoteRemovals', timestamps: true });
+appendOnly(quoteRemovalSchema);
+
+/**
+ * What has been deleted, by quote: `all` when the whole quote was, and the
+ * line numbers deleted one by one.
+ */
+export function removalsByQuote(records = []) {
+  const out = new Map();
+  for (const r of records) {
+    const k = String(r.autoQuoteId);
+    if (!out.has(k)) out.set(k, { all: false, lines: new Set() });
+    if (r.lineNo == null) out.get(k).all = true;
+    else out.get(k).lines.add(r.lineNo);
+  }
+  return out;
+}
+
+/** Whether a quote line is deleted, given removalsByQuote. */
+export function isRemoved(removals, autoQuoteId, lineNo) {
+  const r = removals.get(String(autoQuoteId));
+  return Boolean(r && (r.all || r.lines.has(lineNo)));
+}
+
 /** The newest correction for each quote, keyed by its autoQuoteId. */
 export function latestCorrections(corrections = []) {
   const latest = new Map();
