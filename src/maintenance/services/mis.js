@@ -1,6 +1,8 @@
 /**
- * The weekly maintenance MIS (Manu, 7 Dec 2026): last week and this week,
- * Monday to Sunday India time, for the Google Sheet that reads it.
+ * The weekly maintenance MIS (Manu, 7 Dec 2026): two finished weeks,
+ * Monday to Sunday India time, for the Google Sheet that reads it. The
+ * "current week" is the last finished week and "last week" the one before
+ * it (Manu, 16 Dec 2026); the week still running is not shown.
  *
  *   KPI 1  Every ticket is assigned (given a to-be-done time) within 3 hours
  *          of being raised. Planned = tickets raised that week; Actual = those
@@ -9,7 +11,7 @@
  *          tickets whose (final) to-be-done date fell in that week; Actual =
  *          those closed by it. Extended = how many of them had their date
  *          moved later.
- *   Backlog, at the end of the week (or now, for this week): open tickets
+ *   Backlog, at the end of the week: open tickets
  *          with no time after 3 hours (KPI 1), and open tickets past their
  *          date (KPI 2).
  *
@@ -49,6 +51,12 @@ export function weekStart(d) {
 }
 
 const ymd = (d) => new Date(d.getTime() + IST_MS).toISOString().slice(0, 10);
+
+/** The MIS weeks' Mondays: [last week, current week], the two weeks before the one `now` is in. */
+export function misStarts(now = new Date()) {
+	const cur = new Date(weekStart(now).getTime() - 7 * DAY);
+	return [new Date(cur.getTime() - 7 * DAY), cur];
+}
 
 /**
  * How one ticket counts in the week from `start`, as it stood at `now`:
@@ -96,11 +104,10 @@ export function weekNumbers(rows, start, now = new Date()) {
 	return { from: ymd(start), to: ymd(end), assign, close };
 }
 
-/** Every ticket that can touch last week or this week: raised, due or closed since last Monday, or still open. */
+/** Every ticket that can touch the two MIS weeks: raised, due or closed since the first Monday, or still open. */
 async function ticketsFor(now, plant) {
 	await ready();
-	const cur = weekStart(now);
-	const last = new Date(cur.getTime() - 7 * DAY);
+	const [last, cur] = misStarts(now);
 	const filter = { $or: [{ reportedAt: { $gte: last } }, { 'target.dueAt': { $gte: last } }, { closedAt: null }, { closedAt: { $gte: last } }] };
 	if (plant) filter.plant = plant;
 	const rows = await Ticket.find(filter, {
@@ -110,7 +117,7 @@ async function ticketsFor(now, plant) {
 	return { rows, starts: [last, cur] };
 }
 
-/** Last week and this week. */
+/** Last week and the current week (the last finished one). */
 export async function misWeeks({ now = new Date(), plant = '' } = {}) {
 	const { rows, starts } = await ticketsFor(now, plant);
 	return { updatedAt: now, weeks: starts.map((s) => weekNumbers(rows, s, now)) };
@@ -154,11 +161,11 @@ export function dataRows(rows, starts, now) {
 const DATA_COLUMNS = [
 	['ticketNo', 'Ticket'], ['plant', 'Plant'], ['assetId', 'Machine ID'], ['machineName', 'Machine'], ['type', 'Type'], ['status', 'Status'],
 	['reportedAt', 'Reported at'], ['firstDateAt', 'Date first given at'], ['hoursToDate', 'Time to give date (h:mm)'],
-	['assignLast', 'Assigned within 3 h: last week'], ['assignThis', 'Assigned within 3 h: this week'],
+	['assignLast', 'Assigned within 3 h: last week'], ['assignThis', 'Assigned within 3 h: current week'],
 	['dueAt', 'To be done by (final)'], ['closedAt', 'Closed / cancelled at'],
-	['closeLast', 'Closed within time: last week'], ['closeThis', 'Closed within time: this week'],
+	['closeLast', 'Closed within time: last week'], ['closeThis', 'Closed within time: current week'],
 	['extendedTimes', 'Date extended (times)'], ['reasons', 'Extensions and reasons'],
-	['backlogLast', 'Backlog at end of last week'], ['backlogThis', 'Backlog now'],
+	['backlogLast', 'Backlog at end of last week'], ['backlogThis', 'Backlog at end of current week'],
 ];
 
 /** The raw rows as CSV. Blank in a KPI column: not counted in that week. */

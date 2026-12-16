@@ -48,7 +48,7 @@
  *   POST /tickets/:ticketNo/note         { text }
  *   POST /tickets/:ticketNo/type         { type: Breakdown | Issue }
  *   GET  /assignees?plant=PAN            who a ticket can be given to
- *   GET  /mis?plant                      the weekly MIS numbers (last and this week), and the sheet link for admin
+ *   GET  /mis?plant                      the weekly MIS numbers (last and current week, both finished), and the sheet link for admin
  *   GET  /public/mis.csv?key=…&plant     the same as CSV for Google Sheets' IMPORTDATA (no sign-in: the key), with the downtime by criticality below it
  *   GET  /public/mis-data.csv?key=…&plant  the tickets behind those numbers, one row each, to check by hand
  *   GET  /downtime?plant                 machine downtime by criticality (A/B/C/not rated) over six periods, machine-wise and per breakdown

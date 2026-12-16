@@ -24,16 +24,20 @@ function dayStart(d) {
 	return new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()) - IST_MS);
 }
 
-/** The six periods; `to` is exclusive (now, for the ones still running). */
+/**
+ * The six periods; `to` is exclusive (now, for the ones still running).
+ * The weeks are finished ones, as in the MIS: the current week is the last
+ * finished week, last week the one before it.
+ */
 export function downtimePeriods(now = new Date()) {
-	const week = weekStart(now);
+	const week = new Date(weekStart(now).getTime() - 7 * DAY);
 	const today = dayStart(now);
 	const ist = new Date(now.getTime() + IST_MS);
 	const month = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), 1) - IST_MS);
 	const days = (n) => new Date(today.getTime() - (n - 1) * DAY);
 	return [
 		{ key: 'lastWeek', label: 'Last week', from: new Date(week.getTime() - 7 * DAY), to: week },
-		{ key: 'thisWeek', label: 'This week', from: week, to: now },
+		{ key: 'thisWeek', label: 'Current week', from: week, to: new Date(week.getTime() + 7 * DAY) },
 		{ key: 'mtd', label: 'Month till date', from: month, to: now },
 		{ key: 'd30', label: 'Last 30 days', from: days(30), to: now },
 		{ key: 'd90', label: 'Last 90 days', from: days(90), to: now },
