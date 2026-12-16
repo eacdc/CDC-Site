@@ -119,13 +119,18 @@ function mQuoteBody() {
   $('mQBody').innerHTML = rows.length
     ? rows.map((q) => `<tr><td>${esc(q.fileName || '')}</td><td>${esc(supName(q))}</td>
       ${M_QCOLS.map(([, , val]) => `<td class="num">${val(q)}</td>`).join('')}
-      <td><button type="button" data-q="${esc(q._id)}">Open</button></td></tr>`).join('')
+      <td class="m-act"><button type="button" data-q="${esc(q._id)}">Open</button>${may() ? `<button type="button" class="ghost bad" data-qdel="${esc(q._id)}" aria-label="Delete ${esc(q.fileName || 'this quote')}">Delete</button>` : ''}</td></tr>`).join('')
     : `<tr><td colspan="${M_QCOLS.length + 3}" class="muted">No quote fits these filters.</td></tr>`;
   const sum = (k) => rows.reduce((t, q) => t + (M_QCOLS.find((c) => c[0] === k)[2](q)), 0);
   $('mQCount').textContent = `${rows.length === mQuoteRows.length ? `${rows.length} quotes` : `${rows.length} of ${mQuoteRows.length} quotes`} · `
     + `${sum('KNOWN')} known, ${sum('SUGGESTED')} suggested, ${sum('NEW')} new lines to add`;
   $('mQClear').hidden = !Object.values(mQFilt).some(Boolean);
   $('mQBody').querySelectorAll('[data-q]').forEach((btn) => { btn.onclick = () => openMasterQuote(btn.dataset.q); });
+  $('mQBody').querySelectorAll('[data-qdel]').forEach((btn) => {
+    const q = mQuoteRows.find((x) => x._id === btn.dataset.qdel);
+    const m = q.matched || {};
+    btn.onclick = () => deleteQuoteDlg(q, (m.KNOWN || 0) + (m.SUGGESTED || 0) + (m.NEW || 0), loadMasterQuotes);
+  });
 }
 
 async function loadMasterQuotes() {
@@ -190,9 +195,10 @@ function renderMasterQuote() {
       <a href="${esc(quote.fileUrl)}" target="_blank" rel="noopener">Open the file</a>
     </div>
     <div class="up-actions"><div><h2>${esc(quote.supplier?.name || 'Supplier not named')}</h2>
-      <span class="muted">${esc(quote.fileName || '')} · ${lines.length} lines, ${lines.length - open.length} in the master</span>
+      <span class="muted">${esc(quote.fileName || '')} · ${lines.length} lines, ${lines.length - open.length} in the master${quote.deletedLines ? `, ${quote.deletedLines} deleted` : ''}</span>
       ${correctedChip(quote)}</div>
-      ${hasRole('APPROVER') ? '<button type="button" id="mSup">Change supplier</button>' : ''}</div>
+      <span class="m-tools">${hasRole('APPROVER') ? '<button type="button" id="mSup">Change supplier</button>' : ''}
+      ${open.length && may() ? '<button type="button" class="bad" id="mDelQ">Delete quote</button>' : ''}</span></div>
     ${!quote.supplier?.name && open.length ? '<p class="muted">The quote does not name its supplier. Set it before adding lines, so their rates carry it.</p>' : ''}
     ${open.length && may() ? `<div class="m-dates">
       <label class="up-field"><span class="up-label">Quote date</span><input type="date" id="mQd" value="${esc(qd)}"></label>
@@ -203,7 +209,9 @@ function renderMasterQuote() {
     : (open.length ? '<p class="muted">Adding lines needs the BUYER or APPROVER role.</p>' : '')}`;
   $('mBack').onclick = closeMasterQuote;
   if ($('mSup')) $('mSup').onclick = () => openSupplierFix(quote, { onDone: () => openMasterQuote(quote._id) });
+  if ($('mDelQ')) $('mDelQ').onclick = () => deleteQuoteDlg(quote, open.length, closeMasterQuote);
   one.querySelectorAll('.m-line[data-i]').forEach(wireLine);
+  one.querySelectorAll('[data-ldel]').forEach((btn) => { btn.onclick = () => deleteLineDlg(lines[Number(btn.dataset.ldel)]); });
   if ($('mSave')) $('mSave').onclick = saveMaster;
   hint();
 }
@@ -237,6 +245,7 @@ function openLine(l, i) {
       <span class="chip ${M_CHIP[m.status] || 'UNAPPROVED'}">${M_MATCH[m.status] || m.status}</span>
       <strong>${esc(line.productName || '')}</strong>
       <span class="muted">${esc(line.rateText || '')}</span>
+      ${may() ? `<button type="button" class="ghost bad m-del" data-ldel="${i}" aria-label="Delete this line">Delete</button>` : ''}
     </div>
     ${line.notes ? `<div class="muted m-notes">${esc(line.notes)}</div>` : ''}
     <div class="m-why ${m.status === 'QUESTION' ? '' : 'muted'}">${esc(m.why || '')}</div>
@@ -339,6 +348,46 @@ async function saveMaster() {
     await loadMasterRefs(true);
     await openMasterQuote(mQuote.quote._id);
   } catch (err) { toast(err.message, true); b.disabled = false; }
+}
+
+/* ---------- Deleting lines not in the master ---------- */
+
+/** Ask, with an optional reason, then delete; `body` is { all: true } or { lineNos }. */
+function deleteDlg({ title, text, quoteId, body, onDone }) {
+  const dlg = $('supDlgBody');
+  dlg.innerHTML = `<h3>${esc(title)}</h3>
+    <p class="muted" style="margin:0">${text}</p>
+    <label class="up-field"><span class="up-label">Why <small>optional</small></span><input id="mdN" maxlength="500" placeholder="e.g. wrong reading, duplicate, not an item we buy"></label>
+    <div class="buttons"><button type="button" class="ghost" id="mdX">Cancel</button><button type="button" class="bad" id="mdGo">Delete</button></div>`;
+  $('mdX').onclick = () => $('supDlg').close();
+  $('mdGo').onclick = async () => {
+    $('mdGo').disabled = true;
+    try {
+      const { deleted } = await api(`/master/quotes/${quoteId}/delete`, { method: 'POST', body: { ...body, note: $('mdN').value || null } });
+      toast(`${deleted} line${deleted === 1 ? '' : 's'} deleted.`);
+      $('supDlg').close();
+      onDone();
+    } catch (err) { toast(err.message, true); $('mdGo').disabled = false; }
+  };
+  if (!$('supDlg').open) $('supDlg').showModal();
+  $('mdN').focus();
+}
+
+function deleteQuoteDlg(quote, openLines, onDone) {
+  deleteDlg({
+    title: 'Delete this quote?',
+    text: `<strong>${esc(quote.fileName || 'This quote')}</strong>: its ${openLines} line${openLines === 1 ? '' : 's'} not in the master leave this list.
+      Lines already in the master stay there.`,
+    quoteId: quote._id, body: { all: true }, onDone,
+  });
+}
+
+function deleteLineDlg(l) {
+  deleteDlg({
+    title: 'Delete this line?',
+    text: `<strong>${esc(l.line?.productName || `Line ${l.lineNo}`)}</strong> ${esc(l.line?.rateText || '')} leaves this quote's list. It is not added to the master.`,
+    quoteId: mQuote.quote._id, body: { lineNos: [l.lineNo] }, onDone: () => openMasterQuote(mQuote.quote._id),
+  });
 }
 
 /* ---------- Categories ---------- */
