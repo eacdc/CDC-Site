@@ -21,6 +21,11 @@ let mCats = null; // [{ group, category, sub, products }]
 let mNames = null; // { manufacturers, products }
 let mQuote = null; // the open quote: { quote, lines }
 let mSeq = 0;
+/** The quote page's line filter, kept while the same quote is reopened after a save or delete. */
+let mLineFilt = { quoteId: null, kind: 'ALL' };
+const M_LINE_KINDS = [['ALL', 'All'], ['KNOWN', 'Known'], ['SUGGESTED', 'Suggested'], ['NEW', 'New'], ['SAVED', 'In master']];
+/** A line's kind for the filter: as the quote list counts it, a question is New. */
+const lineKind = (l) => (l.inMaster ? 'SAVED' : ['KNOWN', 'SUGGESTED'].includes(l.match?.status) ? l.match.status : 'NEW');
 
 const catLabel = (c) => [c.group, c.category, c.sub].filter(Boolean).join(' › ');
 const prodLabel = (p) => `${p.genericName} · ${p.manufacturer} · ${catLabel(p)}`;
@@ -188,8 +193,12 @@ function renderMasterQuote() {
   const { quote, lines } = mQuote;
   const open = lines.filter((l) => !l.inMaster);
   const qd = quote.quoteDate ? String(quote.quoteDate).slice(0, 10) : '';
+  if (mLineFilt.quoteId !== String(quote._id)) mLineFilt = { quoteId: String(quote._id), kind: 'ALL' };
+  const kinds = lines.map(lineKind);
+  const count = (k) => (k === 'ALL' ? lines.length : kinds.filter((x) => x === k).length);
   const one = $('mOne');
   one.innerHTML = `
+    <div class="m-top">
     <div class="up-actions">
       <button type="button" class="ghost" id="mBack">← All quotes</button>
       <a href="${esc(quote.fileUrl)}" target="_blank" rel="noopener">Open the file</a>
@@ -199,12 +208,16 @@ function renderMasterQuote() {
       ${correctedChip(quote)}</div>
       <span class="m-tools">${hasRole('APPROVER') ? '<button type="button" id="mSup">Change supplier</button>' : ''}
       ${open.length && may() ? '<button type="button" class="bad" id="mDelQ">Delete quote</button>' : ''}</span></div>
+    <div class="m-kinds-bar"><div class="seg m-kinds" role="group" aria-label="Show lines">${M_LINE_KINDS.filter(([k]) => k === 'ALL' || count(k))
+    .map(([k, l]) => `<button type="button" data-kind="${k}" aria-pressed="${mLineFilt.kind === k}">${l}&nbsp;<span class="muted">${count(k)}</span></button>`).join('')}</div></div>
+    </div>
     ${!quote.supplier?.name && open.length ? '<p class="muted">The quote does not name its supplier. Set it before adding lines, so their rates carry it.</p>' : ''}
     ${open.length && may() ? `<div class="m-dates">
       <label class="up-field"><span class="up-label">Quote date</span><input type="date" id="mQd" value="${esc(qd)}"></label>
       <label class="up-field"><span class="up-label">Valid till <small>${quote.validTill ? `quote says “${esc(quote.validTill)}”` : 'if the quote says'}</small></span><input type="date" id="mVt" value="${esc(quote.validTillDate ? String(quote.validTillDate).slice(0, 10) : '')}"></label>
     </div>` : ''}
-    <div class="m-lines">${lines.map((l, i) => (l.inMaster ? savedLine(l) : openLine(l, i))).join('')}</div>
+    <div class="m-lines">${lines.map((l, i) => (l.inMaster ? savedLine(l) : openLine(l, i)).replace('<article ', `<article data-kind="${kinds[i]}" `)).join('')}
+      <p class="muted" id="mNoKind" hidden>No line of this kind.</p></div>
     ${open.length && may() ? `<div class="up-actions m-save"><span class="muted" id="mHint"></span><button type="button" class="primary" id="mSave">Add ticked lines to the master</button></div>`
     : (open.length ? '<p class="muted">Adding lines needs the BUYER or APPROVER role.</p>' : '')}`;
   $('mBack').onclick = closeMasterQuote;
@@ -213,6 +226,28 @@ function renderMasterQuote() {
   one.querySelectorAll('.m-line[data-i]').forEach(wireLine);
   one.querySelectorAll('[data-ldel]').forEach((btn) => { btn.onclick = () => deleteLineDlg(lines[Number(btn.dataset.ldel)]); });
   if ($('mSave')) $('mSave').onclick = saveMaster;
+  one.querySelectorAll('[data-kind]').forEach((b) => { if (b.tagName === 'BUTTON') b.onclick = () => showKind(b.dataset.kind); });
+  showKind(count(mLineFilt.kind) ? mLineFilt.kind : 'ALL');
+  measureHeader();
+}
+
+/** The site header's height, so the quote's head sticks just below it; it wraps taller on a phone. */
+function measureHeader() {
+  const h = document.querySelector('header');
+  if (h) document.documentElement.style.setProperty('--hdr', `${getComputedStyle(h).position === 'sticky' ? h.offsetHeight : 0}px`);
+}
+window.addEventListener('resize', measureHeader);
+
+/** Show one kind of line; the others stay as they are, only hidden. */
+function showKind(kind) {
+  mLineFilt.kind = kind;
+  document.querySelectorAll('.m-kinds [data-kind]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.kind === kind)));
+  let shown = 0;
+  document.querySelectorAll('.m-lines article[data-kind]').forEach((a) => {
+    a.hidden = kind !== 'ALL' && a.dataset.kind !== kind;
+    if (!a.hidden) shown += 1;
+  });
+  $('mNoKind').hidden = shown > 0;
   hint();
 }
 
@@ -298,8 +333,10 @@ function wireLine(card) {
 function hint() {
   const h = $('mHint');
   if (!h) return;
-  const n = [...document.querySelectorAll('.m-line[data-i] [data-f="on"]')].filter((c) => c.checked).length;
-  h.textContent = `${n} line${n === 1 ? '' : 's'} ticked`;
+  const ticked = [...document.querySelectorAll('.m-line[data-i]')].filter((c) => c.querySelector('[data-f="on"]').checked);
+  const n = ticked.filter((c) => !c.hidden).length;
+  const away = ticked.length - n;
+  h.textContent = `${n} line${n === 1 ? '' : 's'} ticked${away ? ` · ${away} more in other filters, not added` : ''}`;
 }
 
 /** The ticked lines as the API takes them, or an error naming the first line that is not ready. */
@@ -307,7 +344,7 @@ function collect() {
   const out = [];
   for (const card of document.querySelectorAll('.m-line[data-i]')) {
     const f = (k) => card.querySelector(`[data-f="${k}"]`);
-    if (!f('on').checked) continue;
+    if (!f('on').checked || card.hidden) continue; // only the lines the filter shows
     const l = mQuote.lines[Number(card.dataset.i)];
     const name = l.line?.productName || `line ${l.lineNo}`;
     const num = (k) => (f(k).value === '' ? null : Number(f(k).value));
