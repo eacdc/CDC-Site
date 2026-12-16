@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
 	fyOf, fyLabel, monthsOfFy, quarterOf, addMonths, daysInMonth, isDate, periodOf,
-	budgetRow, effectiveBudget, budgetFor, monthBudget, periodBudget, buildDashboard, todayIST,
+	budgetRow, effectiveBudget, budgetFor, monthBudget, periodBudget, buildDashboard, todayIST, dueFixedDeductions, deductionDate,
 } from './periods.js';
 import { normaliseMobile, isValidMobile } from './config.js';
 
@@ -132,7 +132,7 @@ test('dashboard numbers', () => {
 	];
 	const salaries = [{ month: '2026-12', amount: 50000 }, { month: '2026-12', amount: 5000 }, { month: '2026-11', amount: 50000 }];
 	const d = buildDashboard({ categories, expenses, salaries, period: periodOf({ view: 'month' }, today), today });
-	assert.deepEqual(d.totals, { budget: 12000, spent: 7200.5, remaining: 4799.5, pct: 60, count: 4, perDayLeft: 228.55, projected: 22321.55,
+	assert.deepEqual(d.totals, { budget: 12000, spent: 7200.5, remaining: 4799.5, pct: 60, count: 4, perDayLeft: 0, projected: 19920,
 		salary: 55000, saved: 47799.5, savedPct: 86.91 });
 	assert.deepEqual(d.byType.fixed, { budget: 10000, spent: 4000.5, remaining: 5999.5, pct: 40.01 });
 	assert.deepEqual(d.byType.variable, { budget: 2000, spent: 3200, remaining: -1200, pct: 160 });
@@ -173,4 +173,26 @@ test('dashboard numbers', () => {
 	const past = buildDashboard({ categories, expenses, period: periodOf({ view: 'month', month: '2026-11' }, today), today });
 	assert.equal(past.totals.perDayLeft, null);
 	assert.equal(past.period.current, false);
+});
+
+test('fixed categories: automatic deductions', () => {
+	const rent = { type: 'fixed', deductionDay: 5, budgets: [{ fy: 2026, monthly: 2000, yearly: null }] };
+	// Before the 5th: nothing yet. On the 5th: this month's budget.
+	assert.deepEqual(dueFixedDeductions(rent, '2026-12-04', '2026-12'), []);
+	assert.deepEqual(dueFixedDeductions(rent, '2026-12-05', '2026-12'), [{ month: '2026-12', date: '2026-12-05', amount: 2000 }]);
+	// Months missed while nobody opened the tool are all caught up; never before the start month.
+	assert.deepEqual(dueFixedDeductions(rent, '2027-02-20', '2026-12').map((d) => d.date), ['2026-12-05', '2027-01-05', '2027-02-05']);
+	// Already done months are skipped (a deleted automatic entry is not made again).
+	assert.deepEqual(dueFixedDeductions({ ...rent, autoDone: ['2026-12'] }, '2027-01-10', '2026-12').map((d) => d.month), ['2027-01']);
+	// Became fixed in January: nothing for December.
+	assert.deepEqual(dueFixedDeductions({ ...rent, autoFrom: '2027-01' }, '2027-01-10', '2026-12').map((d) => d.month), ['2027-01']);
+	// Day 31 in a 28-day month: the last day. Day not set: the 1st.
+	assert.equal(deductionDate({ deductionDay: 31 }, '2027-02'), '2027-02-28');
+	assert.equal(deductionDate({}, '2027-02'), '2027-02-01');
+	// The amount follows inflation: April 2027 is a new financial year.
+	assert.equal(dueFixedDeductions({ ...rent, inflation: true }, '2027-04-05', '2027-04')[0].amount, 2200);
+	// Variable, archived or no budget: nothing.
+	assert.deepEqual(dueFixedDeductions({ ...rent, type: 'variable' }, '2026-12-20', '2026-12'), []);
+	assert.deepEqual(dueFixedDeductions({ ...rent, archivedFrom: '2026-12' }, '2026-12-20', '2026-12'), []);
+	assert.deepEqual(dueFixedDeductions({ ...rent, budgets: [] }, '2026-12-20', '2026-12'), []);
 });

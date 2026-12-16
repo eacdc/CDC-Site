@@ -192,6 +192,33 @@ export function periodBudget(category, period) {
 	return round2(period.months.reduce((s, m) => s + monthBudget(category, m), 0));
 }
 
+/** The date a fixed category is deducted in a month: its day, or the month's last day if shorter. */
+export function deductionDate(category, month) {
+	const day = Math.min(Math.max(Number(category.deductionDay) || 1, 1), daysInMonth(month));
+	return `${month}-${String(day).padStart(2, '0')}`;
+}
+
+/**
+ * The automatic entries a fixed category is owed up to today:
+ * [{ month, date, amount }] for each month from `from` (or the month it
+ * became fixed, if later) whose deduction date has come, that has no entry
+ * yet (category.autoDone) and has a budget. Archived and variable categories
+ * are owed nothing.
+ */
+export function dueFixedDeductions(category, today, from) {
+	if (category.type !== 'fixed' || category.archivedFrom) return [];
+	const done = new Set(category.autoDone || []);
+	const thisMonth = today.slice(0, 7);
+	const out = [];
+	for (let m = [from, category.autoFrom || from].sort()[1]; m <= thisMonth; m = addMonths(m, 1)) {
+		const date = deductionDate(category, m);
+		if (date > today || done.has(m)) continue;
+		const amount = monthBudget(category, m);
+		if (amount > 0) out.push({ month: m, date, amount });
+	}
+	return out;
+}
+
 const pctOf = (spent, budget) => (budget > 0 ? round2((spent / budget) * 100) : null);
 
 /**
@@ -263,7 +290,7 @@ export function buildDashboard({ categories, expenses, salaries = [], period, to
 
 	const catName = new Map(categories.map((c) => [String(c._id ?? c.id), c.name]));
 	const top = [...inPeriod].sort((a, b) => b.amount - a.amount || b.date.localeCompare(a.date)).slice(0, 10)
-		.map((e) => ({ id: String(e._id ?? e.id), date: e.date, amount: e.amount, note: e.note || '', categoryId: String(e.categoryId), category: catName.get(String(e.categoryId)) || '' }));
+		.map((e) => ({ id: String(e._id ?? e.id), date: e.date, amount: e.amount, note: e.note || '', categoryId: String(e.categoryId), category: catName.get(String(e.categoryId)) || '', auto: Boolean(e.auto) }));
 
 	return {
 		period: {
@@ -273,10 +300,18 @@ export function buildDashboard({ categories, expenses, salaries = [], period, to
 		},
 		totals: {
 			budget, spent, remaining: round2(budget - spent), pct: pctOf(spent, budget), count: inPeriod.length,
-			/** What can still be spent per day without going over (current periods only). */
-			perDayLeft: daysLeft > 0 && period.passedDays > 0 ? round2(Math.max(0, budget - spent) / daysLeft) : null,
-			/** Where spending would end at today's rate (current periods only). */
-			projected: daysLeft > 0 && period.passedDays > 0 ? round2(spent / period.passedDays * period.totalDays) : null,
+			/**
+			 * What can still be spent per day without going over (current periods
+			 * only). Variable categories only: fixed ones are deducted on their day.
+			 */
+			perDayLeft: daysLeft > 0 && period.passedDays > 0 ? round2(Math.max(0, byType.variable.remaining) / daysLeft) : null,
+			/**
+			 * Where spending would end (current periods only): fixed at their budget
+			 * (or what was spent, if more), variable at today's daily rate.
+			 */
+			projected: daysLeft > 0 && period.passedDays > 0
+				? round2(Math.max(byType.fixed.budget, byType.fixed.spent) + byType.variable.spent / period.passedDays * period.totalDays)
+				: null,
 			/** Salary entered for the period's months, what is left of it, and that as a % of salary. */
 			salary,
 			saved: round2(salary - spent),

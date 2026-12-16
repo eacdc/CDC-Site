@@ -9,10 +9,10 @@
  *   PUT    /me                      { name }
  *
  *   GET    /categories?fy=2026      categories with that year's budget and expense counts
- *   POST   /categories              { name, type, inflation, fy, monthly, yearly }
+ *   POST   /categories              { name, type, inflation, deductionDay, fy, monthly, yearly }
  *   POST   /categories/import       { fy, rows: [{ name, monthly?, yearly?, type?, inflation? }] }
  *                                   adds new names, updates that year's budget of existing ones
- *   PUT    /categories/:id          { name?, type?, inflation?, fy, monthly?, yearly? }
+ *   PUT    /categories/:id          { name?, type?, inflation?, deductionDay?, fy, monthly?, yearly? }
  *   POST   /categories/order        { ids: [...] } display order
  *   DELETE /categories/:id          deleted when it has no expenses, otherwise archived
  *   POST   /categories/:id/restore  bring an archived category back
@@ -28,15 +28,22 @@
  *   DELETE /salary/:id
  *
  *   GET    /dashboard?view=month|quarter|year|ytd&fy&month&quarter
+ *
+ * Fixed categories: on their deduction day each month (from AUTO_FIXED_FROM,
+ * or the month a category became fixed) the month's budget is added as an
+ * expense marked `auto`. There is no timer: every GET first adds whatever has
+ * come due since the last visit. The entry can be edited or deleted like any
+ * other; a deleted one is not made again. Expenses typed in for a fixed
+ * category count on top of it.
  */
 
 import express from 'express';
 import { User, Category, Expense, Salary } from './db.js';
 import { ApiError, errorHandler } from './errors.js';
 import { login, authenticate, publicUser } from './auth.js';
-import { nameKey, CATEGORY_TYPES, INFLATION_RATE } from './config.js';
+import { nameKey, CATEGORY_TYPES, INFLATION_RATE, AUTO_FIXED_FROM } from './config.js';
 import {
-	todayIST, isDate, isMonth, fyOf, fyLabel, monthsOfFy, periodOf, buildDashboard, budgetFor, round2,
+	todayIST, isDate, isMonth, fyOf, fyLabel, monthsOfFy, periodOf, buildDashboard, budgetFor, round2, dueFixedDeductions,
 } from './periods.js';
 
 const router = express.Router();
@@ -72,6 +79,38 @@ function typeParam(v) {
 	return t;
 }
 
+function dayParam(v) {
+	if (v === undefined) return undefined;
+	const n = Number(v);
+	if (!Number.isInteger(n) || n < 1 || n > 31) throw bad('The deduction day must be from 1 to 31.', 'deductionDay');
+	return n;
+}
+
+/** Sets the type; a category that becomes fixed gets automatic entries from this month on. */
+function setType(cat, type) {
+	if (!type) return;
+	if (type === 'fixed' && cat.type !== 'fixed') cat.autoFrom = todayIST().slice(0, 7);
+	cat.type = type;
+}
+
+/**
+ * Adds the automatic entries of fixed categories that have come due. Each
+ * month is claimed on the category first, so two requests at once never
+ * make the same entry twice.
+ */
+async function postFixedDeductions(req) {
+	const today = todayIST();
+	const cats = await Category.find(mine(req, { type: 'fixed', archivedFrom: null })).lean();
+	for (const c of cats) {
+		for (const d of dueFixedDeductions(c, today, AUTO_FIXED_FROM)) {
+			const claimed = await Category.updateOne({ _id: c._id, autoDone: { $ne: d.month } }, { $addToSet: { autoDone: d.month } });
+			if (claimed.modifiedCount) {
+				await Expense.create({ ...mine(req), date: d.date, categoryId: c._id, amount: d.amount, note: 'Fixed deduction', auto: true });
+			}
+		}
+	}
+}
+
 // ---------- sign-in (no token) ----------
 
 router.post('/auth/login', async (req, res) => {
@@ -79,6 +118,11 @@ router.post('/auth/login', async (req, res) => {
 });
 
 router.use(authenticate);
+
+router.use(async (req, res, next) => {
+	if (req.method === 'GET') await postFixedDeductions(req);
+	next();
+});
 
 // ---------- session ----------
 
@@ -114,6 +158,7 @@ function categoryOut(c, fy, counts) {
 		name: c.name,
 		type: c.type === 'fixed' ? 'fixed' : 'variable',
 		inflation: Boolean(c.inflation),
+		deductionDay: c.deductionDay || 1,
 		order: c.order ?? 0,
 		archived: Boolean(c.archivedFrom),
 		archivedFrom: c.archivedFrom || null,
@@ -182,8 +227,9 @@ router.post('/categories', async (req, res) => {
 	const fy = fyParam(body.fy, todayIST());
 	const cat = new Category({
 		...mine(req), name, nameKey: nameKey(name), order: await nextOrder(req),
-		type: typeParam(body.type) ?? 'variable', inflation: Boolean(body.inflation),
+		inflation: Boolean(body.inflation), deductionDay: dayParam(body.deductionDay) ?? 1,
 	});
+	setType(cat, typeParam(body.type) ?? 'variable');
 	setBudget(cat, body, fy);
 	await cat.save();
 	res.status(201).json({ category: categoryOut(cat.toObject(), fy, new Map()) });
@@ -220,7 +266,7 @@ router.post('/categories/import', async (req, res) => {
 			cat = new Category({ ...mine(req), name: r.name, nameKey: r.key, order: order++ });
 			added += 1;
 		}
-		if (r.type) cat.type = r.type;
+		setType(cat, r.type);
 		if (r.inflation !== undefined) cat.inflation = r.inflation;
 		if (r.monthly !== null || r.yearly !== null) setBudget(cat, { monthly: r.monthly, yearly: r.yearly }, fy);
 		await cat.save();
@@ -251,8 +297,9 @@ router.put('/categories/:id', async (req, res) => {
 		cat.name = name;
 		cat.nameKey = nameKey(name);
 	}
-	const type = typeParam(body.type);
-	if (type) cat.type = type;
+	setType(cat, typeParam(body.type));
+	const day = dayParam(body.deductionDay);
+	if (day) cat.deductionDay = day;
 	if (body.inflation !== undefined) cat.inflation = Boolean(body.inflation);
 	const fy = fyParam(body.fy, todayIST());
 	setBudget(cat, body, fy);
@@ -300,7 +347,7 @@ async function expenseFields(req, today, keepCategoryId = null) {
 function expenseOut(e, cats) {
 	const c = cats.get(String(e.categoryId));
 	return {
-		id: String(e._id), date: e.date, amount: e.amount, note: e.note || '',
+		id: String(e._id), date: e.date, amount: e.amount, note: e.note || '', auto: Boolean(e.auto),
 		categoryId: String(e.categoryId), category: c?.name || '', type: c?.type === 'fixed' ? 'fixed' : 'variable',
 		createdAt: e.createdAt, updatedAt: e.updatedAt,
 	};
@@ -409,7 +456,7 @@ router.get('/dashboard', async (req, res) => {
 	const period = periodOf(req.query, today);
 	const [categories, expenses, salaries] = await Promise.all([
 		Category.find(mine(req)).lean(),
-		Expense.find(mine(req, { date: { $gte: period.previous.from, $lte: period.to } }), { date: 1, amount: 1, categoryId: 1, note: 1 }).lean(),
+		Expense.find(mine(req, { date: { $gte: period.previous.from, $lte: period.to } }), { date: 1, amount: 1, categoryId: 1, note: 1, auto: 1 }).lean(),
 		Salary.find(mine(req, { month: { $gte: period.months[0], $lte: period.months[period.months.length - 1] } }), { month: 1, amount: 1 }).lean(),
 	]);
 	res.json({ today, ...buildDashboard({ categories, expenses, salaries, period, today }) });
