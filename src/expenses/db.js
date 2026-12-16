@@ -52,6 +52,15 @@ const categorySchema = new Schema({
 	 * pickers and budgets from this month (YYYY-MM) on, and old months still show it.
 	 */
 	archivedFrom: { type: String, default: null },
+	/**
+	 * Fixed categories only: on this day of every month (the last day in a
+	 * shorter month) the month's budget is added as an expense automatically.
+	 */
+	deductionDay: { type: Number, default: 1, min: 1, max: 31 },
+	/** First month (YYYY-MM) of automatic entries: the month it became fixed. */
+	autoFrom: { type: String, default: null },
+	/** Months already given their automatic entry, so a deleted one is not made again. */
+	autoDone: { type: [String], default: [] },
 }, { timestamps: true, collection: 'ex_categories' });
 categorySchema.index({ userId: 1, nameKey: 1 }, { unique: true });
 
@@ -62,6 +71,8 @@ const expenseSchema = new Schema({
 	categoryId: { type: Schema.Types.ObjectId, required: true },
 	amount: { type: Number, required: true },
 	note: { type: String, default: '' },
+	/** Made automatically for a fixed category on its deduction day (can be edited or deleted like any other). */
+	auto: { type: Boolean, default: false },
 }, { timestamps: true, collection: 'ex_expenses' });
 expenseSchema.index({ userId: 1, date: -1 });
 expenseSchema.index({ userId: 1, categoryId: 1 });

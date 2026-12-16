@@ -49,3 +49,9 @@ export const FY_START_MONTH = 4;
 export const INFLATION_RATE = 0.10;
 
 export const CATEGORY_TYPES = ['fixed', 'variable'];
+
+/**
+ * Fixed categories are counted as spent automatically on their deduction day
+ * each month, from this month on (no entries are made for earlier months).
+ */
+export const AUTO_FIXED_FROM = '2026-12';

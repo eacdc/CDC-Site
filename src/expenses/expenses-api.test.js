@@ -114,13 +114,31 @@ test('the whole flow', async () => {
 	assert.match(badImport.body.error, /Row 2 \(Broken\)/);
 	assert.equal((await me.get('/categories')).body.categories.some((c) => c.name === 'Fine'), false); // nothing added
 
+	// Fixed categories: this month's budget is added automatically on the deduction day (the 1st by default).
+	const autos = async () => (await me.get(`/expenses?from=${month}-01`)).body.expenses.filter((e) => e.auto);
+	let auto = await autos();
+	assert.deepEqual(auto.map((e) => [e.category, e.amount, e.date]).sort(), [['Loan EMI', 20000, `${month}-01`], ['Rent', 2000, `${month}-01`]]);
+	assert.equal((await me.get(`/expenses?from=${month}-01`)).body.expenses.filter((e) => e.auto).length, 2); // not made twice
+	// It can be edited like any other expense and stays marked automatic.
+	const rentAuto = auto.find((e) => e.category === 'Rent');
+	const edited = (await me.put(`/expenses/${rentAuto.id}`, { date: rentAuto.date, categoryId: rentAuto.categoryId, amount: 2100, note: 'Rent' })).body.expense;
+	assert.deepEqual([edited.amount, edited.auto], [2100, true]);
+	// A deleted one is not made again.
+	await me.del(`/expenses/${rentAuto.id}`);
+	auto = await autos();
+	assert.deepEqual(auto.map((e) => e.category), ['Loan EMI']);
+	// Deduction day.
+	assert.equal((await me.put(`/categories/${loan.id}`, { deductionDay: 32 })).body.field, 'deductionDay');
+	assert.equal((await me.put(`/categories/${loan.id}`, { deductionDay: 5 })).body.category.deductionDay, 5);
+	assert.equal((await autos()).length, 1); // this month is already done
+
 	// Expenses.
 	assert.equal((await me.post('/expenses', { date: today, categoryId: food.id, amount: 0 })).body.field, 'amount');
 	assert.equal((await me.post('/expenses', { date: '2999-01-01', categoryId: food.id, amount: 5 })).body.field, 'date');
 	const e1 = (await me.post('/expenses', { date: today, categoryId: food.id, amount: 1500.255, note: 'Vegetables' })).body.expense;
 	assert.equal(e1.amount, 1500.26);
 	assert.equal(e1.category, 'Food');
-	await me.post('/expenses', { date: today, categoryId: loan.id, amount: 20000 });
+	await me.post('/expenses', { date: today, categoryId: loan.id, amount: 20000 }); // counts on top of the automatic one
 	assert.equal((await me.put(`/expenses/${e1.id}`, { date: today, categoryId: food.id, amount: 1600, note: 'Vegetables' })).status, 200);
 	const list = (await me.get(`/expenses?from=${month}-01&q=veg`)).body;
 	assert.equal(list.count, 1);
@@ -139,10 +157,10 @@ test('the whole flow', async () => {
 	// Dashboard.
 	const d = (await me.get('/dashboard?view=month')).body;
 	assert.equal(d.totals.budget, 34300);
-	assert.equal(d.totals.spent, 21600);
+	assert.equal(d.totals.spent, 41600); // 1,600 food + 20,000 automatic + 20,000 typed in
 	assert.equal(d.totals.salary, 95000);
-	assert.equal(d.totals.saved, 73400);
-	assert.equal(d.byType.fixed.spent, 20000);
+	assert.equal(d.totals.saved, 53400);
+	assert.equal(d.byType.fixed.spent, 40000);
 	assert.equal(d.byType.variable.budget, 12300);
 
 	// Another number sees none of it and cannot touch it.
