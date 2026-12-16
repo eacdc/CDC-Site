@@ -220,6 +220,18 @@
   .m-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; }
   .m-grid label { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
   .m-line select, .m-line input:not([type=checkbox]) { width: 100%; }
+  /* The quote page's head and line filter stay in view, under the site header (--hdr, measured). */
+  .m-top { position: sticky; top: var(--hdr, var(--header)); z-index: 5; background: var(--panel); padding-bottom: 10px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+  .m-top h2 { margin: 0; }
+  .m-kinds { flex-wrap: wrap; margin-top: 8px; }
+  /* A phone has little height: only the filter row stays in view, not the whole head. */
+  @media (max-width: 760px) {
+    .m-top { display: contents; }
+    .m-kinds-bar { position: sticky; top: var(--hdr, var(--header)); z-index: 5; background: var(--panel); padding: 6px 0; border-bottom: 1px solid var(--line); }
+    .m-kinds { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; margin-top: 0; }
+    .m-kinds button { white-space: nowrap; }
+  }
+  .m-line[hidden] { display: none; }
   .m-save { position: sticky; bottom: 0; background: var(--panel); padding: 10px 0; border-top: 1px solid var(--line); }
   .m-cats { max-height: 60vh; overflow: auto; display: grid; gap: 6px; }
   .mp-filters { grid-template-columns: 1fr 1fr 1fr 2fr; }
