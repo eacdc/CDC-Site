@@ -237,12 +237,15 @@ function hints(desc) {
 
 function jobBase(o) {
 	const out = new Set();
-	for (const s of [o.job_code || '', String(o.description || '').slice(0, 12)]) {
+	const codes = [o.job_code, ...(o.more_job_codes || [])].map((x) => String(x ?? ''));
+	for (const s of [...codes, String(o.description || '').slice(0, 12)]) {
 		const m = /^\s*(\d{4})(?:-\d)?/.exec(s);
 		if (m) out.add(m[1]);
 	}
-	const j = /^\s*(?:J0*|JOB\s*NO[\s.:-]*J?0*)?(\d{3,5})(?:_\d{2}_\d{2})?\s*$/i.exec(o.job_code || '');
-	if (j) out.add(j[1]);
+	for (const c of codes) {
+		const j = /^\s*(?:J0*|JOB\s*NO[\s.:-]*J?0*)?(\d{3,5})(?:_\d{2}_\d{2})?\s*$/i.exec(c);
+		if (j) out.add(j[1]);
+	}
 	return out;
 }
 

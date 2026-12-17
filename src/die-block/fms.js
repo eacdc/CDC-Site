@@ -5,8 +5,9 @@
  * toolsForSegment) and sets each to NA, Old (use the existing tool) or
  * Required. A Required tool gets a "Create PO" link to the portal's order form;
  * the order saved from it carries fms_tool_id. One PO can serve several jobs:
- * the other jobs that need the same tool are picked on the order form and kept
- * in fms_more_tool_ids (only tools still Required, and not on another live PO).
+ * every job number typed in the order's Job number box whose tool of this type
+ * the FMS marks Required (same plant, not on another live PO) is kept in
+ * fms_more_tool_ids; see matchJobs.
  * From then on the tool's status comes from its POs only: Ordered, then
  * Received once every PO is received (by hand or by a passed bill). Ordered
  * and Received are never set from the FMS.
@@ -29,6 +30,7 @@ import { ObjectId } from 'mongodb';
 import { db, utcnow } from './db.js';
 import { ApiError } from './errors.js';
 import { TOOL_LABELS } from './config.js';
+import { jobCodesOf, jobKeys, parseJobCode } from './erp.js';
 
 export const FMS_SOURCES = ['KOL_SQL', 'AMD_SQL', 'MONGO_UNORDERED'];
 export const PACKAGING_TOOLS = ['die', 'emboss_block', 'foil_block', 'film', 'neg_film', 'foil_work'];
@@ -74,7 +76,7 @@ const orderView = (o) => ({
 	order_date: o.order_date ?? null,
 });
 
-/** The FMS tools an order is for: the one its Create PO came from, and the other jobs picked on the form. */
+/** The FMS tools an order is for: the one its Create PO came from, and the jobs of its Job number box. */
 export function toolIdsOf(o) {
 	return [o?.fms_tool_id, ...(o?.fms_more_tool_ids || [])].filter(Boolean);
 }
@@ -139,28 +141,59 @@ export async function jobsForOrder({ toolType, plant, order }) {
 	return out;
 }
 
+const escapeRx = (x) => String(x).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 /**
- * The other jobs picked for a PO (fms_more_tool_ids): each must be a job of
- * the same plant whose tool of this type the FMS marks Required, and not on
- * another live PO (that job keeps its own PO). current: the order being
- * edited. -> the ids to store.
+ * The Prepress FMS jobs behind job numbers typed on an order: for each number,
+ * the FMS tools of this type and plant on that job that are Required (or
+ * already on this order). A number without its year ('1234-1', 'J01234')
+ * matches a job of the order date's financial year or the one before. Each
+ * tool comes with the other live POs it is on (other_pos): such a job keeps
+ * its own PO. -> [{ code, tools: [{ id, job_no, job_name, client, from_create_po, other_pos }] }]
  */
-export async function checkMoreTools(body, current = null) {
+export async function matchJobs({ toolType, plant, date, codes, order = null }) {
+	const parsed = codes.map((code) => ({ code, p: parseJobCode(code) }));
+	const nos = [...new Set(parsed.filter((x) => x.p).map((x) => x.p.no))];
+	if (!toolType || !nos.length) return codes.map((code) => ({ code, tools: [] }));
+	const mine = order ? toolIdsOf(order) : [];
+	const rx = new RegExp(`^\\s*J?0*(${nos.map((n) => escapeRx(n)).join('|')})(_\\d{2}_\\d{2})?\\s*$`, 'i');
+	const tools = (await db().collection('fms_tools')
+		.find({ tool_type: toolType, job_no: rx, $or: [{ status: 'required' }, { _id: { $in: mine } }] }).toArray())
+		.filter((t) => mine.some((id) => String(id) === String(t._id)) || !plant || samePlant(t.plant, plant));
+	const orders = await ordersByTool(tools.map((t) => t._id));
+	const day = date || utcnow().toISOString().slice(0, 10);
+	return parsed.map(({ code, p }) => {
+		if (!p) return { code, tools: [] };
+		const keys = new Set(jobKeys(p, day));
+		const hits = tools.filter((t) => {
+			const q = parseJobCode(t.job_no);
+			return q && q.no === p.no && (!q.fyear || keys.has(`${q.no}|${q.fyear}`));
+		});
+		return {
+			code,
+			tools: hits.map((t) => ({
+				id: String(t._id), job_no: t.job_no, job_name: t.job_name ?? null, client: t.client ?? null,
+				from_create_po: !!order?.fms_tool_id && String(order.fms_tool_id) === String(t._id),
+				other_pos: (orders.get(String(t._id)) ?? []).filter((o) => !o.cancelled && (!order || String(o._id) !== String(order._id))).map((o) => o.order_code),
+			})),
+		};
+	});
+}
+
+/**
+ * The FMS jobs a PO is for besides its Create PO (fms_more_tool_ids): the
+ * matching jobs of every number in its Job number box that are on no other
+ * live PO. body: the order as saved (tool_type, plant, order_date, job_code,
+ * more_job_codes, fms_tool_id); current: the order being edited.
+ */
+export async function moreToolsFor(body, current = null) {
 	const primary = current?.fms_tool_id ?? body.fms_tool_id ?? null;
+	const order = current ? { _id: current._id, fms_tool_id: primary, fms_more_tool_ids: current.fms_more_tool_ids } : null;
+	const found = await matchJobs({ toolType: body.tool_type, plant: body.plant, date: body.order_date, codes: jobCodesOf(body), order });
 	const ids = [];
-	for (const raw of body.fms_more_tool_ids || []) {
-		if (primary && String(raw) === String(primary)) continue;
-		if (ids.some((x) => String(x) === String(raw))) continue;
-		const t = /^[0-9a-f]{24}$/i.test(String(raw)) ? await toolById(new ObjectId(String(raw))) : null;
-		if (!t) throw new ApiError(422, 'A Prepress FMS job picked for this PO was not found');
-		const name = jobLabel(t);
-		if (t.tool_type !== body.tool_type) throw new ApiError(422, `${name} asked for a ${TOOL_LABELS[t.tool_type].toLowerCase()}, not a ${TOOL_LABELS[body.tool_type].toLowerCase()}`);
-		if (t.status !== 'required') throw new ApiError(422, `${name}: the Prepress FMS no longer marks the ${TOOL_LABELS[t.tool_type].toLowerCase()} Required`);
-		if (!samePlant(t.plant, body.plant)) throw new ApiError(422, `${name} is a ${t.plant} job, this PO is for ${body.plant}`);
-		const live = ((await ordersByTool([t._id])).get(String(t._id)) ?? [])
-			.filter((o) => !o.cancelled && (!current || String(o._id) !== String(current._id)));
-		if (live.length) throw new ApiError(409, `${name} already has PO ${live.map((o) => o.order_code).join(', ')}, so it keeps that PO. Untick it.`);
-		ids.push(t._id);
+	for (const t of found.flatMap((x) => x.tools)) {
+		if (t.other_pos.length || (primary && t.id === String(primary)) || ids.some((x) => String(x) === t.id)) continue;
+		ids.push(new ObjectId(t.id));
 	}
 	return ids;
 }

@@ -40,6 +40,11 @@ export function fyearOf(isoDate) {
 	return `${start}-${start + 1}`;
 }
 
+/** The job numbers of an order: its job code and the other jobs it is for (more_job_codes). */
+export function jobCodesOf(o) {
+	return [o?.job_code, ...(o?.more_job_codes || [])].map((x) => String(x ?? '').trim()).filter(Boolean);
+}
+
 export function previousFyear(fy) {
 	const s = Number(fy.slice(0, 4)) - 1;
 	return `${s}-${s + 1}`;
@@ -201,14 +206,14 @@ export function matchOrder(order, byNumber, byMis, soByMis = new Map()) {
 	const date = order.order_date;
 	const none = { jobs: [], sales_orders: [], mis_checked: [], product_jobs: 0 };
 	if (!date || date < ERP_START) return { status: 'before_erp', ...none };
-	const code = parseJobCode(order.job_code);
+	const codes = jobCodesOf(order).map(parseJobCode).filter(Boolean);
 	const mis = misNumbersOf(order);
-	if (!code && !mis.length) return { status: 'no_numbers', ...none };
+	if (!codes.length && !mis.length) return { status: 'no_numbers', ...none };
 
 	const jobs = [];
-	if (code) {
+	for (const code of codes) {
 		const hit = jobKeys(code, date).map((k) => byNumber.get(k)).find(Boolean);
-		if (hit) jobs.push(jobView(hit, 'job_code'));
+		if (hit && !jobs.some((j) => j.job_booking_id === Number(hit.id))) jobs.push(jobView(hit, 'job_code'));
 	}
 	let productJobs = 0;
 	const salesOrders = [];
@@ -237,8 +242,7 @@ export async function linkOrders(orders) {
 	for (const o of orders) {
 		if (!o.order_date || o.order_date < ERP_START) continue;
 		const w = (want[o.plant || 'kolkata'] ||= { keys: new Set(), mis: new Set() });
-		const code = parseJobCode(o.job_code);
-		if (code) for (const k of jobKeys(code, o.order_date)) w.keys.add(k);
+		for (const code of jobCodesOf(o).map(parseJobCode).filter(Boolean)) for (const k of jobKeys(code, o.order_date)) w.keys.add(k);
 		for (const m of misNumbersOf(o)) w.mis.add(m);
 	}
 	const found = {};

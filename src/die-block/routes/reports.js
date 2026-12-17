@@ -10,6 +10,7 @@ import { db, ObjectId } from '../db.js';
 import { h, ApiError } from '../errors.js';
 import { TOOL_LABELS } from '../config.js';
 import { numberText } from '../po.js';
+import { jobCodesOf } from '../erp.js';
 import { todayIST, daysBetween } from '../initialise/parse.js';
 import { pyRound } from '../measure/round.js';
 import { qdate } from './orders.js';
@@ -51,7 +52,7 @@ const billedDate = (o) => o.billed_date || o.legacy_invoice?.date || o.order_dat
 const ORDER_FIELDS = Object.fromEntries([
 	'tool_type', 'tool_no', 'repeat_no', 'dup_no', 'order_code', 'order_date', 'vendor_id', 'vendor_raw', 'description', 'billing_status', 'received',
 	'received_date', 'estimate.total', 'estimate.available', 'invoice_line_value', 'legacy_invoice', 'billed_date', 'invoice_no', 'plant', 'mis_numbers',
-	'job_code', 'cancelled', 'legacy', 'client', 'erp',
+	'job_code', 'more_job_codes', 'cancelled', 'legacy', 'client', 'erp',
 ].map((k) => [k, 1]));
 
 // ---------- the reports ----------
@@ -219,7 +220,7 @@ async function jobCost({ from, to, mis }) {
 	const key = String(mis).trim().toUpperCase();
 	const names = await vendorNames();
 	const rx = `^${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(-|$)`;
-	const q = { $or: [{ mis_numbers: key }, { job_code: key }, { job_code: { $regex: rx } }, { 'erp.jobs.job_no': key }, { 'erp.mis_checked': key }], cancelled: { $ne: true } };
+	const q = { $or: [{ mis_numbers: key }, { job_code: key }, { job_code: { $regex: rx } }, { more_job_codes: key }, { more_job_codes: { $regex: rx } }, { 'erp.jobs.job_no': key }, { 'erp.mis_checked': key }], cancelled: { $ne: true } };
 	const rows = [];
 	for (const o of await db().collection('orders').find(q, { projection: ORDER_FIELDS }).sort({ order_date: 1 }).toArray()) {
 		if (!inRange(o.order_date, from, to)) continue;
@@ -259,7 +260,7 @@ async function erpUnmatched({ from, to }) {
 		const status = o.erp?.status || 'unchecked';
 		rows.push({
 			id: String(o._id), order_code: o.order_code, order_date: o.order_date ?? null, tool_type: TOOL_LABELS[o.tool_type], vendor: vendorOf(o, names),
-			mis: (o.mis_numbers || []).join(', ') || null, job_code: o.job_code ?? null, reason: ERP_NOTE[status] || status, description: o.description ?? null,
+			mis: (o.mis_numbers || []).join(', ') || null, job_code: jobCodesOf(o).join(', ') || null, reason: ERP_NOTE[status] || status, description: o.description ?? null,
 		});
 	}
 	const counts = new Map();
@@ -426,7 +427,7 @@ router.get('/reports/register.xlsx', h(async (req, res) => {
 					xlDate(o.received_date), invNo, o.invoice_line_value ?? null, invDate, entry, null, tentativeOf(o) ?? leg.sheet_tentative ?? null]);
 			} else {
 				ws.addRow([number, xlDate(o.order_date), o.description ?? null, upsText(o), spec.attached ?? null, vendorOf(o, names), remarks, received, xlDate(o.plan_date),
-					xlDate(o.received_date), invNo, o.invoice_line_value ?? null, invDate, entry, o.job_code ?? null]);
+					xlDate(o.received_date), invNo, o.invoice_line_value ?? null, invDate, entry, jobCodesOf(o).join(', ') || null]);
 			}
 		}
 		ws.eachRow((row, n) => {
