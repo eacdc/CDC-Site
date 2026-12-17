@@ -48,6 +48,9 @@ export function ready() {
 			await seed(database);
 			const { migrate } = await import('./migrate.js');
 			await migrate(database);
+			// bills queued before a restart are read now
+			const { startQueue } = await import('./bills/queue.js');
+			startQueue();
 		})().catch((err) => {
 			readyPromise = null;
 			throw err;
@@ -74,6 +77,7 @@ export async function ensureIndexes(d) {
 	// duplicate bills are a check the coordinator can release with a reason, so this index is not unique
 	await d.collection('invoices').createIndex({ vendor_id: 1, invoice_no: 1, fy: 1 });
 	await d.collection('invoices').createIndex({ status: 1 });
+	await d.collection('invoices').createIndex({ read_state: 1, queued_at: 1 });
 	await d.collection('invoices').createIndex({ legacy_key: 1 }, { unique: true, partialFilterExpression: { legacy_key: { $exists: true } } });
 	await d.collection('rate_cards').createIndex({ vendor_id: 1, tool_type: 1, valid_from: 1 });
 	await d.collection('audit_log').createIndex({ entity: 1, entity_id: 1, time: 1 });

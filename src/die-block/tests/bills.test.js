@@ -13,6 +13,7 @@ import { reader, noReader, uploadBill, bodyFrom, failed, hasFailed } from './bil
 import { invoiceSerial, normalise, classify, gstState, proposeMapping, splitPlateLines, reconcileTotals, f } from '../bills/logic.js';
 import { prompt, SCHEMA, fromReader } from '../bills/extract.js';
 import { TEST_CARD } from './helpers.js';
+import { ObjectId } from 'mongodb';
 
 // ---------- pure rules ----------
 
@@ -299,6 +300,73 @@ describe('bills through the API', () => {
 		const all = (await c.get('/invoices')).body;
 		assert.equal(all.length, 1);
 		assert.equal(all[0].vendor_name, 'Gamma Foils');
+	});
+
+	test('bills are read in a queue: the upload answers at once, two are read at a time, the rest wait their turn', async () => {
+		const c = t.client();
+		await c.login();
+		const { setExtractor } = await import('../bills/extract.js');
+		const { drain } = await import('../bills/queue.js');
+		let started = 0;
+		let open;
+		const gate = new Promise((r) => { open = r; });
+		setExtractor(async () => { started += 1; await gate; return structuredClone(FOIL_BILL); });
+		const vid = await vendorId(c, 'Gamma Foils');
+		const up = () => c.post('/invoices', form({ vendor_id: vid }, { data: Buffer.from([0xff, 0xd8, 0xff, 0x20]), name: 'bill.jpg', type: 'image/jpeg' }), { noWait: true });
+		const ids = [];
+		for (let i = 0; i < 3; i += 1) {
+			const r = await up(); // answers while the reader is still busy
+			assert.equal(r.status, 200, r.text);
+			assert.equal(r.body.status, 'draft');
+			assert.equal(r.body.invoice_no, null);
+			ids.push(r.body.id);
+		}
+		for (let i = 0; i < 50 && started < 2; i += 1) await new Promise((r) => setTimeout(r, 10));
+		await new Promise((r) => setTimeout(r, 30));
+		assert.equal(started, 2); // two at a time
+		const list = (await c.get('/invoices')).body;
+		const state = Object.fromEntries(list.map((x) => [x.id, [x.read_state, x.queue_position]]));
+		assert.deepEqual(state[ids[0]], ['reading', null]);
+		assert.deepEqual(state[ids[1]], ['reading', null]);
+		assert.deepEqual(state[ids[2]], ['queued', 1]); // the oldest waits first
+		const one = (await c.get(`/invoices/${ids[2]}`)).body;
+		assert.equal(one.read_state, 'queued');
+		assert.equal(one.queue_position, 1);
+		// a bill still being read cannot be changed, confirmed or read again yet
+		assert.equal((await c.put(`/invoices/${ids[0]}`, { invoice_no: 'X' })).status, 409);
+		assert.equal((await c.post(`/invoices/${ids[0]}/confirm`, {})).status, 409);
+		assert.equal((await c.post(`/invoices/${ids[2]}/extract`, undefined, { noWait: true })).status, 409);
+		open();
+		await drain();
+		for (const id of ids) {
+			const v = (await c.get(`/invoices/${id}`)).body;
+			assert.equal(v.read_state, 'done');
+			assert.equal(v.invoice_no, 'GF/26-27/412');
+		}
+		assert.equal(started, 3);
+	});
+
+	test('a bill the reader cannot read shows as failed; one left half-read by a stopped server is read again', async () => {
+		const c = t.client();
+		await c.login();
+		const { setExtractor } = await import('../bills/extract.js');
+		const { sweep, drain } = await import('../bills/queue.js');
+		setExtractor(async () => { throw new Error('network down'); });
+		const v = await uploadBill(c, 'Gamma Foils');
+		assert.equal(v.read_state, 'failed');
+		const row = (await c.get('/invoices')).body.find((x) => x.id === v.id);
+		assert.equal(row.read_state, 'failed');
+		assert.match(row.read_error, /network down/);
+
+		// the server stopped while reading it: after a while it goes back in the queue
+		reader(FOIL_BILL);
+		await t.db.collection('invoices').updateOne({ _id: new ObjectId(v.id) },
+			{ $set: { read_state: 'reading', read_started_at: new Date(Date.now() - 10 * 60_000) } });
+		await sweep();
+		await drain();
+		const again = (await c.get(`/invoices/${v.id}`)).body;
+		assert.equal(again.read_state, 'done');
+		assert.equal(again.invoice_no, 'GF/26-27/412');
 	});
 });
 
