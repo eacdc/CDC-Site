@@ -7,16 +7,17 @@
  *   POST /fms-tools/lookup   { rows: [{ source, fms_id, segment }] }  tool lists of a page of rows
  *   PUT  /fms-tools          { source, fms_id, tool_type, status, ledgerid, username, job: {...} }
  *
- * Signed in (the order form's pre-fill):
- *   GET  /fms-tools/:id
+ * Signed in (the order form):
+ *   GET  /fms-tools?tool_type=&plant=&order=   jobs a PO can be for (see jobsForOrder)
+ *   GET  /fms-tools/:id                        the pre-fill of Create PO
  */
 
 import { Router } from 'express';
-import { oid, jsonable, ready } from '../db.js';
+import { db, oid, jsonable, ready } from '../db.js';
 import { h, ApiError } from '../errors.js';
 import { parse, z } from '../validate.js';
 import { TOOL_TYPES } from '../config.js';
-import { lookup, setTool, toolById } from '../fms.js';
+import { lookup, setTool, toolById, jobsForOrder } from '../fms.js';
 
 const text = z.union([z.string(), z.number()]).nullish().transform((v) => (v === null || v === undefined ? null : String(v).trim() || null));
 
@@ -49,6 +50,18 @@ publicRouter.put('/fms-tools', h(async (req, res) => {
 }));
 
 const router = Router();
+
+router.get('/fms-tools', h(async (req, res) => {
+	const toolType = req.query.tool_type ? String(req.query.tool_type) : null;
+	if (toolType && !TOOL_TYPES.includes(toolType)) throw new ApiError(422, 'tool_type: unknown');
+	let order = null;
+	if (req.query.order) {
+		order = await db().collection('orders').findOne({ _id: oid(String(req.query.order), 'Order not found') }, { projection: { fms_tool_id: 1, fms_more_tool_ids: 1 } });
+		if (!order) throw new ApiError(404, 'Order not found');
+	}
+	if (!toolType && !order) throw new ApiError(422, 'tool_type or order: required');
+	res.json(await jobsForOrder({ toolType, plant: req.query.plant ? String(req.query.plant) : null, order }));
+}));
 
 router.get('/fms-tools/:id', h(async (req, res) => {
 	const t = await toolById(oid(req.params.id, 'FMS tool not found'));

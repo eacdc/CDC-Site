@@ -20,8 +20,9 @@
  * impression agreed on the order; its PO numbers start again each financial
  * year (CDC/FOIL-PO/406/26-27, code FJW-26-27-406).
  *
- * An order made from the Prepress FMS's Create PO carries fms_tool_id; every change
- * to it updates the job's tooling status in the FMS (see ../fms.js).
+ * An order made from the Prepress FMS's Create PO carries fms_tool_id, and the
+ * other FMS jobs picked on the form fms_more_tool_ids; every change to it
+ * updates those jobs' tooling status in the FMS (see ../fms.js).
  */
 
 import { Router } from 'express';
@@ -32,7 +33,7 @@ import { requireRole } from '../auth.js';
 import { estimate, normaliseWoodSize } from '../estimate.js';
 import { orderCode, todayIST, foilWorkCode, foilWorkEstimate, financialYear } from '../initialise/parse.js';
 import { TOOL_TYPES, TOOL_LABELS, PACKAGING_TYPES, SQ_INCH_TYPES, REPEAT_TYPES, dropOffsFor } from '../config.js';
-import { syncOrder, toolById } from '../fms.js';
+import { syncOrder, toolById, checkMoreTools } from '../fms.js';
 import { rateCardFor } from './core.js';
 import { nextRepeatNo, orderStatus, deleteBlock, openBillOf } from './orders.js';
 import { generatePo, poChanged } from '../po.js';
@@ -87,6 +88,7 @@ const OrderIn = z.object({
 	extra_files: z.array(z.string()).default([]),
 	figures: z.record(z.string(), z.any()).default({}), // die: total_in, perforation_in as confirmed by the user
 	fms_tool_id: z.string().nullish(), // made from the Prepress FMS's Create PO
+	fms_more_tool_ids: z.array(z.string()).max(100).optional(), // the other FMS jobs this PO is for (left out on an edit: kept)
 	copied_from: z.string().nullish(), // foil job work filled in from an old PO
 	drop_off: blankToNull, // where the vendor drops the tool off (DROP_OFFS)
 });
@@ -207,7 +209,7 @@ export function dropOffOf(plant, value, { keepNull = false } = {}) {
 	return hit;
 }
 
-/** The Prepress FMS tool this order is made for, and the old foil PO it was filled in from. */
+/** The Prepress FMS tool this order is made for, the other FMS jobs picked, and the old foil PO it was filled in from. */
 async function fmsLink(body) {
 	const out = {};
 	if (body.fms_tool_id) {
@@ -216,6 +218,7 @@ async function fmsLink(body) {
 		if (t.tool_type !== body.tool_type) throw new ApiError(422, `The Prepress FMS asked for a ${TOOL_LABELS[t.tool_type].toLowerCase()}, not a ${TOOL_LABELS[body.tool_type].toLowerCase()}`);
 		out.fms_tool_id = t._id;
 	}
+	out.fms_more_tool_ids = await checkMoreTools({ ...body, fms_tool_id: out.fms_tool_id ?? null });
 	if (body.copied_from) {
 		if (body.tool_type !== 'foil_work') throw new ApiError(422, 'copied_from: foil job work only (other tools are ordered as a repeat)');
 		const src = await db().collection('orders').findOne({ _id: oid(body.copied_from, 'Order not found') }, { projection: { tool_type: 1, order_code: 1 } });
@@ -272,7 +275,7 @@ function editable(o) {
 /** Only the fields a person edits, so the audit log shows what changed. */
 function auditView(o) {
 	const keep = ['order_code', 'tool_no', 'order_date', 'vendor_id', 'plan_date', 'remarks', 'description', 'mis_numbers', 'job_code', 'so_no', 'client', 'product',
-		'ups', 'ups_mixed', 'dimension_mm', 'spec', 'files', 'plant', 'drop_off', 'received', 'received_date', 'cancelled', 'cancel_reason'];
+		'ups', 'ups_mixed', 'dimension_mm', 'spec', 'files', 'plant', 'drop_off', 'received', 'received_date', 'cancelled', 'cancel_reason', 'fms_more_tool_ids'];
 	const d = Object.fromEntries(keep.map((k) => [k, o[k] ?? null]));
 	d.measurement_used = o.measurement?.used ?? null;
 	d.tentative = o.estimate?.total ?? null;
@@ -400,11 +403,14 @@ router.put('/orders/:id', prepress, h(async (req, res) => {
 		upd.description = renumberDescription(upd.description, o.tool_no, body.tool_no);
 		await db().collection('counters').updateOne({ _id: o.tool_type }, { $max: { next_value: body.tool_no + 1 } }, { upsert: true });
 	}
+	upd.fms_more_tool_ids = body.fms_more_tool_ids === undefined ? o.fms_more_tool_ids || [] : await checkMoreTools(body, o);
 	upd.updated_at = utcnow();
 	upd.updated_by = req.user._id;
 	await orders.updateOne({ _id: o._id }, { $set: upd });
 	let after = await orders.findOne({ _id: o._id });
 	await audit(req.user, 'order', o._id, 'edit', auditView(o), auditView(after));
+	// a job added to the PO becomes Ordered, one taken off goes back to Required
+	if (JSON.stringify((o.fms_more_tool_ids || []).map(String)) !== JSON.stringify(after.fms_more_tool_ids.map(String))) await syncOrder(o, after);
 	if (!after.legacy && (await poChanged(after))) await generatePo(after, req.user, 'order edited');
 	if (['job_code', 'mis_numbers', 'order_date', 'plant', 'description'].some((k) => JSON.stringify(o[k] ?? null) !== JSON.stringify(after[k] ?? null)) || !o.erp) {
 		await linkAndStore([after]);

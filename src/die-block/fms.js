@@ -4,9 +4,12 @@
  * Prepress picks, per job, which tools it needs (by the job's segment, see
  * toolsForSegment) and sets each to NA, Old (use the existing tool) or
  * Required. A Required tool gets a "Create PO" link to the portal's order form;
- * the order saved from it carries fms_tool_id. From then on the tool's status
- * comes from its POs only: Ordered, then Received once every PO is received
- * (by hand or by a passed bill). Ordered and Received are never set from the FMS.
+ * the order saved from it carries fms_tool_id. One PO can serve several jobs:
+ * the other jobs that need the same tool are picked on the order form and kept
+ * in fms_more_tool_ids (only tools still Required, and not on another live PO).
+ * From then on the tool's status comes from its POs only: Ordered, then
+ * Received once every PO is received (by hand or by a passed bill). Ordered
+ * and Received are never set from the FMS.
  *
  * The worklist itself keeps two columns, Tooling - Die and Tooling - Block. The
  * portal works them out from the tool list (dies in the Die column, every
@@ -22,6 +25,7 @@
  *   { _id: '<source>:<fms_id>', die, block, at, error }
  */
 
+import { ObjectId } from 'mongodb';
 import { db, utcnow } from './db.js';
 import { ApiError } from './errors.js';
 import { TOOL_LABELS } from './config.js';
@@ -70,18 +74,95 @@ const orderView = (o) => ({
 	order_date: o.order_date ?? null,
 });
 
+/** The FMS tools an order is for: the one its Create PO came from, and the other jobs picked on the form. */
+export function toolIdsOf(o) {
+	return [o?.fms_tool_id, ...(o?.fms_more_tool_ids || [])].filter(Boolean);
+}
+
 async function ordersByTool(toolIds) {
 	if (!toolIds.length) return new Map();
+	const wanted = new Set(toolIds.map(String));
 	const rows = await db().collection('orders')
-		.find({ fms_tool_id: { $in: toolIds } }, { projection: { fms_tool_id: 1, order_code: 1, cancelled: 1, received: 1, billing_status: 1, order_date: 1 } })
+		.find({ $or: [{ fms_tool_id: { $in: toolIds } }, { fms_more_tool_ids: { $in: toolIds } }] },
+			{ projection: { fms_tool_id: 1, fms_more_tool_ids: 1, order_code: 1, cancelled: 1, received: 1, billing_status: 1, order_date: 1 } })
 		.sort({ created_at: 1 }).toArray();
 	const out = new Map();
 	for (const o of rows) {
-		const k = String(o.fms_tool_id);
-		if (!out.has(k)) out.set(k, []);
-		out.get(k).push(o);
+		for (const id of new Set(toolIdsOf(o).map(String))) {
+			if (!wanted.has(id)) continue;
+			if (!out.has(id)) out.set(id, []);
+			out.get(id).push(o);
+		}
 	}
 	return out;
+}
+
+const samePlant = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+
+/** How a job is named in messages: its job number, else its sales order. */
+export function jobLabel(t) {
+	return t.job_no ? `Job ${t.job_no}` : t.so_no ? `${/^UN-/i.test(t.so_no) ? 'Unordered job' : 'Sales order'} ${t.so_no}` : 'A job with no number';
+}
+
+function pickView(t, live, order) {
+	const others = live.filter((o) => !order || String(o._id) !== String(order._id));
+	return {
+		id: String(t._id), tool_type: t.tool_type, label: TOOL_LABELS[t.tool_type], plant: t.plant,
+		job_no: t.job_no ?? null, so_no: t.so_no ?? null, client: t.client ?? null, job_name: t.job_name ?? null, mis: t.mis ?? null,
+		plan_date: t.plan_date ?? null, executive: t.executive ?? null, set: t.status,
+		on_this_po: !!order && toolIdsOf(order).some((id) => String(id) === String(t._id)),
+		from_create_po: !!order?.fms_tool_id && String(order.fms_tool_id) === String(t._id),
+		other_pos: others.map((o) => o.order_code),
+	};
+}
+
+/**
+ * The order form's list of FMS jobs: every job of the plant whose tool of this
+ * type is Required, and the jobs already on the order. Jobs on another live PO
+ * come with that PO (other_pos), so the form can say so; jobs whose tool has
+ * already been received are left out.
+ */
+export async function jobsForOrder({ toolType, plant, order }) {
+	const mine = order ? toolIdsOf(order) : [];
+	const or = [{ _id: { $in: mine } }];
+	if (toolType) or.push({ tool_type: toolType, status: 'required' });
+	const tools = (await db().collection('fms_tools').find({ $or: or }).sort({ plan_date: 1, updated_at: -1 }).limit(2000).toArray())
+		.filter((t) => mine.some((id) => String(id) === String(t._id)) || !plant || samePlant(t.plant, plant));
+	const orders = await ordersByTool(tools.map((t) => t._id));
+	const out = [];
+	for (const t of tools) {
+		const live = (orders.get(String(t._id)) ?? []).filter((o) => !o.cancelled);
+		const v = pickView(t, live, order);
+		if (!v.on_this_po && toolStatus(t, live) === 'received') continue;
+		out.push(v);
+	}
+	return out;
+}
+
+/**
+ * The other jobs picked for a PO (fms_more_tool_ids): each must be a job of
+ * the same plant whose tool of this type the FMS marks Required, and not on
+ * another live PO (that job keeps its own PO). current: the order being
+ * edited. -> the ids to store.
+ */
+export async function checkMoreTools(body, current = null) {
+	const primary = current?.fms_tool_id ?? body.fms_tool_id ?? null;
+	const ids = [];
+	for (const raw of body.fms_more_tool_ids || []) {
+		if (primary && String(raw) === String(primary)) continue;
+		if (ids.some((x) => String(x) === String(raw))) continue;
+		const t = /^[0-9a-f]{24}$/i.test(String(raw)) ? await toolById(new ObjectId(String(raw))) : null;
+		if (!t) throw new ApiError(422, 'A Prepress FMS job picked for this PO was not found');
+		const name = jobLabel(t);
+		if (t.tool_type !== body.tool_type) throw new ApiError(422, `${name} asked for a ${TOOL_LABELS[t.tool_type].toLowerCase()}, not a ${TOOL_LABELS[body.tool_type].toLowerCase()}`);
+		if (t.status !== 'required') throw new ApiError(422, `${name}: the Prepress FMS no longer marks the ${TOOL_LABELS[t.tool_type].toLowerCase()} Required`);
+		if (!samePlant(t.plant, body.plant)) throw new ApiError(422, `${name} is a ${t.plant} job, this PO is for ${body.plant}`);
+		const live = ((await ordersByTool([t._id])).get(String(t._id)) ?? [])
+			.filter((o) => !o.cancelled && (!current || String(o._id) !== String(current._id)));
+		if (live.length) throw new ApiError(409, `${name} already has PO ${live.map((o) => o.order_code).join(', ')}, so it keeps that PO. Untick it.`);
+		ids.push(t._id);
+	}
+	return ids;
 }
 
 function toolView(t, orders) {
@@ -199,9 +280,17 @@ export async function syncJob(source, fmsId) {
 	return out;
 }
 
-/** After an order from the FMS is saved, received, billed, cancelled or deleted. */
-export async function syncOrder(o) {
-	if (!o?.fms_tool_id) return null;
-	const t = await toolById(o.fms_tool_id);
-	return t ? syncJob(t.source, t.fms_id) : null;
+/**
+ * After an order from the FMS is saved, received, billed, cancelled or deleted:
+ * every job it is for. Edited: pass the order before and after, so a job taken
+ * off the PO goes back to Required. -> the last job's sync (null: no FMS job).
+ */
+export async function syncOrder(...orders) {
+	const ids = [...new Map(orders.flatMap(toolIdsOf).map((id) => [String(id), id])).values()];
+	if (!ids.length) return null;
+	const tools = await db().collection('fms_tools').find({ _id: { $in: ids } }, { projection: { source: 1, fms_id: 1 } }).toArray();
+	const jobs = new Map(tools.map((t) => [`${t.source}:${t.fms_id}`, t]));
+	let out = null;
+	for (const t of jobs.values()) out = await syncJob(t.source, t.fms_id);
+	return out;
 }

@@ -218,3 +218,72 @@ test('one-time: every positive film vendor gets negative film and copies of its 
 	assert.deepEqual((await d.collection('vendors').findOne({ _id: film })).tool_types, ['film']);
 	assert.equal(await d.collection('rate_cards').countDocuments({ vendor_id: film, tool_type: 'neg_film' }), 1);
 });
+
+test('one PO for several FMS jobs: each picked job is Ordered, Received and back to Required with the PO', async () => {
+	const anon = t.client();
+	const job = (fms_id, tool_type, status, over = {}) => setTool(anon, tool_type, status, {
+		fms_id, job: { job_no: `J0${fms_id}_26_27`, client: 'Sample Client', job_name: `SAMPLE CARTON ${fms_id}`, segment: 'Packaging' }, ...over,
+	});
+	const ids = {};
+	for (const n of ['9101', '9102', '9103']) ids[n] = (await job(n, 'die', 'required')).body.tool.id;
+	ids.amd = (await job('9104', 'die', 'required', { source: 'AMD_SQL' })).body.tool.id;
+	ids.old = (await job('9105', 'die', 'old')).body.tool.id;
+	ids.foil = (await job('9101', 'foil_block', 'required')).body.tool.id;
+	const c = t.client();
+	await c.login();
+
+	// the form's list: Kolkata dies still Required; not Old, not the other plant
+	let r = await c.get('/fms-tools?tool_type=die&plant=kolkata');
+	assert.equal(r.status, 200, r.text);
+	assert.deepEqual(r.body.map((x) => x.id).sort(), [ids['9101'], ids['9102'], ids['9103']].sort());
+
+	writes.length = 0;
+	r = await c.post('/orders', await dieBody(c, { fms_tool_id: ids['9101'], fms_more_tool_ids: [ids['9102'], ids['9101']] }));
+	assert.equal(r.status, 200, r.text);
+	const o = r.body;
+	assert.deepEqual(o.fms_more_tool_ids, [ids['9102']], 'the Create PO job is not kept twice');
+	assert.deepEqual(writes.map((w) => [w.id, w.column, w.status]).sort(), [['9101', 'die', 'Ordered'], ['9102', 'die', 'Ordered']]);
+	r = await anon.post('/fms-tools/lookup', { rows: [{ ...row, fms_id: '9102' }] });
+	assert.deepEqual(r.body['KOL_SQL:9102'].tools[0].orders.map((x) => x.order_code), [o.order_code], 'the job shows the PO in the FMS');
+
+	// a job already on a live PO keeps it; the wrong plant, tool or status is refused
+	r = await c.post('/orders', await dieBody(c, { fms_more_tool_ids: [ids['9102']] }));
+	assert.equal(r.status, 409, r.text);
+	assert.match(r.body.detail ?? r.text, /already has PO/);
+	for (const [bad, why] of [[ids.amd, /ahmedabad job/], [ids.old, /no longer marks/], [ids.foil, /asked for a foil block/]]) {
+		r = await c.post('/orders', await dieBody(c, { fms_more_tool_ids: [bad] }));
+		assert.equal(r.status, 422, r.text);
+		assert.match(r.text, why);
+	}
+	r = await c.get('/fms-tools?tool_type=die&plant=kolkata');
+	const listed = Object.fromEntries(r.body.map((x) => [x.id, x]));
+	assert.deepEqual(listed[ids['9102']].other_pos, [o.order_code], 'the form can say which PO the job is on');
+	assert.deepEqual(listed[ids['9103']].other_pos, []);
+
+	// editing the PO: 9102 off, 9103 on
+	r = await c.get(`/orders/${o.id}`);
+	const edit = { ...(await dieBody(c)), fms_more_tool_ids: [ids['9103']], main_pdf: r.body.files.main_pdf, tool_no: o.tool_no };
+	writes.length = 0;
+	r = await c.put(`/orders/${o.id}`, edit);
+	assert.equal(r.status, 200, r.text);
+	assert.deepEqual(writes.map((w) => [w.id, w.status]).sort(), [['9102', 'Required'], ['9103', 'Ordered']]);
+	r = await c.get(`/fms-tools?order=${o.id}`);
+	assert.deepEqual(r.body.filter((x) => x.on_this_po).map((x) => [x.id, x.from_create_po]).sort(), [[ids['9101'], true], [ids['9103'], false]].sort());
+	r = await job('9103', 'die', 'na');
+	assert.equal(r.status, 409, 'a picked job cannot be set to NA while the PO is live');
+
+	// an edit that leaves the list out keeps it
+	const { fms_more_tool_ids: _drop, ...noList } = edit;
+	writes.length = 0;
+	r = await c.put(`/orders/${o.id}`, { ...noList, remarks: 'urgent' });
+	assert.equal(r.status, 200, r.text);
+	assert.deepEqual(r.body.fms_more_tool_ids, [ids['9103']]);
+	assert.equal(writes.length, 0);
+
+	await c.post(`/orders/${o.id}/received`, { received: true, received_date: '2026-11-28' });
+	assert.deepEqual(writes.map((w) => [w.id, w.status]).sort(), [['9101', 'Received'], ['9103', 'Received']]);
+	await c.post(`/orders/${o.id}/received`, { received: false });
+	writes.length = 0;
+	await c.post(`/orders/${o.id}/cancel`, { reason: 'Wrong die' });
+	assert.deepEqual(writes.map((w) => [w.id, w.status]).sort(), [['9101', 'Required'], ['9103', 'Required']]);
+});
