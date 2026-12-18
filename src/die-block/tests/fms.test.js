@@ -219,7 +219,7 @@ test('one-time: every positive film vendor gets negative film and copies of its 
 	assert.equal(await d.collection('rate_cards').countDocuments({ vendor_id: film, tool_type: 'neg_film' }), 1);
 });
 
-test('one PO for several FMS jobs: each picked job is Ordered, Received and back to Required with the PO', async () => {
+test('one PO for several jobs: the FMS jobs of its job numbers are Ordered, Received and back to Required with the PO', async () => {
 	const anon = t.client();
 	const job = (fms_id, tool_type, status, over = {}) => setTool(anon, tool_type, status, {
 		fms_id, job: { job_no: `J0${fms_id}_26_27`, client: 'Sample Client', job_name: `SAMPLE CARTON ${fms_id}`, segment: 'Packaging' }, ...over,
@@ -229,40 +229,48 @@ test('one PO for several FMS jobs: each picked job is Ordered, Received and back
 	ids.amd = (await job('9104', 'die', 'required', { source: 'AMD_SQL' })).body.tool.id;
 	ids.old = (await job('9105', 'die', 'old')).body.tool.id;
 	ids.foil = (await job('9101', 'foil_block', 'required')).body.tool.id;
+	ids.lastYear = (await job('9106', 'die', 'required', { job: { job_no: 'J09106_24_25', segment: 'Packaging' } })).body.tool.id;
 	const c = t.client();
 	await c.login();
 
-	// the form's list: Kolkata dies still Required; not Old, not the other plant
-	let r = await c.get('/fms-tools?tool_type=die&plant=kolkata');
+	// the Job number box's check: only this plant's dies still Required, of this year or the last
+	let r = await c.get('/fms-tools/match?tool_type=die&plant=kolkata&date=2026-11-26&jobs=9101-1,J09102_26_27,9104-1,9105-1,9106-1,abc');
 	assert.equal(r.status, 200, r.text);
-	assert.deepEqual(r.body.map((x) => x.id).sort(), [ids['9101'], ids['9102'], ids['9103']].sort());
+	assert.deepEqual(r.body.map((x) => [x.code, x.tools.map((y) => y.id)]), [
+		['9101-1', [ids['9101']]], ['J09102_26_27', [ids['9102']]], ['9104-1', []], ['9105-1', []], ['9106-1', []], ['abc', []],
+	]);
 
 	writes.length = 0;
-	r = await c.post('/orders', await dieBody(c, { fms_tool_id: ids['9101'], fms_more_tool_ids: [ids['9102'], ids['9101']] }));
+	r = await c.post('/orders', await dieBody(c, { fms_tool_id: ids['9101'], job_code: '9101-1, 9102-1', more_job_codes: ['9102-1', 'J09105', '9104-1'] }));
 	assert.equal(r.status, 200, r.text);
 	const o = r.body;
-	assert.deepEqual(o.fms_more_tool_ids, [ids['9102']], 'the Create PO job is not kept twice');
+	assert.equal(o.job_code, '9101-1');
+	assert.deepEqual(o.more_job_codes, ['9102-1', 'J09105', '9104-1'], 'each number once; the first is the job code');
+	assert.deepEqual(o.fms_more_tool_ids, [ids['9102']], 'the Create PO job is not kept twice; Old and other-plant jobs are not linked');
 	assert.deepEqual(writes.map((w) => [w.id, w.column, w.status]).sort(), [['9101', 'die', 'Ordered'], ['9102', 'die', 'Ordered']]);
 	r = await anon.post('/fms-tools/lookup', { rows: [{ ...row, fms_id: '9102' }] });
 	assert.deepEqual(r.body['KOL_SQL:9102'].tools[0].orders.map((x) => x.order_code), [o.order_code], 'the job shows the PO in the FMS');
+	r = await c.get('/orders?q=J09105');
+	assert.deepEqual(r.body.rows.map((x) => x.order_code), [o.order_code], 'the register finds the PO by any of its job numbers');
+	const { poRef } = await import('../po.js');
+	assert.equal(poRef(o).job, 'JOB 9101-1, 9102-1, J09105, 9104-1', 'the PO and its email show every job');
 
-	// a job already on a live PO keeps it; the wrong plant, tool or status is refused
-	r = await c.post('/orders', await dieBody(c, { fms_more_tool_ids: [ids['9102']] }));
-	assert.equal(r.status, 409, r.text);
-	assert.match(r.body.detail ?? r.text, /already has PO/);
-	for (const [bad, why] of [[ids.amd, /ahmedabad job/], [ids.old, /no longer marks/], [ids.foil, /asked for a foil block/]]) {
-		r = await c.post('/orders', await dieBody(c, { fms_more_tool_ids: [bad] }));
-		assert.equal(r.status, 422, r.text);
-		assert.match(r.text, why);
-	}
-	r = await c.get('/fms-tools?tool_type=die&plant=kolkata');
-	const listed = Object.fromEntries(r.body.map((x) => [x.id, x]));
-	assert.deepEqual(listed[ids['9102']].other_pos, [o.order_code], 'the form can say which PO the job is on');
-	assert.deepEqual(listed[ids['9103']].other_pos, []);
+	// a PO made in the portal links its jobs too; a job already on a live PO keeps that PO
+	writes.length = 0;
+	r = await c.post('/orders', await dieBody(c, { job_code: '9102-1, 9103-1', tool_no: 2 }));
+	assert.equal(r.status, 200, r.text);
+	const second = r.body;
+	assert.deepEqual(second.fms_more_tool_ids, [ids['9103']]);
+	assert.deepEqual(writes.map((w) => [w.id, w.status]), [['9103', 'Ordered']]);
+	r = await c.get(`/fms-tools/match?tool_type=die&plant=kolkata&date=2026-11-26&jobs=9102-1&order=${second.id}`);
+	assert.deepEqual(r.body[0].tools.map((x) => x.other_pos), [[o.order_code]], 'the form can say which PO the job is on');
+	writes.length = 0;
+	await c.post(`/orders/${second.id}/cancel`, { reason: 'Made twice' });
+	assert.deepEqual(writes.map((w) => [w.id, w.status]), [['9103', 'Required']]);
 
 	// editing the PO: 9102 off, 9103 on
 	r = await c.get(`/orders/${o.id}`);
-	const edit = { ...(await dieBody(c)), fms_more_tool_ids: [ids['9103']], main_pdf: r.body.files.main_pdf, tool_no: o.tool_no };
+	const edit = { ...(await dieBody(c)), job_code: '9101-1', more_job_codes: ['9103-1'], main_pdf: r.body.files.main_pdf, tool_no: o.tool_no };
 	writes.length = 0;
 	r = await c.put(`/orders/${o.id}`, edit);
 	assert.equal(r.status, 200, r.text);
@@ -270,14 +278,22 @@ test('one PO for several FMS jobs: each picked job is Ordered, Received and back
 	r = await c.get(`/fms-tools?order=${o.id}`);
 	assert.deepEqual(r.body.filter((x) => x.on_this_po).map((x) => [x.id, x.from_create_po]).sort(), [[ids['9101'], true], [ids['9103'], false]].sort());
 	r = await job('9103', 'die', 'na');
-	assert.equal(r.status, 409, 'a picked job cannot be set to NA while the PO is live');
+	assert.equal(r.status, 409, 'a job on the PO cannot be set to NA while the PO is live');
 
-	// an edit that leaves the list out keeps it
-	const { fms_more_tool_ids: _drop, ...noList } = edit;
+	// an edit that leaves the other jobs out keeps them
+	const { more_job_codes: _drop, ...noList } = edit;
 	writes.length = 0;
 	r = await c.put(`/orders/${o.id}`, { ...noList, remarks: 'urgent' });
 	assert.equal(r.status, 200, r.text);
-	assert.deepEqual(r.body.fms_more_tool_ids, [ids['9103']]);
+	assert.deepEqual([r.body.more_job_codes, r.body.fms_more_tool_ids], [['9103-1'], [ids['9103']]]);
+	assert.equal(writes.length, 0);
+
+	// a PO from before the box took several jobs keeps the FMS jobs picked for it then
+	await t.db.collection('orders').updateOne({ order_code: o.order_code }, { $unset: { more_job_codes: '' } });
+	writes.length = 0;
+	r = await c.put(`/orders/${o.id}`, { ...noList, more_job_codes: [] });
+	assert.equal(r.status, 200, r.text);
+	assert.deepEqual([r.body.more_job_codes, r.body.fms_more_tool_ids], [['J09103_26_27'], [ids['9103']]]);
 	assert.equal(writes.length, 0);
 
 	await c.post(`/orders/${o.id}/received`, { received: true, received_date: '2026-11-28' });

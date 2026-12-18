@@ -8,7 +8,8 @@
  *   PUT  /fms-tools          { source, fms_id, tool_type, status, ledgerid, username, job: {...} }
  *
  * Signed in (the order form):
- *   GET  /fms-tools?tool_type=&plant=&order=   jobs a PO can be for (see jobsForOrder)
+ *   GET  /fms-tools?order=                     the FMS jobs an order is for (see jobsForOrder)
+ *   GET  /fms-tools/match?tool_type=&plant=&date=&jobs=&order=   the FMS jobs of typed job numbers (see matchJobs)
  *   GET  /fms-tools/:id                        the pre-fill of Create PO
  */
 
@@ -17,7 +18,7 @@ import { db, oid, jsonable, ready } from '../db.js';
 import { h, ApiError } from '../errors.js';
 import { parse, z } from '../validate.js';
 import { TOOL_TYPES } from '../config.js';
-import { lookup, setTool, toolById, jobsForOrder } from '../fms.js';
+import { lookup, setTool, toolById, jobsForOrder, matchJobs } from '../fms.js';
 
 const text = z.union([z.string(), z.number()]).nullish().transform((v) => (v === null || v === undefined ? null : String(v).trim() || null));
 
@@ -61,6 +62,19 @@ router.get('/fms-tools', h(async (req, res) => {
 	}
 	if (!toolType && !order) throw new ApiError(422, 'tool_type or order: required');
 	res.json(await jobsForOrder({ toolType, plant: req.query.plant ? String(req.query.plant) : null, order }));
+}));
+
+router.get('/fms-tools/match', h(async (req, res) => {
+	const toolType = String(req.query.tool_type || '');
+	if (!TOOL_TYPES.includes(toolType)) throw new ApiError(422, 'tool_type: unknown');
+	const codes = String(req.query.jobs || '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 50);
+	const date = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || '')) ? String(req.query.date) : null;
+	let order = null;
+	if (req.query.order) {
+		order = await db().collection('orders').findOne({ _id: oid(String(req.query.order), 'Order not found') }, { projection: { fms_tool_id: 1, fms_more_tool_ids: 1 } });
+		if (!order) throw new ApiError(404, 'Order not found');
+	}
+	res.json(await matchJobs({ toolType, plant: req.query.plant ? String(req.query.plant) : null, date, codes, order }));
 }));
 
 router.get('/fms-tools/:id', h(async (req, res) => {
