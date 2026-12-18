@@ -34,12 +34,12 @@ import { requireRole } from '../auth.js';
 import { estimate, normaliseWoodSize } from '../estimate.js';
 import { orderCode, todayIST, foilWorkCode, foilWorkEstimate, financialYear } from '../initialise/parse.js';
 import { TOOL_TYPES, TOOL_LABELS, PACKAGING_TYPES, SQ_INCH_TYPES, REPEAT_TYPES, dropOffsFor } from '../config.js';
-import { syncOrder, toolById, moreToolsFor } from '../fms.js';
+import { syncOrder, toolById, toolIdsOf, moreToolsFor } from '../fms.js';
 import { rateCardFor } from './core.js';
 import { nextRepeatNo, orderStatus, deleteBlock, openBillOf } from './orders.js';
 import { generatePo, poChanged } from '../po.js';
 import { parse, z, isoDate } from '../validate.js';
-import { linkAndStore } from '../erp.js';
+import { linkAndStore, jobCodesOf, parseJobCode } from '../erp.js';
 
 const router = Router();
 const prepress = requireRole('prepress');
@@ -294,7 +294,7 @@ function editable(o) {
 /** Only the fields a person edits, so the audit log shows what changed. */
 function auditView(o) {
 	const keep = ['order_code', 'tool_no', 'order_date', 'vendor_id', 'plan_date', 'remarks', 'description', 'mis_numbers', 'job_code', 'more_job_codes', 'so_no', 'client', 'product',
-		'ups', 'ups_mixed', 'dimension_mm', 'spec', 'files', 'plant', 'drop_off', 'received', 'received_date', 'cancelled', 'cancel_reason', 'fms_more_tool_ids'];
+		'ups', 'ups_mixed', 'dimension_mm', 'spec', 'files', 'plant', 'drop_off', 'received', 'received_date', 'cancelled', 'cancel_reason', 'fms_tool_id', 'fms_more_tool_ids'];
 	const d = Object.fromEntries(keep.map((k) => [k, o[k] ?? null]));
 	d.measurement_used = o.measurement?.used ?? null;
 	d.tentative = o.estimate?.total ?? null;
@@ -432,7 +432,17 @@ router.put('/orders/:id', prepress, h(async (req, res) => {
 		upd.description = renumberDescription(upd.description, o.tool_no, body.tool_no);
 		await db().collection('counters').updateOne({ _id: o.tool_type }, { $max: { next_value: body.tool_no + 1 } }, { upsert: true });
 	}
-	upd.fms_more_tool_ids = await moreToolsFor(body, o);
+	// the Create PO job's number was on the PO and is taken off: that job is no longer on it
+	let before = o;
+	if (o.fms_tool_id) {
+		const no = parseJobCode((await toolById(o.fms_tool_id))?.job_no)?.no;
+		const has = (x) => jobCodesOf(x).some((c) => parseJobCode(c)?.no === no);
+		if (no && has(o) && !has(body)) {
+			upd.fms_tool_id = null;
+			before = { ...o, fms_tool_id: null };
+		}
+	}
+	upd.fms_more_tool_ids = await moreToolsFor(body, before);
 	for (const id of keepTools) if (!upd.fms_more_tool_ids.some((x) => String(x) === String(id))) upd.fms_more_tool_ids.push(id);
 	upd.updated_at = utcnow();
 	upd.updated_by = req.user._id;
@@ -440,7 +450,7 @@ router.put('/orders/:id', prepress, h(async (req, res) => {
 	let after = await orders.findOne({ _id: o._id });
 	await audit(req.user, 'order', o._id, 'edit', auditView(o), auditView(after));
 	// a job added to the PO becomes Ordered, one taken off goes back to Required
-	if (JSON.stringify((o.fms_more_tool_ids || []).map(String)) !== JSON.stringify((after.fms_more_tool_ids || []).map(String))) await syncOrder(o, after);
+	if (JSON.stringify(toolIdsOf(o).map(String)) !== JSON.stringify(toolIdsOf(after).map(String))) await syncOrder(o, after);
 	if (!after.legacy && (await poChanged(after))) await generatePo(after, req.user, 'order edited');
 	if (['job_code', 'more_job_codes', 'mis_numbers', 'order_date', 'plant', 'description'].some((k) => JSON.stringify(o[k] ?? null) !== JSON.stringify(after[k] ?? null)) || !o.erp) {
 		await linkAndStore([after]);

@@ -296,6 +296,15 @@ test('one PO for several jobs: the FMS jobs of its job numbers are Ordered, Rece
 	assert.deepEqual([r.body.more_job_codes, r.body.fms_more_tool_ids], [['J09103_26_27'], [ids['9103']]]);
 	assert.equal(writes.length, 0);
 
+	// the Create PO job taken off goes back to Required too, and can be put back
+	r = await c.put(`/orders/${o.id}`, { ...noList, job_code: '9103-1', more_job_codes: [] });
+	assert.equal(r.status, 200, r.text);
+	assert.deepEqual([r.body.fms_tool_id, r.body.fms_more_tool_ids], [null, [ids['9103']]]);
+	assert.deepEqual(writes.map((w) => [w.id, w.status]), [['9101', 'Required']]);
+	r = await c.put(`/orders/${o.id}`, { ...noList, more_job_codes: ['9103-1'] });
+	assert.deepEqual(r.body.fms_more_tool_ids.slice().sort(), [ids['9101'], ids['9103']].sort());
+	writes.length = 0;
+
 	await c.post(`/orders/${o.id}/received`, { received: true, received_date: '2026-11-28' });
 	assert.deepEqual(writes.map((w) => [w.id, w.status]).sort(), [['9101', 'Received'], ['9103', 'Received']]);
 	await c.post(`/orders/${o.id}/received`, { received: false });
