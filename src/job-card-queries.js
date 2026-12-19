@@ -654,6 +654,137 @@ ORDER BY JB.JobBookingDate DESC;
 `;
 
 
+/**
+ * Job card main details, one row per component: the columns of dbo.ProductionWorkOrderPrint (@Ind = 1)
+ * that the job card API uses, with the same joins and expressions.
+ *
+ * Why not the procedure: it drops and recreates a global temp table (##DynamicFieldData) on every
+ * run, so two runs at the same time fail, including job cards being printed from the ERP itself.
+ * This query has no shared table, so the detailed report can load many jobs safely.
+ * If the vendor changes the procedure, compare the two again.
+ */
+export const JobCardMainDetailsQuery = `
+SELECT
+    A.JobBookingID, B.BookingID, A.JobBookingNo, B.JobCardContentNo, B.JobBookingJobCardContentsID,
+    J.SalesOrderNo AS OrderBookingNo,
+    REPLACE(CONVERT(NVARCHAR(20), A.JobBookingDate, 106), ' ', '-') AS BookingDate,
+    REPLACE(CONVERT(NVARCHAR(20), A.DeliveryDate, 106), ' ', '-') AS DeliveryDate,
+    CONCAT(A.OrderQuantity, ' ', A.EstimationUnit) AS OrderQuantity,
+    JE.BookingNo,
+    A.JobName, A.ProductCode, PM.ProductMasterCode,
+    A.RefProductMasterCode, PM.RefProductMasterCode AS RefProductMasterCode1,
+    L.LedgerName,
+    CASE WHEN ISNULL(A.ConsigneeID, 0) > 0 THEN CM.LedgerName ELSE L.LedgerName END AS ConsigneeName,
+    E.LedgerName AS JobCoordinatorName,
+    EM.LedgerName AS SalesPersonName,
+    C.CategoryName, PS.ProductHSNName,
+    J.PONo, REPLACE(CONVERT(NVARCHAR(20), J.PODate, 106), ' ', '-') AS PODate,
+    B.JobPriority, B.JobType, B.JobReference, B.PlanType,
+    B.PlanContName AS ContentName, B.PlanContentType AS Orientation,
+    JJC.JobPreplan AS JobCloseSize,
+    ISNULL(JJC.JobProcessSize, '') AS JobProcessSize,
+    JBF.PrintingStyle AS FormprintStyle,
+    CASE WHEN ISNULL(JBF.PrintingStyle, '') <> '' THEN JBF.PrintingStyle ELSE B.PrintingStyle END AS PrintingStyle,
+    B.MachineName, B.PlateQty, B.TotalUps,
+    CASE WHEN JJC.ChkPaperByClient = 'false' THEN 'Self' ELSE 'Client' END AS PaperBy,
+    B.ActualSheets, B.WastageSheets, B.MakeReadyWastageSheet, SH.TotalSheets,
+    ISNULL(B.ImpressionsToBeCharged, B.PrintingImpressions) AS ImpressionsToBeCharged,
+    B.CutSize, ((B.CutL * B.CutW) + (ISNULL(B.CutLH, 0) * ISNULL(B.CutHL, 0))) AS Cuts,
+
+    CASE WHEN ISNULL(JJC.PlanFColor, 0) > 0 THEN CAST(ISNULL(JJC.PlanFColor, 0) AS NVARCHAR(50)) + ' F-' + ISNULL(CS.Front, '') ELSE '' END AS FrontColor,
+    CASE WHEN ISNULL(JJC.PlanBColor, 0) > 0 THEN CAST(ISNULL(JJC.PlanBColor, 0) AS NVARCHAR(50)) + ' B-' + ISNULL(CS.Back, '') ELSE '' END AS BackColor,
+    CASE WHEN ISNULL(JJC.PlanSpeFColor, 0) > 0 THEN CAST(ISNULL(JJC.PlanSpeFColor, 0) AS NVARCHAR(50)) + ' SF-'
+         + ISNULL(dbo.ColorStringFullName(B.JobBookingJobCardContentsID, 'Sp. Front', @CompanyID), '') ELSE '' END AS SpecialFrontColor,
+    CASE WHEN ISNULL(JJC.PlanSpeBColor, 0) > 0 THEN CAST(ISNULL(JJC.PlanSpeBColor, 0) AS NVARCHAR(50)) + ' SB-'
+         + ISNULL(dbo.ColorStringFullName(B.JobBookingJobCardContentsID, 'Sp. Back', @CompanyID), '') ELSE '' END AS SpecialBackColor,
+    CS.Front AS FrontColorName, CS.Back AS BackColorName,
+
+    IM.ItemCode AS PaperCode,
+    CASE WHEN ISNULL(B.PlanType, 'Sheet Planning') = 'Sheet Planning'
+         THEN JJC.ItemPlanQuality + ', ' + CAST(JJC.ItemPlanGSM AS NVARCHAR(50)) + ' GSM, ' + JJC.ItemPlanFinish + ', ' + JJC.ItemPlanMiLL + ' ,'
+              + CAST(ISNULL(IM.SizeW, 0) AS NVARCHAR(50)) + 'x' + CAST(ISNULL(IM.SizeL, 0) AS NVARCHAR(50))
+         ELSE IM.Quality + ', ' + CAST(IM.GSM AS NVARCHAR(50)) + ' GSM, ' + ISNULL(IM.Finish, '') + ', ' + ISNULL(IM.Mill, '') + ' ,'
+              + CAST(ISNULL(IM.SizeW, 0) AS NVARCHAR(50)) END AS Paper,
+    CASE WHEN ISNULL(B.PlanType, 'Sheet Planning') = 'Sheet Planning'
+         THEN CAST(IM.SizeW AS NVARCHAR(50)) + 'x' + CAST(IM.SizeL AS NVARCHAR(50))
+         ELSE CAST(IM.SizeW AS NVARCHAR(50)) END AS PaperSizeinMM,
+    -- sheet weight (3 decimals) x sheets
+    CASE WHEN B.PlanType <> 'Flexo Planning' AND B.PlanType <> 'Roto Gravure Planning' THEN
+        CASE WHEN CHARINDEX('x', B.CutSize) > 0 THEN
+            ROUND((ROUND(CAST(LEFT(B.CutSize, CHARINDEX('x', B.CutSize) - 1) AS FLOAT), 2)
+                 * ROUND(CAST(RIGHT(B.CutSize, LEN(B.CutSize) - CHARINDEX('x', B.CutSize)) AS FLOAT), 2) * IM.GSM) / 1000000000, 3)
+            * SH.TotalSheets
+        ELSE 0 END
+    END AS TotalRequiredWt,
+
+    CASE WHEN ISNULL(JJC.PlanOnlineCoating, 'null') = 'null' THEN '' ELSE ISNULL(JJC.PlanOnlineCoating, '') END AS OnlineCoating,
+    CASE WHEN B.PrintingStyle = 'FB-Perfection' OR B.PrintingStyle = 'Work & Tumble'
+         THEN CONVERT(NVARCHAR(20), G.Gripper / 2) + ' X 2 - Both Side'
+         ELSE CONVERT(NVARCHAR(20), G.Gripper) + '- Single Side' END AS GRIPPERREMARK,
+    B.JobDetailsRemark AS Remark, A.Remark AS JobCardRemark,
+    CASE WHEN ISNULL(B.SpecialInstructions, 'undefined') = 'undefined' THEN '' ELSE B.SpecialInstructions END AS SpecialInstructions,
+    CASE WHEN ISNULL(JOB.ProductRemark, 'undefined') IN ('undefined', '-', '') THEN '' ELSE JOB.ProductRemark END AS JobBookingRemark,
+    UM.UserName, GETDATE() AS PrintedDate,
+    REPLACE(CONVERT(VARCHAR(11), B.ModifiedDate, 106), ' ', '-') + ' ' + FORMAT(B.ModifiedDate, 'hh:mm:ss tt') AS LastModifiedDate
+FROM dbo.JobBookingJobCard A
+INNER JOIN dbo.JobBookingJobCardContents B
+    ON B.JobBookingID = A.JobBookingID AND B.CompanyID = A.CompanyID AND B.IsDeletedTransaction = 0
+INNER JOIN dbo.JobBookingJobCardContentsSpecification JJC
+    ON JJC.JobBookingJobCardContentsID = B.JobBookingJobCardContentsID AND JJC.CompanyID = B.CompanyID
+INNER JOIN dbo.JobOrderBooking J
+    ON J.OrderBookingID = A.OrderBookingID AND J.CompanyID = A.CompanyID AND ISNULL(J.IsDeletedTransaction, 0) = 0
+INNER JOIN dbo.JobOrderBookingDetails JOB
+    ON JOB.OrderBookingID = J.OrderBookingID AND JOB.OrderBookingDetailsID = A.OrderBookingDetailsID
+   AND JOB.CompanyID = J.CompanyID AND ISNULL(JOB.IsDeletedTransaction, 0) = 0
+INNER JOIN dbo.ProductHSNMaster PS ON PS.ProductHSNID = JOB.ProductHSNID
+INNER JOIN dbo.LedgerMaster L ON L.LedgerID = J.LedgerID AND L.CompanyID = J.CompanyID
+INNER JOIN dbo.CategoryMaster C ON C.CategoryID = A.CategoryID AND C.CompanyID = A.CompanyID
+INNER JOIN dbo.LedgerMaster E ON E.LedgerID = B.CoordinatorLedgerID AND E.CompanyID = B.CompanyID
+LEFT JOIN dbo.MachineMaster MM
+    ON MM.MachineId = B.MachineID AND MM.CompanyID = B.CompanyID AND ISNULL(MM.IsDeletedTransaction, 0) = 0
+LEFT JOIN dbo.ProductMaster PM
+    ON PM.ProductMasterID = B.ProductMasterID AND PM.CompanyID = B.CompanyID AND ISNULL(PM.IsDeletedTransaction, 0) = 0
+LEFT JOIN dbo.JobBooking JE ON JE.BookingID = A.BookingID AND JE.CompanyID = A.CompanyID
+LEFT JOIN dbo.LedgerMaster CM ON CM.LedgerID = ISNULL(A.ConsigneeID, 0) AND CM.CompanyID = A.CompanyID
+LEFT JOIN dbo.LedgerMaster EM ON EM.LedgerID = ISNULL(A.SalesEmployeeID, 0) AND EM.CompanyID = A.CompanyID
+LEFT JOIN dbo.UserMaster UM ON UM.UserID = A.CreatedBy AND UM.CompanyID = A.CompanyID
+CROSS APPLY (SELECT ISNULL(B.ActualSheets, 0) + ISNULL(B.WastageSheets, 0) + ISNULL(B.MakeReadyWastageSheet, 0) AS TotalSheets) SH
+CROSS APPLY (SELECT CASE WHEN ISNULL(B.Gripper, 0) = 0 THEN ISNULL(MM.Gripper, 0) ELSE ISNULL(B.Gripper, 0) END AS Gripper) G
+CROSS APPLY (SELECT dbo.ColorStringFullName(B.JobBookingJobCardContentsID, 'Front', @CompanyID) AS Front,
+                    dbo.ColorStringFullName(B.JobBookingJobCardContentsID, 'Back', @CompanyID) AS Back) CS
+OUTER APPLY (
+    SELECT STRING_AGG(CONCAT(
+               CASE WHEN F.FormPlanType = 'Front & Back' THEN 'FB'
+                    WHEN F.FormPlanType = 'Work & Turn' THEN 'W/T'
+                    WHEN F.FormPlanType = 'Work & Tumble' THEN 'W/TM'
+                    WHEN F.FormPlanType = 'Single Side' THEN 'Sin'
+                    WHEN ISNULL(F.FormPlanType, '') = '' THEN
+                         CASE FC.PrintingStyle WHEN 'Front & Back' THEN 'FB' WHEN 'Work & Turn' THEN 'W/T'
+                                               WHEN 'Work & Tumble' THEN 'W/TM' ELSE FC.PrintingStyle END
+                    ELSE F.FormPlanType END, ' - ', F.Forms), ', ') AS PrintingStyle
+    FROM dbo.JobBookingJobCardContentBookForms F
+    INNER JOIN dbo.JobBookingJobCardContents FC ON FC.JobBookingJobCardContentsID = F.JobBookingJobCardContentsID
+    WHERE F.JobBookingJobCardContentsID = B.JobBookingJobCardContentsID
+) JBF
+OUTER APPLY (
+    SELECT I.ItemCode,
+           MAX(CASE WHEN D.FieldName = 'Quality'    THEN NULLIF(D.FieldValue, '') END) AS Quality,
+           MAX(CASE WHEN D.FieldName = 'GSM'        THEN NULLIF(D.FieldValue, '') END) AS GSM,
+           MAX(CASE WHEN D.FieldName = 'Manufecturer' THEN NULLIF(D.FieldValue, '') END) AS Mill,
+           MAX(CASE WHEN D.FieldName = 'Finish'     THEN NULLIF(D.FieldValue, '') END) AS Finish,
+           MAX(CASE WHEN D.FieldName = 'SizeW'      THEN NULLIF(D.FieldValue, '') END) AS SizeW,
+           MAX(CASE WHEN D.FieldName = 'SizeL'      THEN NULLIF(D.FieldValue, '') END) AS SizeL
+    FROM dbo.ItemMaster I
+    INNER JOIN dbo.ItemMasterDetails D ON D.ItemID = I.ItemID AND D.CompanyID = I.CompanyID
+    WHERE I.ItemID = B.PaperID AND I.CompanyID = B.CompanyID AND ISNULL(I.IsDeletedTransaction, 0) <> 1
+    GROUP BY I.ItemCode
+) IM
+WHERE A.JobBookingNo = @JobNumber
+  AND A.CompanyID = @CompanyID
+  AND ISNULL(A.IsDeletedTransaction, 0) = 0
+ORDER BY B.SequenceNo, B.JobBookingJobCardContentsID;
+`;
+
 /** Sales person filter: LedgerName, LedgerID for Designation = 'Sales Executive' */
 export const SalesPersonsFilterQuery = `
 SELECT LedgerName, LedgerID

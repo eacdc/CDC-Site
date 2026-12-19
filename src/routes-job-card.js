@@ -6,6 +6,7 @@ import { Router } from 'express';
 import { getPool } from './db.js';
 import sql from 'mssql';
 import {
+  JobCardMainDetailsQuery,
   ItemDetailsQuery,
   OperationDetailsQuery,
   AllocateMaterialDetailsQuery,
@@ -729,15 +730,22 @@ router.get('/job-card/search', async (req, res) => {
     const filteredRows = normalizedJobStatus
       ? rows.filter((r) => matchesJobStatusFilter(r.status, normalizedJobStatus))
       : rows;
-    return res.json({ results: filteredRows });
+    // truncated: the query's TOP 1000 was reached, so there may be more matching jobs
+    return res.json({ results: filteredRows, truncated: rawRows.length >= 1000 });
   } catch (e) {
     console.error('[job-card] search failed:', e);
     return res.status(500).json({ error: e.message || 'Search failed' });
   }
 });
 
+/** GET /api/job-card?jobNumber=&type=packaging|commercial&database=KOL&report=1
+ *  report=1 is for the detailed report, which loads many jobs at a time:
+ *  - reads the main details with JobCardMainDetailsQuery instead of ProductionWorkOrderPrint,
+ *    which cannot run twice at the same time (see the query's comment);
+ *  - leaves out the slow search query that only fills GPN / delivered qty in deliveryDetails. */
 router.get('/job-card', async (req, res) => {
-  const { jobNumber, type, database } = req.query || {};
+  const { jobNumber, type, database, report } = req.query || {};
+  const forReport = str(report) === '1';
   const jobNo = str(jobNumber);
   const cardType = (str(type) || '').toLowerCase();
   const db = (str(database) || 'KOL').toUpperCase();
@@ -752,7 +760,10 @@ router.get('/job-card', async (req, res) => {
       let request = pool.request();
       request.input('JobNumber', sql.NVarChar(100), jobNo);
       console.log('########[PENDING] jobNo:', jobNo);
-      const procResult = await request.query("EXEC dbo.ProductionWorkOrderPrint 1, @JobNumber, '2'");
+      request.input('CompanyID', sql.Int, parseInt(COMPANY_ID, 10));
+      const procResult = await request.query(
+        forReport ? JobCardMainDetailsQuery : "EXEC dbo.ProductionWorkOrderPrint 1, @JobNumber, '2'"
+      );
       const row = (procResult.recordset && procResult.recordset[0]) || null;
       if (!row) return res.status(404).json({ error: 'Job not found' });
       // console.log("####",row);
@@ -954,7 +965,7 @@ router.get('/job-card', async (req, res) => {
         deliveryDate: formatIndianDateTime(pickCol(row, 'DeliveryDate', 'deliverydate')) || '-'
       };
       const jbIdInt = jobBookingId ? parseInt(String(jobBookingId).replace(/,.*/, ''), 10) : null;
-      try {
+      if (!forReport) try {
         request = pool.request();
         request.input('JobBookingNo', sql.NVarChar(50), jobNo);
         request.input('ClientName', sql.NVarChar(200), null);
