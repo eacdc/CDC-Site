@@ -301,7 +301,10 @@ export async function billPdf(user, billId) {
 		}
 	}));
 	const { buildBillPdf } = await import('./bill-pdf.js');
-	const pdf = await buildBillPdf(presentBill(b.toObject(), { full: true }), files);
+	const poNos = [...new Set(b.lines.map((l) => l.map?.poNo).filter(Boolean))];
+	const pos = poNos.length ? await PurchaseOrder.find({ poNo: { $in: poNos } }, { poNo: 1, date: 1 }).lean() : [];
+	const poDates = Object.fromEntries(pos.map((p) => [p.poNo, p.date]));
+	const pdf = await buildBillPdf(presentBill(b.toObject(), { full: true }), files, poDates);
 	const safe = (s) => String(s || '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
 	return { pdf, filename: [b.billId, safe(b.supplier?.name).slice(0, 40), safe(b.billNo)].filter(Boolean).join('_') + '.pdf' };
 }
