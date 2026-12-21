@@ -33,7 +33,7 @@ import { audit } from '../audit.js';
 import { requireRole } from '../auth.js';
 import { estimate, normaliseWoodSize } from '../estimate.js';
 import { orderCode, todayIST, foilWorkCode, foilWorkEstimate, financialYear } from '../initialise/parse.js';
-import { TOOL_TYPES, TOOL_LABELS, PACKAGING_TYPES, SQ_INCH_TYPES, REPEAT_TYPES, dropOffsFor } from '../config.js';
+import { TOOL_TYPES, TOOL_LABELS, PACKAGING_TYPES, SQ_INCH_TYPES, REPEAT_TYPES, FORMULA_SQ_INCH, dropOffsFor } from '../config.js';
 import { syncOrder, toolById, toolIdsOf, moreToolsFor } from '../fms.js';
 import { rateCardFor } from './core.js';
 import { nextRepeatNo, orderStatus, deleteBlock, openBillOf } from './orders.js';
@@ -115,6 +115,8 @@ export function cleanSpec(toolType, spec) {
 		out[k] = v === undefined ? null : v;
 	}
 	if (out.wood_size) out.wood_size = normaliseWoodSize(out.wood_size);
+	// a cutting die has an area only when its vendor charges by the square inch
+	if (toolType === 'die' && spec.sq_inch !== undefined && spec.sq_inch !== null && spec.sq_inch !== '') out.sq_inch = num(spec.sq_inch, 'Area');
 	if (toolType === 'foil_work') {
 		if (!(out.quantity > 0)) throw new ApiError(422, 'Quantity: required');
 		if (!(out.rate > 0)) throw new ApiError(422, 'Rate per impression: required');
@@ -172,10 +174,15 @@ export async function buildMeasurementAndEstimate(body, spec, pdf) {
 		};
 	}
 	let est;
-	if (keys.some((k) => figures[k] === null || figures[k] === undefined)) {
+	const card = await rateCardFor(oid(body.vendor_id), body.tool_type, body.order_date);
+	let needed = keys;
+	if (body.tool_type === 'die' && card?.formula === FORMULA_SQ_INCH) { // this vendor charges a cutting die by its area, not its rule
+		figures = { sq_inch: spec.sq_inch ?? null };
+		needed = ['sq_inch'];
+	}
+	if (needed.some((k) => figures[k] === null || figures[k] === undefined)) {
 		est = { lines: [], total: null, available: false, rate_card_id: null, warnings: ['Measurement incomplete, no tentative value.'] };
 	} else {
-		const card = await rateCardFor(oid(body.vendor_id), body.tool_type, body.order_date);
 		est = estimate(card, body.tool_type, figures);
 		est.rate_card_id = card ? card._id : null;
 	}

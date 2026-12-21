@@ -147,6 +147,7 @@ test('email wording, rows and sizes without a server', () => {
 		'PO CDC-FOIL-PO-4-26-27 Foil job work - SO SL00042_26_27 - Client B - Sample Card.pdf');
 	assert.equal(poFilename({ order_code: 'C-DIE-4', tool_type: 'com_die', description: '' }), 'PO C-DIE-4 Commercial die.pdf');
 	assert.ok(poFilename({ order_code: 'DIE-1', tool_type: 'die', product: 'X'.repeat(400) }).length <= 184, 'kept to a sane length');
+	assert.deepEqual(poRows({ ...o, spec: { sq_inch: 200.5 } }, 'V').find(([k]) => k === 'Area'), ['Area', '200.5 sq inch']); // a vendor who charges by area
 	const rows = poRows({ ...o, ups: 4, ups_mixed: true, spec: { pertinax: 'YES' } }, 'V');
 	assert.deepEqual(rows.find((r) => r[0] === 'Ups'), ['Ups', '4 MIXED']);
 	assert.deepEqual(rows.find((r) => r[0] === 'Pertinax'), ['Pertinax', 'YES']);

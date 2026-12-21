@@ -102,6 +102,36 @@ test('the PDF is required; a vendor without a rate card gives no tentative value
 	assert.equal((await c.post('/orders', await dieBody(c, { vendor_id: delta.id }))).status, 422);
 });
 
+test('a cutting die from a vendor who charges by the square inch', async () => {
+	const c = t.client();
+	await c.login();
+	const vid = await vendorId(c, 'Beta Plates'); // supplies emboss blocks only
+	const card = { vendor_id: vid, tool_type: 'die', formula: 'per_sq_inch', valid_from: '2026-11-01', rates: { per_sq_inch: 3, minimum: 90 }, item_aliases: { sq_inch: ['die'] } };
+	assert.equal((await c.post('/rate-cards', card)).status, 200);
+	const v = (await c.get('/vendors')).body.find((x) => x.id === vid);
+	assert.deepEqual([...v.tool_types].sort(), ['die', 'emboss_block']); // the first card ticks the tool type
+	assert.equal(v.formulas.die, 'per_sq_inch');
+	assert.equal(v.formulas.emboss_block, 'plate_extent');
+
+	const body = await dieBody(c, { vendor_id: vid });
+	body.spec.sq_inch = '200.5';
+	let r = await c.post('/orders', body);
+	assert.equal(r.status, 200, r.text);
+	assert.equal(r.body.estimate.total, 601.5);
+	assert.equal(r.body.spec.sq_inch, 200.5);
+	assert.ok(r.body.measurement.used.total_in > 0); // the rule length is still kept
+
+	// below the minimum; without an area there is no value; both by the same form
+	r = await c.put(`/orders/${r.body.id}`, { ...body, spec: { ...body.spec, sq_inch: 10 } });
+	assert.equal(r.body.estimate.total, 90);
+	r = await c.put(`/orders/${r.body.id}`, { ...body, spec: { ...body.spec, sq_inch: '' } });
+	assert.equal(r.body.estimate.available, false);
+	assert.equal('sq_inch' in r.body.spec, false);
+	// back to a vendor who charges by the rule
+	r = await c.put(`/orders/${r.body.id}`, { ...body, vendor_id: await vendorId(c, 'Acme Dies'), spec: { ...body.spec, sq_inch: '' } });
+	assert.ok(r.body.estimate.lines.some((l) => l.code === 'rule'));
+});
+
 test('foil and emboss block orders', async () => {
 	const c = t.client();
 	await c.login();
