@@ -10,7 +10,7 @@ import { sampleFoil } from './samples.js';
 import { vendorId, makeUser } from './order-helpers.js';
 import { dieLine, DIE_BILL, PLATE_BILL, FOIL_BILL, dieOrder, plateOrders, foilOrder } from './sample-bills.js';
 import { reader, noReader, uploadBill, bodyFrom, failed, hasFailed } from './bill-helpers.js';
-import { invoiceSerial, normalise, classify, gstState, proposeMapping, splitPlateLines, reconcileTotals, f } from '../bills/logic.js';
+import { invoiceSerial, normalise, classify, gstState, proposeMapping, splitPlateLines, reconcileTotals, runChecks, f } from '../bills/logic.js';
 import { prompt, SCHEMA, fromReader } from '../bills/extract.js';
 import { TEST_CARD } from './helpers.js';
 import { ObjectId } from 'mongodb';
@@ -107,6 +107,63 @@ test('a plate bill that does not add up is not split', () => {
 	const notes = splitPlateLines(inv, TEST_CARD['Beta Plates']);
 	assert.match(notes[0], /Could not split/);
 	assert.equal(inv.lines.length, 2);
+});
+
+/** The plate bill with its job list and PO numbers printed another way. */
+function plateBill(printed, pos) {
+	const raw = structuredClone(PLATE_BILL);
+	raw.lines[0].description = `Flexo Printing Blocks male 1*20.5*18.5/1*20.5*18.5 CM ${printed}`;
+	raw.po_numbers = pos;
+	const inv = normalise(raw);
+	splitPlateLines(inv, TEST_CARD['Beta Plates']);
+	return inv;
+}
+const plateOrder = (no, more) => ({ _id: `o${no}`, order_code: `EMB-${no}`, tool_type: 'emboss_block', tool_no: no, order_date: '2026-11-20', ...more });
+
+test('a plate bill maps by its job numbers with or without brackets', () => {
+	const byMis = [plateOrder(701, { mis_numbers: ['51234'] }), plateOrder(702, { mis_numbers: ['51268'] })];
+	for (const printed of ['(51234/51268)', 'JOBS 51234/51268 CHNO 55', 'JOB NO: 51234 & 51268', 'JOBS : 51234/68 CHNO 55']) {
+		const inv = plateBill(printed, []);
+		proposeMapping(inv, byMis);
+		assert.deepEqual(inv.lines.map((l) => l.order_id), ['o701', 'o702'], printed);
+	}
+	// a number for each size or none: three jobs for two sizes cannot be told apart
+	const inv = plateBill('JOBS 51234/51268/51299', []);
+	proposeMapping(inv, byMis);
+	assert.deepEqual(inv.lines.map((l) => l.order_id), [null, null]);
+	// a whole shorter number is not a shortened one
+	assert.deepEqual(plateBill('JOBS 10012/9985', []).lines.map((l) => l.job_hint), ['10012', '9985']);
+});
+
+test('a plate bill maps by its PO numbers, unless the job number is another job', () => {
+	for (const [printed, pos] of [['PO NO 701 TO 702', []], ['PO NOS 701/702', []], ['', ['701 TO 702']], ['', ['701', '702']]]) {
+		const inv = plateBill(printed, pos);
+		proposeMapping(inv, [plateOrder(701), plateOrder(702), plateOrder(703)]);
+		assert.deepEqual(inv.lines.map((l) => l.order_id), ['o701', 'o702'], `${printed} ${pos}`);
+	}
+	const inv = plateBill('JOBS 51234/51268 PO NO 701 TO 702', []);
+	proposeMapping(inv, [plateOrder(701, { mis_numbers: ['59999'] }), plateOrder(702, { mis_numbers: ['51268'] })]);
+	assert.deepEqual(inv.lines.map((l) => l.order_id), [null, 'o702']);
+});
+
+test('a range of PO numbers is every number in it, never only the first', () => {
+	const pos = (p) => normalise({ po_numbers: p }).po_numbers;
+	assert.deepEqual(pos(['1201 TO 1203', '1203']), ['1201', '1202', '1203']);
+	assert.deepEqual(pos(['1201 to 03']), ['1201', '1202', '1203']);
+	assert.deepEqual(pos(['1203 TO 1201', '100 TO 900', 'CDC/FOIL-PO/12/26-27']), ['1203 TO 1201', '100 TO 900', 'CDC/FOIL-PO/12/26-27']);
+	const inv = { invoice_date: '2026-11-25', po_numbers: [], lines: [{ description: 'Blocks PO NO 701 TO 703', items: [] }] };
+	proposeMapping(inv, [plateOrder(701), plateOrder(702), plateOrder(703)]);
+	assert.ok(!inv.lines[0].order_id);
+});
+
+test('before a line is mapped, a tool type without a rate card is no problem if the vendor has another card', () => {
+	const inv = plateBill('', []);
+	const card = TEST_CARD['Beta Plates'];
+	const failedCards = (cards, orders = {}) => runChecks(inv, { state: 'Home State' }, cards, orders, [], {}).filter((c) => c.code === 'no_rate_card' && !c.passed).length;
+	assert.equal(failedCards({ emboss_block: card, com_emboss: null }), 0);
+	assert.equal(failedCards({ emboss_block: null, com_emboss: null }), 2);
+	inv.lines[0].order_id = 'x'; // once mapped, the order's own type needs its card
+	assert.equal(failedCards({ com_emboss: null }, { x: { ...plateOrder(1), tool_type: 'com_emboss' } }), 1);
 });
 
 test('the reading instructions name the buyer from Settings, never a built-in company', () => {

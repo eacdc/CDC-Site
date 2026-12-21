@@ -71,6 +71,18 @@ export function parseDate(v) {
 	return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s ? s : null;
 }
 
+/** '62' after '1261' is 1262: bills shorten the numbers that follow the first. */
+const complete = (first, short) => (short.length < first.length ? first.slice(0, first.length - short.length) + short : short);
+
+/** '1201 TO 1203' in a text -> every number of the range. Anything that is not a short upward range is left as it is. */
+function expandRanges(text, sep) {
+	return text.replace(/(?<![\d./*-])(\d{3,6})\s*TO\s*(\d{2,6})(?![\d.*])/gi, (all, a, b) => {
+		const [from, to] = [Number(a), Number(complete(a, b))];
+		if (to <= from || to - from > 30) return all;
+		return Array.from({ length: to - from + 1 }, (_, i) => String(from + i)).join(sep);
+	});
+}
+
 /** What the reader returned (or the coordinator typed) -> the invoice fields stored on the document. */
 export function normalise(raw) {
 	const lines = (raw.lines || []).map((ln) => {
@@ -96,7 +108,7 @@ export function normalise(raw) {
 		vendor_state_on_bill: raw.vendor_state ?? null,
 		invoice_no: String(raw.invoice_no || '').trim() || null,
 		invoice_date: parseDate(raw.invoice_date),
-		po_numbers: (raw.po_numbers || []).map((p) => String(p).trim()).filter(Boolean),
+		po_numbers: [...new Set((raw.po_numbers || []).flatMap((p) => expandRanges(String(p).trim(), '\n').split('\n')))].filter(Boolean),
 		lines,
 		header_charges: (raw.header_charges || []).map((hc) => ({ label: String(hc.label || '').trim(), amount: r2(f(hc.amount)) })),
 		taxable_value: r2(f(raw.taxable_value)),
@@ -165,6 +177,28 @@ export function cardRate(card, code) {
 
 const SIZE_RX = /(\d+)\s*\*\s*(\d+(?:\.\d+)?)\s*\*\s*(\d+(?:\.\d+)?)/g;
 const PAREN_JOBS_RX = /\(\s*(\d{3,5}(?:-\d)?(?:\s*[/,&]\s*\d{3,5}(?:-\d)?)*)\s*\)/;
+/** The same list without brackets: 'JOBS 1234/5678', 'JOB NO: 1234 & 5678', 'JOBS 1234/35'. */
+const NAMED_JOBS_RX = /\bJOBS?\b\s*(?:NOS?\b)?[\s.:-]*(\d{3,5}(?:-\d)?(?![\d.*])(?:\s*[/,&]\s*\d{2,5}(?:-\d)?(?![\d.*]))*)/i;
+
+/** The job numbers printed on a plate bill, one per plate size, in the order printed. */
+function plateJobs(text, count) {
+	const paren = PAREN_JOBS_RX.exec(text);
+	if (paren) return paren[1].split(/\s*[/,&]\s*/);
+	const named = NAMED_JOBS_RX.exec(expandRanges(text, '/'));
+	if (!named) return [];
+	const jobs = named[1].split(/\s*[/,&]\s*/);
+	// they go to the sizes by position, so only when there is one for each
+	return jobs.length === count ? jobs.map((j) => (j.length === 2 ? complete(jobs[0].split('-')[0], j) : j)) : [];
+}
+
+/** The PO numbers printed on a plate bill, when there is one for each plate size. */
+function platePos(text, inv, count) {
+	for (const list of [hints(text).pos.map(stripZeros), (inv.po_numbers || []).map(poNumber)]) {
+		const pos = [...new Set(list)];
+		if (pos.length === count) return pos;
+	}
+	return [];
+}
 
 /**
  * Some plate makers price the male and female plates as two lines totalled
@@ -178,8 +212,8 @@ export function splitPlateLines(inv, card) {
 	const text = inv.lines.map((ln) => ln.description).join(' ');
 	const sizes = [...text.matchAll(SIZE_RX)].map((m) => [Number(m[1]), Number(m[2]), Number(m[3])]);
 	if (!sizes.length) return [];
-	const jobsM = PAREN_JOBS_RX.exec(text);
-	const jobs = jobsM ? jobsM[1].split(/\s*[/,&]\s*/) : [];
+	const jobs = plateJobs(text, sizes.length);
+	const pos = platePos(text, inv, sizes.length);
 	const rates = {};
 	for (const ln of inv.lines) {
 		for (const it of ln.items) {
@@ -200,7 +234,7 @@ export function splitPlateLines(inv, card) {
 				{ label: 'Female plate', qty: area, unit: 'sq cm', rate: rates.female, amount: money(area * rates.female), size_cm: [w, hgt] },
 			],
 			line_total: money(area * (rates.male + rates.female)),
-			order_id: null, needs_pick: false, options: [], split_from: text.slice(0, 300), job_hint: job,
+			order_id: null, needs_pick: false, options: [], split_from: text.slice(0, 300), job_hint: job, po_hint: pos[i] ?? null,
 		};
 	});
 	const splitTotal = newLines.reduce((s, x) => s + x.line_total, 0);
@@ -224,7 +258,7 @@ function hints(desc) {
 	return {
 		codes: new Set(up.match(CODE_RX) || []),
 		dies: new Set([...up.matchAll(/\bDIE[\s_-]*(?:NO[\s.:-]*)?(\d{1,5})(?!\d)/g)].map((m) => Number(m[1]))),
-		pos: [...noYears.matchAll(/PO\s*(?:NO)?[\s.:/-]*([\d][\d\s/&,]*)/g)].flatMap((m) => m[1].split(/[\s/&,]+/).filter(Boolean)),
+		pos: [...expandRanges(noYears, '/').matchAll(/PO\s*(?:NOS?)?[\s.:/-]*([\d][\d\s/&,]*)/g)].flatMap((m) => m[1].split(/[\s/&,]+/).filter(Boolean)),
 		jobs: new Set([
 			...[...up.matchAll(/(?<![\d.])(\d{4})(?:-\d)?(?![\d.])/g)].map((m) => m[1]),
 			// commercial: 'J07646', 'JOB NO-7646'
@@ -255,6 +289,13 @@ const poNumber = (p) => String(parseFoilPo(p)?.no ?? p.replace(/^0+/, ''));
 const stripZeros = (p) => p.replace(/^0+/, '');
 const intersects = (a, b) => [...a].some((x) => b.has(x));
 
+/** A line's own PO number names this order, and the job number printed with it (if any) is not another job's. */
+function samePo(ln, hh, o) {
+	if (!ln.po_hint || String(o.tool_no) !== ln.po_hint) return false;
+	const own = new Set([...jobBase(o), ...(o.mis_numbers || []).map(String)]);
+	return !ln.job_hint || !own.size || intersects(own, new Set([...hh.jobs, ...hh.mis]));
+}
+
 /** Fill each line's order_id / options. Never chooses silently between several orders of one number. */
 export function proposeMapping(inv, candidates) {
 	const headerPos = new Set((inv.po_numbers || []).map(poNumber));
@@ -273,6 +314,7 @@ export function proposeMapping(inv, candidates) {
 			candidates.filter((o) => intersects(hh.jobs, jobBase(o))),
 			candidates.filter((o) => intersects(hh.mis, new Set(o.mis_numbers || []))),
 			candidates.filter((o) => inv.lines.length === 1 && headerPos.size === 1 && headerPos.has(String(o.tool_no))),
+			candidates.filter((o) => samePo(ln, hh, o)),
 		];
 		let found = [];
 		let tier = -1;
@@ -354,7 +396,13 @@ export function runChecks(inv, vendor, cards, orders, otherInvoices, settings) {
 
 	// no_rate_card (per tool type on the bill)
 	let types = [...new Set(inv.lines.map((ln) => orderOf(ln)?.tool_type).filter(Boolean))].sort();
-	if (!types.length) types = Object.keys(cards).sort();
+	if (!types.length) {
+		// no line is mapped yet: the vendor's other tool types are not this bill's
+		// problem, so only a vendor with no card at all is stopped here
+		const all = Object.keys(cards).sort();
+		const withCard = all.filter((t) => cards[t]);
+		types = withCard.length ? withCard : all;
+	}
 	for (const t of types.filter((x) => !NO_RATE_CARD_TYPES.has(x))) {
 		const ok = cards[t] !== null && cards[t] !== undefined;
 		checks.push(check('no_rate_card', ok, ok ? '' : `No rate card for ${t.replace(/_/g, ' ')} from this vendor on ${invDate}. An admin must post one before this bill can be processed.`));

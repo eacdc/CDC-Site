@@ -102,7 +102,8 @@ Rules:
 - vendor_* is the supplier (the seller), never the buyer. vendor_state is the supplier's state.
 - invoice_date as YYYY-MM-DD. Dates on these bills are day first (23-11-26 is 23 November 2026).
 - po_numbers: every PO or order number quoted anywhere on the bill, one entry per number
-  ("PO No:- 101 & 102" gives "101" and "102"; "PO NO 1201/1202" gives "1201" and "1202"; a PO number with
+  ("PO No:- 101 & 102" gives "101" and "102"; "PO NO 1201/1202" gives "1201" and "1202"; a range such as
+  "PO NO 1201 TO 1205" is copied whole as one entry, "1201 TO 1205"; a PO number with
   a year such as "CDC/FOIL-PO/12/26-27" is copied whole).
 - lines: one entry per numbered line of goods. description is the full description text of that line,
   including any extra text printed under it (sizes, job codes, CHNO, PO NO). items are the priced parts:
