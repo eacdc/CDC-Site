@@ -18,6 +18,7 @@ import { storePacket, PASSED, packetName } from '../packet.js';
 import { upload, rateCardFor } from './core.js';
 import { qbool } from './orders.js';
 import { parse, z, isoDate } from '../validate.js';
+import { jobCodesOf } from '../erp.js';
 import { syncOrder } from '../fms.js';
 import { kick, setWorker, queuePositions } from '../bills/queue.js';
 
@@ -27,7 +28,7 @@ const OPEN = ['draft', 'held'];
 const SCAN_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
 export const ORDER_FIELDS = Object.fromEntries([
 	'order_code', 'tool_type', 'tool_no', 'repeat_no', 'order_date', 'description', 'job_code', 'mis_numbers', 'estimate', 'billing_status',
-	'invoice_id', 'vendor_id', 'cancelled', 'received', 'received_date', 'legacy',
+	'invoice_id', 'vendor_id', 'cancelled', 'received', 'received_date', 'legacy', 'more_job_codes', 'client', 'product',
 ].map((k) => [k, 1]));
 
 const failedChecks = (inv) => (inv.checks || []).filter((c) => !c.passed);
@@ -75,6 +76,9 @@ function orderBrief(o) {
 		id: String(o._id), order_code: o.order_code, tool_type: o.tool_type, tool_no: o.tool_no ?? null, repeat_no: o.repeat_no || 0,
 		order_date: o.order_date ?? null, description: o.description ?? null, tentative: est.available ? est.total ?? null : null,
 		billing_status: o.billing_status ?? null, cancelled: o.cancelled || false,
+		// what tells one order from another in the list a bill line is mapped from
+		jobs: jobCodesOf(o), mis: (o.mis_numbers || []).map(String), client: o.client || null, product: o.product || null,
+		size_cm: est.size_cm ?? null,
 	};
 }
 

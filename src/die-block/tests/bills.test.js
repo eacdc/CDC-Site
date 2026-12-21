@@ -216,6 +216,11 @@ describe('bills through the API', () => {
 		await c.login();
 		const [o701, o702] = await plateOrders(c);
 		let v = await uploadBill(c, 'Beta Plates', PLATE_BILL);
+		// the list a line is mapped from tells the orders apart: job, name and the billed plate size
+		const brief = v.orders[v.lines[0].order_id];
+		assert.deepEqual(brief.jobs, ['1234-1']);
+		assert.match(brief.description, /SAMPLE_EMBOSS/);
+		assert.deepEqual([brief.size_cm.w, brief.size_cm.h], v.lines[0].items[0].size_cm);
 		assert.deepEqual(v.lines.map((ln) => [ln.line_total, ln.order_id]), [[1137.75, o701.id], [1137.75, o702.id]]);
 		assert.match(v.notes[0], /Split into 2 lines/);
 		v = (await c.post(`/invoices/${v.id}/confirm`, bodyFrom(v))).body;
