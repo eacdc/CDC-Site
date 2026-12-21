@@ -67,11 +67,14 @@ function wrap(text, font, size, width) {
 	return out;
 }
 
-/** Where a line went, as lines of [text, bold?]. */
-function wentTo(l) {
+/** Where a line went, as lines of [text, bold?]. `poDates`: PO no. → its date (YYYY-MM-DD). */
+export function wentTo(l, poDates = {}) {
 	const m = l.map || {};
 	const out = [];
-	if (m.kind === 'po') out.push([`${m.poNo} line ${m.poLine}`, true]);
+	if (m.kind === 'po') {
+		out.push([`${m.poNo} line ${m.poLine}`, true]);
+		if (day(poDates[m.poNo])) out.push([`PO date: ${day(poDates[m.poNo])}`, false]);
+	}
 	if (m.assetId === 'GENERAL') out.push([m.machineName || 'General', m.kind === 'machine']);
 	else if (m.assetId) out.push([`${m.assetId} ${m.machineName || ''}`.trim(), m.kind === 'machine']);
 	else if (m.kind === 'po') out.push(['for stock', false]);
@@ -80,7 +83,7 @@ function wentTo(l) {
 }
 
 /** The mapping page(s). `b`: the bill as presentBill({ full: true }) gives it. */
-function drawSummary(doc, fonts, b, filePages) {
+function drawSummary(doc, fonts, b, filePages, poDates) {
 	const { reg, bold } = fonts;
 	let page = null;
 	let y = 0;
@@ -129,7 +132,7 @@ function drawSummary(doc, fonts, b, filePages) {
 	drawHead();
 	for (const l of b.lines || []) {
 		const desc = wrap(l.description, reg, 8.5, COLS[1] - 3);
-		const went = wentTo(l).flatMap(([t, isBold]) => wrap(t, isBold ? bold : reg, 7.5, COLS[6] - 3).map((x) => [x, isBold]));
+		const went = wentTo(l, poDates).flatMap(([t, isBold]) => wrap(t, isBold ? bold : reg, 7.5, COLS[6] - 3).map((x) => [x, isBold]));
 		const h = Math.max(desc.length * 3.8, went.length * 3.5, 3.8) + 3.4;
 		if (y - h < BOTTOM + 8) { newPage(); drawHead(); }
 		const top = y - 4.6;
@@ -178,9 +181,9 @@ function notePage(doc, font, message) {
 
 /**
  * The bill as one PDF. `bill`: presentBill({ full: true }); `files`:
- * [{ name, type, buffer }] in the order uploaded.
+ * [{ name, type, buffer }] in the order uploaded; `poDates`: PO no. → date.
  */
-export async function buildBillPdf(bill, files = []) {
+export async function buildBillPdf(bill, files = [], poDates = {}) {
 	const doc = await PDFDocument.create();
 	doc.setTitle(`Bill ${bill.billId}${bill.billNo ? ` (${bill.billNo})` : ''}`);
 	doc.setCreator('CDC Maintenance');
@@ -203,7 +206,7 @@ export async function buildBillPdf(bill, files = []) {
 			parts.push({ kind: 'note', message: `${f.name || 'A file'} of this bill could not be put into the PDF. Open it from the bill page in CDC Maintenance.`, count: 1 });
 		}
 	}
-	drawSummary(doc, fonts, bill, parts.reduce((n, p) => n + p.count, 0));
+	drawSummary(doc, fonts, bill, parts.reduce((n, p) => n + p.count, 0), poDates);
 
 	for (const part of parts) {
 		if (part.kind === 'pdf') {

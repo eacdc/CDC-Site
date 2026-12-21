@@ -740,6 +740,15 @@ test('bill PDF: the mapping page, then each photo on its own page; a bad file ge
 	assert.ok(p2.getWidth() > p2.getHeight(), 'a wide photo on a landscape page');
 });
 
+test('bill PDF: the PO date is under the PO number', async () => {
+	const { wentTo } = await import('./services/bill-pdf.js');
+	const l = { map: { kind: 'po', poNo: 'PO/CDC-K/355/26-27', poLine: 1, assetId: 'GENERAL', machineName: 'General (not for one machine)' } };
+	assert.deepEqual(wentTo(l, { 'PO/CDC-K/355/26-27': '2026-12-09' }), [['PO/CDC-K/355/26-27 line 1', true], ['PO date: 9 Dec 2026', false], ['General (not for one machine)', false]]);
+	// PO not found: no date line
+	assert.equal(wentTo(l).length, 2);
+	assert.deepEqual(wentTo({ map: null }), [['not mapped', false]]);
+});
+
 import { poBody, billSaveBody } from './schemas.js';
 
 test('a PO or bill line can be for General instead of a machine', () => {
