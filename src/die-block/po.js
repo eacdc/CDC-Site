@@ -102,6 +102,7 @@ export function poRows(o, vendorName) {
 		const ups = o.ups ? `${o.ups}${o.ups_mixed ? ' MIXED' : ''}` : o.ups_text || '';
 		rows.push(['Machine', spec.machine || ''], ['BOARD GSM', spec.board || ''], ['Emboss', spec.emboss || ''], ['Wood Size', spec.wood_size || ''], ['Ups', ups]);
 		for (const [label, key] of [['Pertinax', 'pertinax'], ['Nick', 'nick']]) if (spec[key]) rows.push([label, spec[key]]);
+		if (spec.sq_inch) rows.push(['Area', `${fmt(spec.sq_inch)} sq inch`]);
 	} else {
 		rows.push([t === 'emboss_block' ? 'Plate Size (male and female)' : 'Block Size', agreedSize(o) || '']);
 		if (t === 'foil_block') rows.push(['Pieces', String(spec.pieces || '')], ['Thickness', spec.thickness || ''], ['Metal', spec.metal || '']);

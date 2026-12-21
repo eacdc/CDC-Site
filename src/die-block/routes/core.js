@@ -101,13 +101,17 @@ const vendorBody = z.object({
 });
 
 router.get('/vendors', h(async (req, res) => {
+	// formulas: how each tool type of the vendor is priced now, e.g. a cutting die by its rule or by the square inch
 	const cards = new Map();
-	for (const rc of await db().collection('rate_cards').find({ valid_to: null }, { projection: { vendor_id: 1, tool_type: 1 } }).toArray()) {
+	for (const rc of await db().collection('rate_cards').find({ valid_to: null }, { projection: { vendor_id: 1, tool_type: 1, formula: 1 } }).toArray()) {
 		const k = String(rc.vendor_id);
-		cards.set(k, [...(cards.get(k) || []), rc.tool_type]);
+		cards.set(k, { ...cards.get(k), [rc.tool_type]: rc.formula });
 	}
 	const vendors = await db().collection('vendors').find().sort({ name: 1 }).toArray();
-	res.json(vendors.map((v) => ({ ...jsonable(v), rate_cards: cards.get(String(v._id)) || [] })));
+	res.json(vendors.map((v) => {
+		const formulas = cards.get(String(v._id)) || {};
+		return { ...jsonable(v), rate_cards: Object.keys(formulas), formulas };
+	}));
 }));
 
 router.post('/vendors', admin, h(async (req, res) => {
@@ -189,7 +193,8 @@ router.post('/rate-cards', admin, h(async (req, res) => {
 	if (!TOOL_TYPES.includes(body.tool_type)) throw new ApiError(422, 'Unknown tool type');
 	if (!FORMULAS.includes(body.formula)) throw new ApiError(422, 'Unknown formula');
 	const vid = oid(body.vendor_id, 'Vendor not found');
-	if (!(await db().collection('vendors').findOne({ _id: vid }))) throw new ApiError(404, 'Vendor not found');
+	const vendor = await db().collection('vendors').findOne({ _id: vid });
+	if (!vendor) throw new ApiError(404, 'Vendor not found');
 	const cards = db().collection('rate_cards');
 	const current = await cards.findOne({ vendor_id: vid, tool_type: body.tool_type, valid_to: null });
 	if (current) {
@@ -199,6 +204,11 @@ router.post('/rate-cards', admin, h(async (req, res) => {
 	const doc = { ...body, tolerance_pct: body.tolerance_pct ?? null, vendor_id: vid, valid_to: null, created_at: utcnow(), created_by: req.user._id };
 	doc._id = (await cards.insertOne(doc)).insertedId;
 	await audit(req.user, 'rate_card', doc._id, 'create', current, doc);
+	// a first card for a tool type means the vendor supplies it: offer the vendor on that order form
+	if (!current && !(vendor.tool_types || []).includes(body.tool_type)) {
+		await db().collection('vendors').updateOne({ _id: vid }, { $addToSet: { tool_types: body.tool_type } });
+		await audit(req.user, 'vendor', vid, 'update', vendor, { ...vendor, tool_types: [...(vendor.tool_types || []), body.tool_type] });
+	}
 	res.json(jsonable(doc));
 }));
 
