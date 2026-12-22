@@ -39,7 +39,7 @@ import { rateCardFor } from './core.js';
 import { nextRepeatNo, orderStatus, deleteBlock, openBillOf } from './orders.js';
 import { generatePo, poChanged } from '../po.js';
 import { parse, z, isoDate } from '../validate.js';
-import { linkAndStore, jobCodesOf, parseJobCode } from '../erp.js';
+import { linkAndStore, jobCodesOf, parseJobCode, expandJobRange } from '../erp.js';
 
 const router = Router();
 const prepress = requireRole('prepress');
@@ -219,7 +219,8 @@ export function dropOffOf(plant, value, { keepNull = false } = {}) {
 
 /**
  * The job numbers of the box: job_code holds the first and more_job_codes the
- * rest, each once (a comma-separated job_code is split). current: the order
+ * rest, each once (a comma-separated job_code is split, a range such as
+ * '1201-1204' becomes each number). current: the order
  * being edited, whose other jobs stay when more_job_codes is left out.
  */
 function splitJobs(body, current = null) {
@@ -227,8 +228,11 @@ function splitJobs(body, current = null) {
 	const all = [];
 	for (const x of [body.job_code, ...more]) {
 		for (const part of String(x ?? '').split(',')) {
-			const p = part.trim();
-			if (p && !all.some((y) => y.toUpperCase() === p.toUpperCase())) all.push(p);
+			const range = expandJobRange(part.trim());
+			for (const p of range) {
+				// a range leaves out the jobs already there, however they are written (1201-1)
+				if (p && !all.some((y) => y.toUpperCase() === p.toUpperCase() || (range.length > 1 && String(parseJobCode(y)?.no) === p))) all.push(p);
+			}
 		}
 	}
 	body.job_code = all[0] ?? null;

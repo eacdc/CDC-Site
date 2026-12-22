@@ -219,6 +219,38 @@ test('one-time: every positive film vendor gets negative film and copies of its 
 	assert.equal(await d.collection('rate_cards').countDocuments({ vendor_id: film, tool_type: 'neg_film' }), 1);
 });
 
+test('one PO for a range of jobs whose ERP numbers are written J01234/26-27', async () => {
+	const anon = t.client();
+	const ids = {};
+	for (const n of ['9201', '9202', '9203', '9204']) {
+		const r = await setTool(anon, 'die', 'required', { fms_id: n, job: { job_no: `J0${n}/26-27`, client: 'Sample Client', job_name: `SAMPLE CARTON ${n}`, segment: 'Packaging' } });
+		assert.equal(r.status, 200, r.text);
+		ids[n] = r.body.tool.id;
+	}
+	const more = [ids['9202'], ids['9203'], ids['9204']];
+	const c = t.client();
+	await c.login();
+	let r = await c.get(`/fms-tools/match?tool_type=die&plant=kolkata&date=2026-11-26&jobs=${encodeURIComponent('9202-1,J09203/26-27,9204')}`);
+	assert.deepEqual(r.body.map((x) => x.tools.map((y) => y.id)), more.map((id) => [id]));
+
+	writes.length = 0;
+	r = await c.post('/orders', await dieBody(c, { fms_tool_id: ids['9201'], job_code: '9201-1', more_job_codes: ['9201-9204'] }));
+	assert.equal(r.status, 200, r.text);
+	const o = r.body;
+	assert.deepEqual([o.job_code, o.more_job_codes], ['9201-1', ['9202', '9203', '9204']], 'the range leaves out the job already there');
+	assert.deepEqual(o.fms_more_tool_ids, more);
+	assert.deepEqual(writes.map((w) => [w.id, w.status]).sort(), Object.keys(ids).map((n) => [n, 'Ordered']));
+
+	// a PO saved while only its Create PO job was found: opening and saving it again links the others
+	await t.db.collection('orders').updateOne({ order_code: o.order_code }, { $set: { fms_more_tool_ids: [], job_code: '9201-9204', more_job_codes: [] } });
+	await t.db.collection('fms_sync').updateMany({ _id: { $in: ['9202', '9203', '9204'].map((n) => `KOL_SQL:${n}`) } }, { $set: { die: 'Required' } });
+	writes.length = 0;
+	r = await c.put(`/orders/${o.id}`, { ...(await dieBody(c)), job_code: '9201-9204', more_job_codes: [], main_pdf: o.files.main_pdf, tool_no: o.tool_no });
+	assert.equal(r.status, 200, r.text);
+	assert.deepEqual(r.body.fms_more_tool_ids, more);
+	assert.deepEqual(writes.map((w) => [w.id, w.status]).sort(), [['9202', 'Ordered'], ['9203', 'Ordered'], ['9204', 'Ordered']]);
+});
+
 test('one PO for several jobs: the FMS jobs of its job numbers are Ordered, Received and back to Required with the PO', async () => {
 	const anon = t.client();
 	const job = (fms_id, tool_type, status, over = {}) => setTool(anon, tool_type, status, {

@@ -277,7 +277,7 @@ function jobBase(o) {
 		if (m) out.add(m[1]);
 	}
 	for (const c of codes) {
-		const j = /^\s*(?:J0*|JOB\s*NO[\s.:-]*J?0*)?(\d{3,5})(?:_\d{2}_\d{2})?\s*$/i.exec(c);
+		const j = /^\s*(?:J0*|JOB\s*NO[\s.:-]*J?0*)?(\d{3,5})(?:[_/]\d{2}[_-]\d{2})?\s*$/i.exec(c);
 		if (j) out.add(j[1]);
 	}
 	return out;
