@@ -156,7 +156,7 @@ export async function matchJobs({ toolType, plant, date, codes, order = null }) 
 	const nos = [...new Set(parsed.filter((x) => x.p).map((x) => x.p.no))];
 	if (!toolType || !nos.length) return codes.map((code) => ({ code, tools: [] }));
 	const mine = order ? toolIdsOf(order) : [];
-	const rx = new RegExp(`^\\s*J?0*(${nos.map((n) => escapeRx(n)).join('|')})(_\\d{2}_\\d{2})?\\s*$`, 'i');
+	const rx = new RegExp(`^\\s*J?0*(${nos.map((n) => escapeRx(n)).join('|')})([_/]\\d{2}[_-]\\d{2})?\\s*$`, 'i');
 	const tools = (await db().collection('fms_tools')
 		.find({ tool_type: toolType, job_no: rx, $or: [{ status: 'required' }, { _id: { $in: mine } }] }).toArray())
 		.filter((t) => mine.some((id) => String(id) === String(t._id)) || !plant || samePlant(t.plant, plant));

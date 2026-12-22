@@ -4,7 +4,7 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { startPortal, fakeErp } from './helpers.js';
 import { dieBody, makeUser } from './order-helpers.js';
-import { fyearOf, parseJobCode, misNumbersOf, matchOrder, clearClientCache } from '../erp.js';
+import { fyearOf, parseJobCode, expandJobRange, misNumbersOf, matchOrder, clearClientCache } from '../erp.js';
 
 let t;
 before(async () => { t = await startPortal(); });
@@ -28,7 +28,12 @@ test('financial years, job codes and MIS numbers written in the description', ()
 	assert.equal(fyearOf('2026-03-31'), '2025-2026');
 	assert.deepEqual(parseJobCode('1234-1'), { no: 1234, content: 1 });
 	assert.deepEqual(parseJobCode('J01234'), { no: 1234, content: null });
+	// the ERP writes its job card numbers in two styles
+	for (const x of ['J01234_26_27', 'J01234/26-27', ' j01234/26-27 ']) assert.deepEqual(parseJobCode(x), { no: 1234, content: null, fyear: '2026-2027' }, x);
 	assert.equal(parseJobCode('ABC'), null);
+	assert.deepEqual(expandJobRange('1203-1206'), ['1203', '1204', '1205', '1206']);
+	assert.deepEqual(expandJobRange('J01203 to J01204'), ['1203', '1204']);
+	for (const x of ['1234-1', '1203-06', '1206-1203', '1000-9000', 'J01234/26-27', 'J01234_26_27', '']) assert.deepEqual(expandJobRange(x), [x], x);
 	assert.equal(parseJobCode(null), null);
 
 	const mis = (description, mis_numbers = []) => misNumbersOf({ description, mis_numbers }).sort();

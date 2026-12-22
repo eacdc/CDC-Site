@@ -52,14 +52,23 @@ export function previousFyear(fy) {
 
 /**
  * '1234-1' -> { no: 1234, content: 1 }; the ERP's own job card number
- * 'J01234_26_27' -> { no: 1234, content: null, fyear: '2026-2027' }; anything else -> null.
+ * 'J01234_26_27' or 'J01234/26-27' (the ERP writes both) -> { no: 1234, content: null,
+ * fyear: '2026-2027' }; anything else -> null.
  */
 export function parseJobCode(code) {
 	const text = String(code ?? '');
-	const full = /^\s*J0*(\d{1,6})_(\d{2})_(\d{2})\s*$/i.exec(text);
+	const full = /^\s*J?0*(\d{1,6})[_/](\d{2})[_-](\d{2})\s*$/i.exec(text);
 	if (full) return { no: Number(full[1]), content: null, fyear: `20${full[2]}-20${full[3]}` };
 	const m = /^\s*J?0*(\d{1,6})(?:[-_ /](\d{1,2}))?\s*$/i.exec(text);
 	return m ? { no: Number(m[1]), content: m[2] ? Number(m[2]) : null } : null;
+}
+
+/** A typed range of whole job numbers, '1201-1204' or 'J1201 to J1204' -> each number. Anything else ('1234-1') -> itself. */
+export function expandJobRange(code) {
+	const m = /^\s*J?0*(\d{3,6})\s*(?:-|to)\s*J?0*(\d{3,6})\s*$/i.exec(String(code ?? ''));
+	const [from, to] = m ? [Number(m[1]), Number(m[2])] : [0, 0];
+	if (to <= from || to - from > 30) return [code];
+	return Array.from({ length: to - from + 1 }, (_, i) => String(from + i));
 }
 
 /** The job card keys to look a job code up by: its own year, else the order's year and the one before. */
@@ -382,7 +391,7 @@ export async function searchErp({ plant = 'kolkata', field, q, date }) {
 		return out.slice(0, 15);
 	}
 	if (field === 'job') {
-		const full = /^\s*J?0*(\d{1,6})_(\d{2})_(\d{2})\s*$/i.exec(text);
+		const full = /^\s*J?0*(\d{1,6})[_/](\d{2})[_-](\d{2})\s*$/i.exec(text);
 		const m = full || /^\s*J?0*(\d{1,6})/i.exec(text);
 		if (!m || text.length < 3 || !src.searchJobs) return [];
 		const fy = fyearOf(date || new Date().toISOString().slice(0, 10));
