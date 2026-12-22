@@ -4429,7 +4429,8 @@ router.get('/inventory-summary/jobwise-issued', async (req, res) => {
             .input('GsmTolerance', sql.Int, 10)
             .input('ComponentLevel', sql.Bit, 1)
             .input('ItemLevel', sql.Bit, 1)
-            .execute('dbo.rpt_job_issue_register_v10');
+            .input('NetReturns', sql.Bit, 1)
+            .execute('dbo.rpt_job_issue_register_v11');
 
         const pick = (row, ...names) => {
             for (let i = 0; i < names.length; i += 1) {
@@ -4463,6 +4464,8 @@ router.get('/inventory-summary/jobwise-issued', async (req, res) => {
             excessShort: pick(row, 'Excess/(Short)', 'ExcessShort', 'excessShort') ?? 0,
             varPct: pick(row, 'Var %', 'VarPct', 'varPct') ?? 0,
             issuedCost: pick(row, 'Issued Cost', 'IssuedCost', 'issuedCost') ?? 0,
+            cumulativeCost: pick(row, 'Cumulative Cost', 'CumulativeCost', 'cumulativeCost') ?? 0,
+            jobCumulativeCost: pick(row, 'Job Cumulative Cost', 'JobCumulativeCost', 'jobCumulativeCost') ?? 0,
             jobRequiredQty: pick(row, 'Job Required', 'JobRequired', 'jobRequiredQty') ?? 0,
             jobCumulativeIssued: pick(row, 'Job Cumulative Issued', 'JobCumulativeIssued', 'jobCumulativeIssued') ?? 0,
             jobOpeningIssued: pick(row, 'Job Opening Issued', 'JobOpeningIssued', 'jobOpeningIssued') ?? 0
