@@ -4742,8 +4742,58 @@ function mapStockBufferProcedureRows(recordset) {
     });
 }
 
-// Inventory Summary Tool: stock search (dbo.GetItemDetailsWithBufferTotal_Manu)
-// SP: @Quality NVARCHAR(255), @GSM INT, @SizeW FLOAT, @SizeL FLOAT (optional → NULL), @CompanyID INT
+// Inventory Summary Tool: floor stock per warehouse, as text per ItemID ("Tangra 44,000, Panchla 4,000").
+// Netted per batch like the stock procedures, so it adds up to the stock shown. Bins of one warehouse are
+// merged. itemIds omitted = all paper (reels and sheets).
+async function getWarehouseStockTextByItem(pool, companyId, itemIds) {
+    const ids = itemIds ? [...new Set(itemIds.map(Number))].filter((id) => Number.isInteger(id) && id > 0) : null;
+    if (ids && ids.length === 0) return new Map();
+    const itemFilter = ids
+        ? `ITD.ItemID IN (${ids.join(',')})`
+        : 'ITD.ItemID IN (SELECT ItemID FROM ItemMaster WHERE ItemGroupID IN (2, 14))';
+    const result = await pool.request()
+        .input('CompanyID', sql.Int, companyId)
+        .query(`
+            SELECT B.ItemID,
+                   ISNULL(NULLIF(LTRIM(RTRIM(WM.WarehouseName)), ''), 'Warehouse not set') AS WarehouseName,
+                   SUM(B.Qty) AS Qty
+            FROM (
+                SELECT ITD.ItemID, ITD.WarehouseID,
+                       SUM(ISNULL(ITD.ReceiptQuantity, 0) - ISNULL(ITD.IssueQuantity, 0)
+                         - ISNULL(ITD.RejectedQuantity, 0)) AS Qty
+                FROM ItemTransactionDetail ITD
+                JOIN ItemTransactionMain ITM
+                  ON ITM.TransactionID = ITD.TransactionID
+                 AND ITM.CompanyID     = ITD.CompanyID
+                 AND ITM.VoucherID NOT IN (-8, -9, -11)
+                 AND ISNULL(ITM.IsDeletedTransaction, 0) = 0
+                WHERE ITD.CompanyID = @CompanyID
+                  AND ISNULL(ITD.IsDeletedTransaction, 0) = 0
+                  AND (ISNULL(ITD.ReceiptQuantity, 0) > 0 OR ISNULL(ITD.IssueQuantity, 0) > 0)
+                  AND ${itemFilter}
+                GROUP BY ITD.ItemID, ITD.BatchID, ITD.ParentTransactionID, ITD.WarehouseID
+                HAVING SUM(ISNULL(ITD.ReceiptQuantity, 0) - ISNULL(ITD.IssueQuantity, 0)
+                         - ISNULL(ITD.RejectedQuantity, 0)) > 0
+            ) B
+            LEFT JOIN WarehouseMaster WM
+              ON WM.WarehouseID = B.WarehouseID
+             AND WM.CompanyID   = @CompanyID
+            GROUP BY B.ItemID, ISNULL(NULLIF(LTRIM(RTRIM(WM.WarehouseName)), ''), 'Warehouse not set')
+            HAVING SUM(B.Qty) >= 0.01
+            ORDER BY B.ItemID, SUM(B.Qty) DESC;
+        `);
+    const byItem = new Map();
+    (result.recordset || []).forEach((row) => {
+        const key = String(row.ItemID);
+        const qty = Number(row.Qty).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+        const part = `${row.WarehouseName} ${qty}`;
+        byItem.set(key, byItem.has(key) ? `${byItem.get(key)}, ${part}` : part);
+    });
+    return byItem;
+}
+
+// Inventory Summary Tool: stock search (dbo.GetItemDetailsWithBufferTotal_Manu_v5)
+// SP: @Quality NVARCHAR(255), @GSM INT, @SizeW FLOAT, @SizeL FLOAT (optional → NULL = any length), @CompanyID INT
 // Body: { database, quality, gsm, deckle → @SizeW, sizeL? (omit or null = not passed as NULL), companyId? (default 2) }
 router.post('/inventory-summary/stock-search-buffer', async (req, res) => {
     try {
@@ -4790,10 +4840,16 @@ router.post('/inventory-summary/stock-search-buffer', async (req, res) => {
             .input('SizeW', sql.Float, sizeWNum)
             .input('SizeL', sql.Float, sizeLVal)
             .input('CompanyID', sql.Int, companyIdNum)
-            .execute('dbo.GetItemDetailsWithBufferTotal_Manu');
+            .execute('dbo.GetItemDetailsWithBufferTotal_Manu_v5');
 
         const raw = result.recordset || [];
         const records = mapStockBufferProcedureRows(raw);
+        // Rows with a RefNo are open POs: that stock is not in any warehouse yet.
+        const floorIds = raw.filter((row) => !row.RefNo).map((row) => row.ItemID);
+        const warehouseByItem = await getWarehouseStockTextByItem(pool, companyIdNum, floorIds);
+        records.forEach((rec, i) => {
+            rec.warehouse = raw[i].RefNo ? '' : (warehouseByItem.get(String(raw[i].ItemID)) || '');
+        });
         return res.json({ status: true, records, rowCount: records.length });
     } catch (err) {
         console.error('Inventory summary stock-search-buffer error:', err);
@@ -4841,6 +4897,7 @@ const INVENTORY_ALL_TAB_SUMMARY_FIELDS = [
     'PurchaseUnit',
     'PhysicalStockSU',
     'StockUnit',
+    'Warehouse',
     'GSM',
     'ClientRef',
     'TopSalesExecutive',
@@ -4928,7 +4985,11 @@ router.get('/inventory-summary/all-tab-summary', async (req, res) => {
             ORDER BY PhysicalStockInPU DESC;
         `);
 
+        const warehouseByItem = await getWarehouseStockTextByItem(pool, 2);
         const records = mapInventoryAllTabSummaryRows(result.recordset || []);
+        records.forEach((rec) => {
+            rec.Warehouse = warehouseByItem.get(String(rec.ItemID)) || '';
+        });
         return res.json({ status: true, records });
     } catch (err) {
         console.error('Inventory summary all-tab-summary error:', err);
