@@ -12,7 +12,7 @@ import { requireRole } from '../auth.js';
 import { saveFile, loadFile, sendBytes } from '../files.js';
 import { financialYear, todayIST } from '../initialise/parse.js';
 import { extract, ExtractionError } from '../bills/extract.js';
-import { normalise, proposeMapping, reconcileTotals, runChecks, splitPlateLines, BLOCKING } from '../bills/logic.js';
+import { normalise, proposeMapping, reconcileTotals, runChecks, splitPlateLines, namedOrders, sameBills, toolNumbersOf, BLOCKING } from '../bills/logic.js';
 import { pagesInWorker } from '../measure/worker.js';
 import { storePacket, PASSED, packetName } from '../packet.js';
 import { upload, rateCardFor } from './core.js';
@@ -50,6 +50,32 @@ async function candidates(vendorId) {
 	return db().collection('orders')
 		.find({ vendor_id: vendorId, billing_status: 'unbilled', cancelled: { $ne: true } }, { projection: ORDER_FIELDS })
 		.sort({ order_date: 1, tool_no: 1 }).toArray();
+}
+
+/** This vendor's other bills that still count (not the rejected ones). */
+async function otherBills(inv) {
+	return db().collection('invoices')
+		.find({ vendor_id: inv.vendor_id, _id: { $ne: inv._id }, status: { $ne: 'rejected' } }, { projection: { invoice_no: 1, invoice_date: 1, fy: 1, legacy: 1, status: 1 } }).toArray();
+}
+
+/**
+ * Why a line of an open bill has no order: the order it names is billed already,
+ * so it is not offered. -> { line index: [{ order_code, invoice_no, billed_date }] }
+ */
+async function billedOrdersOf(inv) {
+	const open = (inv.lines || []).map((ln, i) => [ln, i]).filter(([ln]) => !ln.order_id);
+	const numbers = [...new Set(open.flatMap(([ln]) => toolNumbersOf(ln)))];
+	if (!numbers.length) return {};
+	const billed = await db().collection('orders')
+		.find({ vendor_id: inv.vendor_id, billing_status: 'billed', tool_no: { $in: numbers }, cancelled: { $ne: true } },
+			{ projection: { order_code: 1, tool_type: 1, tool_no: 1, invoice_no: 1, billed_date: 1 } })
+		.sort({ order_date: -1 }).toArray();
+	const out = {};
+	for (const [ln, i] of open) {
+		const named = namedOrders(ln, billed);
+		if (named.length) out[i] = named.map((o) => ({ order_code: o.order_code, invoice_no: o.invoice_no ?? null, billed_date: o.billed_date ?? null }));
+	}
+	return out;
 }
 
 async function cardsFor(vendor, inv, orders) {
@@ -104,6 +130,11 @@ export async function invoiceView(inv) {
 	for (const o of cands) if (!orders[String(o._id)]) orders[String(o._id)] = o;
 	d.orders = Object.fromEntries(Object.entries(orders).map(([k, o]) => [k, orderBrief(o)]));
 	d.candidate_ids = cands.map((o) => String(o._id));
+	const readable = OPEN.includes(inv.status) && inv.vendor_id && !WAITING.includes(inv.read_state);
+	d.same_bills = readable ? sameBills(inv, await otherBills(inv)).map((x) => ({
+		id: x.legacy ? null : String(x._id), invoice_no: x.invoice_no, invoice_date: x.invoice_date ?? null, status: x.status ?? null,
+	})) : [];
+	d.billed_orders = readable ? await billedOrdersOf(inv) : {};
 	const people = { uploaded_by: inv.uploaded_by, approved_by: inv.approved_by, rejected_by: inv.rejected_by, confirmed_by: inv.extraction?.confirmed_by };
 	for (const [key, uid] of Object.entries(people)) {
 		if (!uid) continue;
@@ -283,8 +314,7 @@ async function evaluate(inv) {
 	const orders = {};
 	if (ids.length) for (const o of await db().collection('orders').find({ _id: { $in: ids } }).toArray()) orders[String(o._id)] = o;
 	const cards = await cardsFor({ ...vendor, _id: inv.vendor_id }, inv, orders);
-	const others = await db().collection('invoices')
-		.find({ vendor_id: inv.vendor_id, _id: { $ne: inv._id }, status: { $ne: 'rejected' } }, { projection: { invoice_no: 1, fy: 1, legacy: 1 } }).toArray();
+	const others = await otherBills(inv);
 	const settings = (await db().collection('settings').findOne({ _id: 'global' })) || {};
 	const checks = runChecks(inv, vendor, cards, orders, others, settings);
 	assignKeys(checks);
