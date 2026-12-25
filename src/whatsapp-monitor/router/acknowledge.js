@@ -1,4 +1,5 @@
 import { logger } from '../logger.js';
+import { config } from '../config.js';
 import { concerns, owners, alerts } from '../db.js';
 import { maytapi } from '../maytapi/client.js';
 import { normaliseMessages } from '../maytapi/normalise.js';
@@ -6,6 +7,22 @@ import { isAck, findAckTarget } from './ack-rules.js';
 
 /** Maytapi addresses 1:1 chats by JID, not bare phone number. */
 const jidFor = (phone) => `${phone}@c.us`;
+
+/** An ACK is a short reply: the newest few messages of the chat are enough. */
+const ACK_FETCH_COUNT = 20;
+
+/**
+ * Whether an owner's chat is fetched this cycle: always when activity is
+ * unknown or the chat had activity recently; otherwise only when it has not
+ * been checked for idlePollMs. A chat with no activity cannot hold a new ACK,
+ * and fetching it anyway is a slow Maytapi call per owner per cycle.
+ */
+export function shouldCheckOwner(phone, owner, active, now = Date.now()) {
+  if (!active) return true;
+  if (active.has(jidFor(phone))) return true;
+  if (!owner?.lastAckCheckAt) return true;
+  return now - new Date(owner.lastAckCheckAt).getTime() >= config.maytapi.idlePollMs;
+}
 
 /**
  * Polls the CDC number's 1:1 chat with each owner for "ACK" replies, and marks
@@ -18,7 +35,7 @@ const jidFor = (phone) => `${phone}@c.us`;
  *
  * Never throws. Returns how many concerns were acknowledged.
  */
-export async function runAckPoll() {
+export async function runAckPoll(active = null) {
   let acknowledged = 0;
 
   try {
@@ -36,7 +53,7 @@ export async function runAckPoll() {
 
     for (const phone of phones) {
       try {
-        acknowledged += await checkOwner(phone, open);
+        acknowledged += await checkOwner(phone, open, active);
       } catch (err) {
         // One unreachable DM thread must not stop the others.
         logger.error({ phone, err: String(err) }, 'ack check failed for owner');
@@ -49,7 +66,7 @@ export async function runAckPoll() {
   return acknowledged;
 }
 
-async function checkOwner(phone, openConcerns) {
+async function checkOwner(phone, openConcerns, active = null) {
   const owner = await owners().findOne({ _id: phone });
   const now = new Date();
 
@@ -66,7 +83,11 @@ async function checkOwner(phone, openConcerns) {
     return 0;
   }
 
-  const fetched = normaliseMessages(await maytapi.getMessages(jidFor(phone)));
+  if (!shouldCheckOwner(phone, owner, active, now.getTime())) return 0;
+
+  // Bounded: without a count the response is the whole chat, and it grows.
+  const fetched = normaliseMessages(await maytapi.getMessages(jidFor(phone), { count: ACK_FETCH_COUNT }));
+  await owners().updateOne({ _id: phone }, { $set: { lastAckCheckAt: now } });
 
   // Only what the owner sent, after the cursor. fromMe is the CDC number's own
   // alerts — those contain the word ACK in the instruction line, and treating
