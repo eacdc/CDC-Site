@@ -55,6 +55,11 @@ export const fakeErp = {
 		if (this.fail) throw new Error('connection refused');
 		return this.clientNames.map((name) => ({ name }));
 	},
+	cardNames: [],
+	async jobNamesOf(plant, client) {
+		if (this.fail) throw new Error('connection refused');
+		return this.cardNames.filter((p) => p.client === client).map((p) => ({ name: p.name, mis: p.mis }));
+	},
 	async productsOf(plant, client) {
 		if (this.fail) throw new Error('connection refused');
 		return this.products.filter((p) => p.client === client).map((p) => ({ name: p.name, mis: p.mis }));
@@ -135,6 +140,7 @@ export async function startPortal() {
 			fakeErp.salesOrders = [];
 			fakeErp.clientNames = [];
 			fakeErp.products = [];
+			fakeErp.cardNames = [];
 			clearClientCache();
 			fakeErp.fail = false;
 			await ready();

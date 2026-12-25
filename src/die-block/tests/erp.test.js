@@ -170,6 +170,10 @@ test('the client list and a client\'s products for the order form', async () => 
 	]);
 	assert.deepEqual((await c.get('/erp/products?client=new%20client%20typed')).body, [{ name: 'NEW BOX', mis: '50999', source: 'portal' }]);
 	assert.deepEqual((await c.get('/erp/products')).body, []);
+	fakeErp.cardNames = [{ client: 'Other Client', name: 'SAMPLE BROCHURE', mis: '-' }, { client: 'Sample Client', name: 'NOT ASKED', mis: '-' }];
+	assert.deepEqual((await c.get('/erp/products?client=Other%20Client')).body, [{ name: 'SAMPLE BROCHURE', mis: null, source: 'erp' }],
+		'a client with no products in the ERP: the names on its job cards');
+	assert.equal((await c.get('/erp/products?client=Sample%20Client')).body.some((p) => p.name === 'NOT ASKED'), false);
 
 	fakeErp.fail = true;
 	clearClientCache();

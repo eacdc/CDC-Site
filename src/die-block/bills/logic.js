@@ -353,6 +353,33 @@ export function proposeMapping(inv, candidates) {
 	}
 }
 
+/** The tool numbers a line prints: what to look its orders up by. */
+export function toolNumbersOf(ln) {
+	const hh = hints(ln.description);
+	const fromCodes = [...hh.codes].map((c) => Number(/-(\d+)(?:-R\d+)?$/.exec(c)[1]));
+	return [...new Set([...fromCodes, ...hh.dies, ...hh.pos.map(Number)])].filter((n) => n > 0);
+}
+
+/**
+ * The orders a line names by the tool's own number (order code, die number or
+ * its one PO number). Not by job or MIS number: those also fit older tools of
+ * the same product.
+ */
+export function namedOrders(ln, orders) {
+	const hh = hints(ln.description);
+	const pos = new Set(hh.pos.map(stripZeros));
+	return orders.filter((o) => hh.codes.has(o.order_code)
+		|| ((o.tool_type === 'die' || o.tool_type === 'com_die') && hh.dies.has(o.tool_no))
+		|| (pos.size === 1 && pos.has(String(o.tool_no))));
+}
+
+/** The vendor's other bills with this bill's number, in the same financial year. */
+export function sameBills(inv, otherInvoices) {
+	const serial = invoiceSerial(inv.invoice_no);
+	const fy = inv.invoice_date ? financialYear(inv.invoice_date) : null;
+	return otherInvoices.filter((x) => serial && invoiceSerial(x.invoice_no) === serial && x.fy === fy);
+}
+
 // ---------- checks ----------
 
 function check(code, passed, message = '', line = null, expected = null, actual = null) {
@@ -494,9 +521,8 @@ export function runChecks(inv, vendor, cards, orders, otherInvoices, settings) {
 	});
 
 	// duplicate_invoice
-	const serial = invoiceSerial(inv.invoice_no);
 	const fy = invDate ? financialYear(invDate) : null;
-	const dups = otherInvoices.filter((x) => serial && invoiceSerial(x.invoice_no) === serial && x.fy === fy);
+	const dups = sameBills(inv, otherInvoices);
 	checks.push(check('duplicate_invoice', !dups.length, dups.length
 		? `Invoice ${inv.invoice_no} from this vendor in ${fy} is already in the portal${dups.some((x) => x.legacy) ? ' (from the old register).' : '.'}`
 		: '', null, null, inv.invoice_no ?? null));

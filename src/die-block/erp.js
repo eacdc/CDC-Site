@@ -139,6 +139,12 @@ async function sqlSource() {
 			WHERE P.CompanyID = ${COMPANY_ID} AND ISNULL(P.IsDeletedTransaction, 0) = 0 AND ISNULL(P.JobName, '') <> ''
 				AND LTRIM(RTRIM(L.LedgerName)) = (SELECT TOP 1 value FROM STRING_SPLIT(@list, CHAR(31)))
 			ORDER BY P.ProductMasterID DESC`, [client]),
+		/** The job names on a client's job cards, newest first: commercial jobs are not in the product master. */
+		jobNamesOf: (plant, client) => run(plant, `SELECT TOP 500 LTRIM(RTRIM(J.JobName)) AS name, MAX(J.RefProductMasterCode) AS mis
+			FROM JobBookingJobCard J
+			WHERE ${where} AND ISNULL(J.IsCancel, 0) = 0 AND ISNULL(J.JobName, '') <> ''
+				AND LTRIM(RTRIM(J.ClientName)) = (SELECT TOP 1 value FROM STRING_SPLIT(@list, CHAR(31)))
+			GROUP BY LTRIM(RTRIM(J.JobName)) ORDER BY MAX(J.JobBookingID) DESC`, [client]),
 		/**
 		 * Type-ahead on the order form: products whose MIS number starts with the
 		 * typed digits, each with its latest job card and an open sales order not
@@ -333,7 +339,7 @@ export function clearClientCache() {
 	clientCache.clear();
 }
 
-/** A client's products: the ERP's (with MIS numbers) and the product names already written on that client's orders. */
+/** A client's products: the ERP's (with MIS numbers; the names on its job cards for a client with none) and the product names already written on that client's orders. */
 export async function productList(plant = 'kolkata', client) {
 	const name = String(client || '').trim();
 	if (!name) return [];
@@ -349,6 +355,7 @@ export async function productList(plant = 'kolkata', client) {
 	try {
 		const src = await erp();
 		erpRows = src.productsOf ? await src.productsOf(plant, name) : [];
+		if (!erpRows.length && src.jobNamesOf) erpRows = await src.jobNamesOf(plant, name);
 	} catch {
 		erpRows = [];
 	}

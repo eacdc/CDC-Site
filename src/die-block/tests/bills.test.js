@@ -10,7 +10,7 @@ import { sampleFoil } from './samples.js';
 import { vendorId, makeUser } from './order-helpers.js';
 import { dieLine, DIE_BILL, PLATE_BILL, FOIL_BILL, dieOrder, plateOrders, foilOrder } from './sample-bills.js';
 import { reader, noReader, uploadBill, bodyFrom, failed, hasFailed } from './bill-helpers.js';
-import { invoiceSerial, normalise, classify, gstState, proposeMapping, splitPlateLines, reconcileTotals, runChecks, f } from '../bills/logic.js';
+import { invoiceSerial, normalise, classify, gstState, proposeMapping, splitPlateLines, reconcileTotals, runChecks, namedOrders, toolNumbersOf, f } from '../bills/logic.js';
 import { prompt, SCHEMA, fromReader } from '../bills/extract.js';
 import { TEST_CARD } from './helpers.js';
 import { ObjectId } from 'mongodb';
@@ -68,6 +68,19 @@ test('mapping never picks silently between two open orders of one die', () => {
 	assert.equal(inv.lines[0].order_id, 'a'); // the one dated on or before the bill
 	assert.ok(inv.lines[0].needs_pick);
 	assert.deepEqual(inv.lines[0].options, ['a', 'b']);
+});
+
+test('a line names an order by the tool number, not by the job or MIS number of another tool', () => {
+	const orders = [
+		{ order_code: 'DIE-3101', tool_type: 'die', tool_no: 3101, mis_numbers: ['50101'] },
+		{ order_code: 'FILM-3101', tool_type: 'film', tool_no: 3101 },
+		{ order_code: 'DIE-2900', tool_type: 'die', tool_no: 2900, mis_numbers: ['50101'] },
+	];
+	const ln = { description: 'DIE_3101_MIS_50101_SAMPLE CARTON_240X110X180_2 UPS_' };
+	assert.deepEqual(toolNumbersOf(ln), [3101]);
+	assert.deepEqual(namedOrders(ln, orders).map((o) => o.order_code), ['DIE-3101']);
+	assert.deepEqual(namedOrders({ description: 'C-DIE-12-R1' }, [{ order_code: 'C-DIE-12-R1', tool_type: 'com_die', tool_no: 12 }]).length, 1);
+	assert.deepEqual(toolNumbersOf({ description: 'SAMPLE CARTON 240X110' }), []);
 });
 
 test('an order placed after the bill is not proposed on its own', () => {
@@ -230,6 +243,8 @@ describe('bills through the API', () => {
 
 		let v2 = await uploadBill(c, 'Beta Plates', PLATE_BILL);
 		assert.deepEqual(v2.lines.map((ln) => ln.order_id), [null, null]); // billed orders are not offered
+		assert.deepEqual(v2.same_bills.map((x) => [x.id, x.status]), [[v.id, 'passed']], 'the screen says it is in the portal already');
+		assert.deepEqual(v.same_bills, []);
 		const b = bodyFrom(v2);
 		b.lines[0].order_id = o701.id;
 		b.lines[1].order_id = o702.id;
