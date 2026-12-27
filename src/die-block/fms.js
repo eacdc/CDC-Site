@@ -86,7 +86,7 @@ async function ordersByTool(toolIds) {
 	const wanted = new Set(toolIds.map(String));
 	const rows = await db().collection('orders')
 		.find({ $or: [{ fms_tool_id: { $in: toolIds } }, { fms_more_tool_ids: { $in: toolIds } }] },
-			{ projection: { fms_tool_id: 1, fms_more_tool_ids: 1, order_code: 1, cancelled: 1, received: 1, billing_status: 1, order_date: 1 } })
+			{ projection: { fms_tool_id: 1, fms_more_tool_ids: 1, order_code: 1, cancelled: 1, received: 1, billing_status: 1, order_date: 1, po_group: 1 } })
 		.sort({ created_at: 1 }).toArray();
 	const out = new Map();
 	for (const o of rows) {
@@ -106,8 +106,11 @@ export function jobLabel(t) {
 	return t.job_no ? `Job ${t.job_no}` : t.so_no ? `${/^UN-/i.test(t.so_no) ? 'Unordered job' : 'Sales order'} ${t.so_no}` : 'A job with no number';
 }
 
+/** Another PO than this order's: not the order itself, nor a tool on the same shared PO. */
+const onOtherPo = (o, order) => !order || (String(o._id) !== String(order._id) && !(order.po_group && String(o.po_group?.id) === String(order.po_group.id)));
+
 function pickView(t, live, order) {
-	const others = live.filter((o) => !order || String(o._id) !== String(order._id));
+	const others = live.filter((o) => onOtherPo(o, order));
 	return {
 		id: String(t._id), tool_type: t.tool_type, label: TOOL_LABELS[t.tool_type], plant: t.plant,
 		job_no: t.job_no ?? null, so_no: t.so_no ?? null, client: t.client ?? null, job_name: t.job_name ?? null, mis: t.mis ?? null,
@@ -174,7 +177,7 @@ export async function matchJobs({ toolType, plant, date, codes, order = null }) 
 			tools: hits.map((t) => ({
 				id: String(t._id), job_no: t.job_no, job_name: t.job_name ?? null, client: t.client ?? null,
 				from_create_po: !!order?.fms_tool_id && String(order.fms_tool_id) === String(t._id),
-				other_pos: (orders.get(String(t._id)) ?? []).filter((o) => !o.cancelled && (!order || String(o._id) !== String(order._id))).map((o) => o.order_code),
+				other_pos: (orders.get(String(t._id)) ?? []).filter((o) => !o.cancelled && onOtherPo(o, order)).map((o) => o.order_code),
 			})),
 		};
 	});
@@ -188,7 +191,7 @@ export async function matchJobs({ toolType, plant, date, codes, order = null }) 
  */
 export async function moreToolsFor(body, current = null) {
 	const primary = current?.fms_tool_id ?? body.fms_tool_id ?? null;
-	const order = current ? { _id: current._id, fms_tool_id: primary, fms_more_tool_ids: current.fms_more_tool_ids } : null;
+	const order = current ? { _id: current._id, fms_tool_id: primary, fms_more_tool_ids: current.fms_more_tool_ids, po_group: current.po_group } : null;
 	const found = await matchJobs({ toolType: body.tool_type, plant: body.plant, date: body.order_date, codes: jobCodesOf(body), order });
 	const ids = [];
 	for (const t of found.flatMap((x) => x.tools)) {

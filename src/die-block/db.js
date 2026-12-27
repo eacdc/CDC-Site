@@ -83,6 +83,7 @@ export async function ensureIndexes(d) {
 	await d.collection('audit_log').createIndex({ entity: 1, entity_id: 1, time: 1 });
 	await d.collection('vendors').createIndex({ name: 1 }, { unique: true });
 	await d.collection('fms_tools').createIndex({ source: 1, fms_id: 1, tool_type: 1 }, { unique: true });
+	await d.collection('orders').createIndex({ 'po_group.id': 1 }, { sparse: true });
 	await d.collection('orders').createIndex({ fms_tool_id: 1 }, { sparse: true });
 	await d.collection('orders').createIndex({ fms_more_tool_ids: 1 }, { sparse: true });
 }

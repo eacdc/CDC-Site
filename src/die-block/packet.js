@@ -162,12 +162,16 @@ export async function storePacket(inv, user) {
 	const { doc: meta, data: scan } = await loadFile(inv.scan_file);
 	const pos = [];
 	const seen = new Set();
+	const files = new Set(); // tools on one shared PO have the same PO file: it goes in once
 	for (const ln of inv.lines || []) {
 		const o = ln.order_id ? orders[String(ln.order_id)] : null;
 		if (!o || seen.has(o.order_code)) continue;
 		seen.add(o.order_code);
 		const versions = o.files?.po_versions || [];
-		pos.push([o.order_code, versions.length ? (await loadFile(versions[versions.length - 1].file_id)).data : null]);
+		const file = versions.length ? versions[versions.length - 1].file_id : null;
+		if (file && files.has(String(file))) continue;
+		if (file) files.add(String(file));
+		pos.push([o.order_code, file ? (await loadFile(file)).data : null]);
 	}
 	const pdf = await mergePacket(sheet, [scan, meta.content_type || ''], pos);
 	const f = await saveFile(pdf, packetName(vendor.name, inv), 'packet', 'application/pdf', user);

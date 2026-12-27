@@ -9,7 +9,7 @@ import { sheet, workbook, sendXlsx } from '../xlsx.js';
 import { financialYear, todayIST } from '../initialise/parse.js';
 
 const router = Router();
-const SEARCH_FIELDS = ['description', 'order_code', 'job_code', 'more_job_codes', 'so_no', 'client', 'product', 'mis_numbers', 'po_no'];
+const SEARCH_FIELDS = ['description', 'order_code', 'job_code', 'more_job_codes', 'so_no', 'client', 'product', 'mis_numbers', 'po_no', 'po_group.no'];
 const escapeRx = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** 'true' / 'false' (and 1/0, yes/no, on/off) from a query string; undefined when absent. */
@@ -82,7 +82,7 @@ export const SORT = { order_date: -1, tool_no: -1, repeat_no: -1 };
 const LIST_FIELDS = Object.fromEntries([
 	'tool_type', 'tool_no', 'repeat_no', 'dup_no', 'order_code', 'order_date', 'vendor_id', 'vendor_raw', 'description', 'ups',
 	'ups_text', 'ups_mixed', 'dimension_mm', 'received', 'received_date', 'billing_status', 'invoice_line_value', 'legacy_invoice',
-	'estimate.total', 'legacy', 'cancelled', 'discarded', 'mis_numbers', 'job_code', 'more_job_codes', 'so_no', 'spec', 'plant', 'client', 'po_no',
+	'estimate.total', 'legacy', 'cancelled', 'discarded', 'mis_numbers', 'job_code', 'more_job_codes', 'so_no', 'spec', 'plant', 'client', 'po_no', 'po_group',
 ].map((f) => [f, 1]));
 
 export function orderStatus(o) {
@@ -249,6 +249,13 @@ router.get('/orders/:id', h(async (req, res) => {
 			.find({ tool_type: o.tool_type, tool_no: o.tool_no }, { projection: { order_code: 1, order_date: 1, repeat_no: 1, billing_status: 1, invoice_line_value: 1 } })
 			.sort({ repeat_no: 1, dup_no: 1 }).toArray();
 		d.siblings = sib.map(jsonable);
+	}
+	if (o.po_group) {
+		// the tools on the same shared PO
+		const tools = await d0.collection('orders')
+			.find({ 'po_group.id': o.po_group.id }, { projection: { order_code: 1, description: 1, received: 1, billing_status: 1, cancelled: 1, discarded: 1, 'estimate.total': 1, po_group: 1 } })
+			.sort({ 'po_group.line': 1 }).toArray();
+		d.po_tools = tools.map((x) => ({ id: String(x._id), order_code: x.order_code, description: x.description ?? null, tentative: x.estimate?.total ?? null, status: orderStatus(x) }));
 	}
 	const audits = await d0.collection('audit_log').find({ entity: 'order', entity_id: req.params.id }, { projection: { before: 0, after: 0 } }).sort({ time: -1 }).toArray();
 	d.audit = audits.map(jsonable);

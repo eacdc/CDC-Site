@@ -28,7 +28,7 @@ const OPEN = ['draft', 'held'];
 const SCAN_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
 export const ORDER_FIELDS = Object.fromEntries([
 	'order_code', 'tool_type', 'tool_no', 'repeat_no', 'order_date', 'description', 'job_code', 'mis_numbers', 'estimate', 'billing_status',
-	'invoice_id', 'vendor_id', 'cancelled', 'received', 'received_date', 'legacy', 'more_job_codes', 'client', 'product',
+	'invoice_id', 'vendor_id', 'cancelled', 'received', 'received_date', 'legacy', 'more_job_codes', 'client', 'product', 'po_group',
 ].map((k) => [k, 1]));
 
 const failedChecks = (inv) => (inv.checks || []).filter((c) => !c.passed);
@@ -105,6 +105,7 @@ function orderBrief(o) {
 		// what tells one order from another in the list a bill line is mapped from
 		jobs: jobCodesOf(o), mis: (o.mis_numbers || []).map(String), client: o.client || null, product: o.product || null,
 		size_cm: est.size_cm ?? null,
+		po_group: o.po_group?.no ?? null, // the shared PO it is on, when that PO has several tools
 	};
 }
 
