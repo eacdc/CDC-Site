@@ -295,11 +295,12 @@ export async function buildPoPdf(orders, vendorName, company, version, generated
 
 /** Subject "REQ <MACHINE> DIE | PO <no> | JOB <no> | MIS <no> | <JOB NAME>" and the body in the style prepress uses today. */
 export function emailText(o, vendor, userName, tools = [o]) {
-	const spec = o.spec || {};
+	const machines = new Set(tools.map((x) => String(x.spec?.machine || '').trim()));
+	const mixed = o.tool_type === 'die' && machines.size > 1; // then each die says its own machine
 	let what;
 	if (o.tool_type === 'die') {
-		// the machine's make in front ("<MAKE> DIE") unless the die is a manual one
-		const make = String(spec.machine || '').trim().split(/\s+/)[0].toUpperCase();
+		// the machine's make in front ("<MAKE> DIE") unless the die is a manual one, or the dies are for different machines
+		const make = mixed ? '' : [...machines][0].split(/\s+/)[0].toUpperCase();
 		what = make && make !== 'MANUAL' && !/^\d/.test(make) ? `${make} DIE` : 'DIE';
 	} else {
 		what = {
@@ -313,7 +314,7 @@ export function emailText(o, vendor, userName, tools = [o]) {
 		o.po_group
 			? `THE PO IS ATTACHED FOR THESE ${tools.length} TOOLS. PLEASE QUOTE THE PO NUMBER ${o.po_group.no} AND EACH ORDER NUMBER (${tools.map((x) => x.order_code).join(', ')}) AND ATTACH THE PO WITH YOUR BILL.`
 			: `THE PO IS ATTACHED FOR THIS JOB. PLEASE QUOTE THE ORDER NUMBER ${o.order_code} AND ATTACH THE PO WITH YOUR BILL.`,
-		...tools.map((x, i) => `${i + 1}. ${x.description || x.order_code}`),
+		...tools.map((x, i) => `${i + 1}. ${x.description || x.order_code}${mixed && x.spec?.machine ? ` (${String(x.spec.machine).trim().toUpperCase()})` : ''}`),
 	];
 	if (o.plan_date) lines.push(`REQUIRED BY ${ddmmyyyy(o.plan_date)}`);
 	if (o.drop_off) lines.push(`DROP OFF AT: ${String(o.drop_off).toUpperCase()}`);
