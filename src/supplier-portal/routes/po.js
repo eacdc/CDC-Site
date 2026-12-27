@@ -49,11 +49,14 @@ import {
   approvalImage, listOrders, editOrder,
 } from '../services/po-orders.js';
 import { loadPoForEdit, deletePo, poForPrint } from '../services/po-edit.js';
+import { announcePo } from '../services/delivery-dates/send.js';
+import deliveryRoutes from './delivery.js';
 import { uploadBuffer, viewUrl, downloadUrl } from '../../lib/r2-storage.js';
 import { erpToday } from '../lib/erp-time.js';
 
 const router = Router();
 router.use(requireAuth, requireSite);
+router.use('/delivery', deliveryRoutes); // supplier delivery dates and WhatsApp groups
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 } });
 const SIGNED_PAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'application/pdf'];
@@ -225,9 +228,11 @@ router.post('/erp/:transactionId/edit', async (req, res, next) => {
 router.post('/erp/:transactionId/delete', async (req, res, next) => {
   try {
     const actor = actorOf(req);
-    res.json(await deletePo(req.sp.site, transactionIdParam(req), {
+    const deleted = await deletePo(req.sp.site, transactionIdParam(req), {
       userId: actor.erpUserId, actor, reason: req.body?.reason,
-    }));
+    });
+    res.json(deleted);
+    announcePo(req.sp.site, { ...deleted, event: 'DELETED', actor });
   } catch (err) { sendError(res, next, err); }
 });
 

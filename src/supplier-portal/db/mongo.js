@@ -18,6 +18,7 @@ import {
   autoQuoteSchema, mappingProposalSchema, supplierCorrectionSchema, quoteRemovalSchema, lockModel, applyCorrections,
 } from '../models/proposals.js';
 import { poOrderSchema } from '../models/po-orders.js';
+import { DELIVERY_SCHEMAS } from '../models/delivery-dates.js';
 import { masterCategorySchema, masterProductSchema, masterRateSchema } from '../models/item-master.js';
 
 /** Append-only: insert, and a reviewer's decision, and nothing else (models/proposals.js). */
@@ -25,7 +26,7 @@ const APPEND_ONLY = {
   SpAutoQuote: autoQuoteSchema, SpMappingProposal: mappingProposalSchema, SpSupplierCorrection: supplierCorrectionSchema, SpQuoteRemoval: quoteRemovalSchema,
   SpMasterCategory: masterCategorySchema, SpMasterProduct: masterProductSchema, SpMasterRate: masterRateSchema,
 };
-const SCHEMAS = { ...BASE_SCHEMAS, ...APPEND_ONLY, SpPoOrder: poOrderSchema };
+const SCHEMAS = { ...BASE_SCHEMAS, ...APPEND_ONLY, SpPoOrder: poOrderSchema, ...DELIVERY_SCHEMAS };
 
 let connection = null;
 let connecting = null;
@@ -46,11 +47,17 @@ export let PoOrder = null;
 export let MasterCategory = null;
 export let MasterProduct = null;
 export let MasterRate = null;
+export let WaGroup = null;
+export let WaMessage = null;
+export let DateReading = null;
+export let PromisedDate = null;
+export let WaOutbox = null;
 
 const BINDINGS = [
   'SpSupplierGroup', 'SpQuoteDocument', 'SpDocumentSet', 'SpAuditLog', 'SpUser',
   'SpSession', 'SpDeliveryDateSnapshot', 'SpAutoQuote', 'SpMappingProposal', 'SpSupplierCorrection',
   'SpPoOrder', 'SpMasterCategory', 'SpMasterProduct', 'SpMasterRate', 'SpQuoteRemoval',
+  'SpWaGroup', 'SpWaMessage', 'SpDateReading', 'SpPromisedDate', 'SpWaOutbox',
 ];
 
 function assign(models) {
@@ -70,6 +77,11 @@ function assign(models) {
     SpMasterProduct: MasterProduct,
     SpMasterRate: MasterRate,
     SpQuoteRemoval: QuoteRemoval,
+    SpWaGroup: WaGroup,
+    SpWaMessage: WaMessage,
+    SpDateReading: DateReading,
+    SpPromisedDate: PromisedDate,
+    SpWaOutbox: WaOutbox,
   } = models);
 }
 

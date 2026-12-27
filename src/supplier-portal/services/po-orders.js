@@ -26,6 +26,8 @@ import { preparePo, writePoToErp, erpRows, refuseDuplicate } from './po-save.js'
 import { loadPoForEdit, editBasis, writePoEdit, editSummary, poLocks } from './po-edit.js';
 import { erpWritesEnabled } from './erp-receiving.js';
 import { financialYearFor } from './erp-voucher.js';
+import { announcePo } from './delivery-dates/send.js';
+import { promisesFor, promiseSummary } from './delivery-dates/promised.js';
 import { erpNow, erpToday } from '../lib/erp-time.js';
 
 /** Who did it, as the tool records it. */
@@ -93,6 +95,7 @@ export async function createOrder(site, body, actor) {
     // The PO is in the ERP whatever happens here; say which one.
     console.error(`[SP][po] ${written.voucherNo} is in the ERP but the tool's record failed to save:`, err.message);
   }
+  announcePo(site, { ...written, event: 'SAVED', actor });
   return toOrderJson(doc.toObject());
 }
 
@@ -149,6 +152,7 @@ export async function editOrder(site, transactionId, body, actor) {
   await doc.save();
   await followSupplier(site, before.transactionId, prepared.supplier);
   await auditEdit(site, doc, actor);
+  announcePo(site, { ...written, event: 'EDITED', actor });
   return toOrderJson(doc.toObject());
 }
 
@@ -233,6 +237,11 @@ async function saveApproved(site, doc, actor) {
     doc.lastError = err.message;
   }
   await doc.save();
+  if (doc.status === 'SAVED') {
+    announcePo(site, {
+      transactionId: doc.erp.transactionId, voucherNo: doc.erp.voucherNo, event: doc.kind === 'EDIT' ? 'EDITED' : 'SAVED', actor,
+    });
+  }
   return toOrderJson(doc.toObject());
 }
 
@@ -354,8 +363,9 @@ export async function listOrders(site, { from, to }) {
   ]);
 
   const toolByTid = new Map(toolDocs.filter((d) => d.erp?.transactionId).map((d) => [Number(d.erp.transactionId), d]));
-  const [locks, signedDocs] = await Promise.all([
+  const [locks, promises, signedDocs] = await Promise.all([
     poLocks(site, erpRows.filter((r) => !r.IsDeleted).map((r) => r.TransactionID)),
+    promisesFor(site, erpRows.map((r) => r.TransactionID)),
     // Edits included: an edit approved on a signed page keeps its own page.
     PoOrder.find({
       site,
@@ -380,6 +390,8 @@ export async function listOrders(site, { from, to }) {
       preparedBy: tool?.createdBy?.name || r.UserName || '',
       approvalNeeded: Boolean(tool?.approval?.needed),
       signedPages: signed.get(tid) || [],
+      // What the supplier promised: { from, to, items, changes }, or null.
+      promised: promiseSummary(promises, tid),
       // Why Edit and Delete are off for this PO; null when it is free to change.
       lockedReason: r.IsDeleted ? 'Deleted.' : (locks.get(tid) || null),
       deletedBy: r.IsDeleted ? (r.DeletedByName || null) : undefined,

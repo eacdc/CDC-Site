@@ -1,6 +1,10 @@
 /**
  * Background jobs.
  *
+ * With SP_WA_ENABLED: every five minutes the suppliers' WhatsApp groups are
+ * read for delivery dates, and every minute due PO PDFs are sent
+ * (services/delivery-dates).
+ *
  * One runs nightly: the delivery-date snapshot. It is deliberately started
  * before the scorecard that consumes
  * it exists: the ERP edits `ExpectedDeliveryDate` in place when a supplier
@@ -12,6 +16,9 @@
 import { ensureSupplierPortalReady, DeliveryDateSnapshot } from '../db/mongo.js';
 import { SITES } from '../config/constants.js';
 import { openLinesForSnapshot } from '../services/erp-po.js';
+import { waSettings } from '../services/delivery-dates/whatsapp.js';
+import { pollSupplierGroups } from '../services/delivery-dates/read.js';
+import { runOutbox } from '../services/delivery-dates/send.js';
 
 /**
  * Snapshot `ExpectedDeliveryDate` on every open PO line.
@@ -150,6 +157,23 @@ export function scheduleJobs() {
   }, 60_000);
   initial.unref?.();
 
+  scheduleWhatsApp();
+
   console.log('[SP][jobs] scheduled: delivery-date snapshot');
   return { snapshotTimer };
+}
+
+/** Supplier WhatsApp groups. Off unless SP_WA_ENABLED=true. */
+function scheduleWhatsApp() {
+  const settings = waSettings();
+  if (!settings.enabled) return;
+  const every = (ms, name, job) => setInterval(async () => {
+    try {
+      await ensureSupplierPortalReady();
+      await job();
+    } catch (err) { console.error(`[SP][wa] ${name} failed:`, err.message); }
+  }, ms).unref?.();
+  every(5 * 60_000, 'reading groups', pollSupplierGroups);
+  every(60_000, 'sending PO PDFs', runOutbox);
+  console.log(`[SP][wa] scheduled: reading supplier groups from ${settings.sharedPhone ? 'the monitor\'s number' : 'their own number'}; sending ${settings.sending ? 'on' : 'off'}, automatic saving ${settings.autoSave ? 'on' : 'off'}`);
 }
