@@ -54,7 +54,15 @@ test('each tool gets its own new number and one PO is made for all of them', asy
 	assert.ok(!text.includes(String(got[0].estimate.total)));
 
 	const mail = (await c.get(`/orders/${got[0].id}/email`)).body;
-	assert.match(mail.subject, /DIE X 3 \| PO MPO-1 \|/);
+	assert.match(mail.subject, /^REQ DIE X 3 \| PO MPO-1 \|/); // different machines: no make in front
+	assert.match(mail.body, /ATTACHED FILE AS DIE\./);
+	assert.match(mail.body, /\n1\. DIE_1_.* \(CUTTER ONE\)\n2\. DIE_2_.* \(CUTTER ONE\)\n3\. DIE_3_.* \(CUTTER TWO\)\n/);
+	const same = await setBody(c);
+	same.tools = [same.tools[0]];
+	const two = (await c.post('/orders/set', same)).body.orders;
+	const mail2 = (await c.get(`/orders/${two[0].id}/email`)).body;
+	assert.match(mail2.subject, /^REQ CUTTER DIE X 2 \|/);
+	assert.ok(!mail2.body.includes('(CUTTER ONE)'));
 	assert.match(mail.body, /DIE-1, DIE-2, DIE-3/);
 	assert.match(mail.body, /3\. DIE_3_/);
 	const zip = await c.get(`/orders/${got[0].id}/po/bundle.zip`);
@@ -65,7 +73,7 @@ test('each tool gets its own new number and one PO is made for all of them', asy
 	assert.deepEqual(page.po_tools.map((x) => x.order_code), ['DIE-1', 'DIE-2', 'DIE-3']);
 	assert.equal((await c.get('/orders?q=MPO-1')).body.total, 3);
 	// the next single order carries on
-	assert.equal((await c.post('/orders', await dieBody(c))).body.order_code, 'DIE-4');
+	assert.equal((await c.post('/orders', await dieBody(c))).body.order_code, 'DIE-6');
 });
 
 test('a long PO runs over several pages and keeps every tool', async () => {
