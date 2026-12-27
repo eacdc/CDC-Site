@@ -18,6 +18,7 @@ import { SQ_INCH_TYPES, TOOL_LABELS } from './config.js';
 import { jobCodesOf } from './erp.js';
 
 const FOOTER = 'Please quote this order number on your bill and attach this PO.';
+const GROUP_FOOTER = 'Please quote this PO number and the number of each tool on your bill, and attach this PO.';
 const TITLES = {
 	die: 'DIE ORDER CONFIRMATION - Packaging Jobs',
 	emboss_block: 'EMBOSS BLOCK ORDER CONFIRMATION',
@@ -74,6 +75,9 @@ export function agreedSize(o) {
 	return `${fmt(size.w)} x ${fmt(size.h)} cm (border included)`;
 }
 
+/** The rows every tool of a shared PO has in common; they are printed once, at the top. */
+const SHARED_ROWS = new Set(['Order Date', 'Supplier Name', 'Drop Off At', 'Plan Date']);
+
 /** The label / value rows printed on the PO. Also used to tell whether an edit changed the PO. */
 export function poRows(o, vendorName) {
 	const t = o.tool_type;
@@ -115,6 +119,26 @@ export function poRows(o, vendorName) {
 }
 
 /**
+ * The rows of a PO with several tools: what they share, then each tool under its
+ * own heading. A heading is a row of one cell: ['1. DIE-3801'].
+ */
+export function groupRows(tools, vendorName) {
+	const rows = [['PO No', tools[0].po_group.no], ...poRows(tools[0], vendorName).filter(([k]) => SHARED_ROWS.has(k)), ['Tools on this PO', String(tools.length)]];
+	tools.forEach((o, i) => {
+		rows.push([`${i + 1}. ${o.order_code}`], ...poRows(o, vendorName).filter(([k]) => !SHARED_ROWS.has(k) && k !== 'Order Code'));
+	});
+	return rows;
+}
+
+/** The orders a PO prints: every tool of a shared PO that is not cancelled, else the order alone. */
+export async function poTools(o) {
+	if (!o.po_group) return [o];
+	return db().collection('orders').find({ 'po_group.id': o.po_group.id, cancelled: { $ne: true } }).sort({ 'po_group.line': 1 }).toArray();
+}
+
+const rowsFor = (tools, name) => (tools[0].po_group ? groupRows(tools, name) : poRows(tools[0], name));
+
+/**
  * What tells one PO from another: its PO number (the foil job work PO number,
  * otherwise the order code), the job card number or, before there is one, the
  * sales order number, the MIS numbers, the client and the job name (the
@@ -123,7 +147,7 @@ export function poRows(o, vendorName) {
 export function poRef(o) {
 	const job = jobCodesOf(o).join(', ');
 	return {
-		po: String((o.tool_type === 'foil_work' && o.po_no) || o.order_code || '').trim(),
+		po: String(o.po_group?.no || (o.tool_type === 'foil_work' && o.po_no) || o.order_code || '').trim(),
 		// no job card: the sales order (SO SL...), or an unordered job's own number (UN-004300)
 		job: job ? `JOB ${job}` : !String(o.so_no || '').trim() ? '' : /^UN-/i.test(String(o.so_no).trim()) ? String(o.so_no).trim() : `SO ${String(o.so_no).trim()}`,
 		mis: (o.mis_numbers || []).map((x) => String(x).trim()).filter(Boolean).join(', '),
@@ -195,7 +219,10 @@ export function wrap(text, font, size, width) {
 
 const MM = 72 / 25.4;
 
-export async function buildPoPdf(o, vendorName, company, version, generatedAt, generatedBy, plants = []) {
+/** orders: the order on the PO (or or every tool of a shared PO). */
+export async function buildPoPdf(orders, vendorName, company, version, generatedAt, generatedBy, plants = []) {
+	const tools = [orders].flat();
+	const o = tools[0];
 	const doc = await PDFDocument.create();
 	doc.setTitle(poFilename(o).slice(0, -4));
 	doc.setAuthor(pdfText(company.name || ''));
@@ -206,7 +233,7 @@ export async function buildPoPdf(o, vendorName, company, version, generatedAt, g
 		b: await doc.embedFont(StandardFonts.HelveticaBold),
 		bo: await doc.embedFont(StandardFonts.HelveticaBoldOblique),
 	};
-	const page = doc.addPage([595.28, 841.89]); // A4
+	let page = doc.addPage([595.28, 841.89]); // A4
 	const left = 20 * MM;
 	const width = 595.28 - 40 * MM;
 	const colW = [width * 0.38, width * 0.62];
@@ -217,10 +244,11 @@ export async function buildPoPdf(o, vendorName, company, version, generatedAt, g
 	const head = (text) => ({ span: true, cells: [{ text, font: f.bo, size: 12, leading: 15, center: true }] });
 	const cell = (text, bold = false) => ({ text, font: bold ? f.b : f.r, size: 10.5, leading: 13 });
 	const rows = [head(`${company.name || ''} ${cityFor(o, company, plants)}`.trim()), head(TITLES[o.tool_type])];
-	for (const [label, value] of poRows(o, vendorName)) {
-		rows.push({ cells: [cell(label), cell(value, label === NUMBER_LABEL[o.tool_type] || label === 'Order Code')] });
+	for (const [label, value] of rowsFor(tools, vendorName)) {
+		if (value === undefined) rows.push({ span: true, section: true, cells: [cell(label, true)] });
+		else rows.push({ cells: [cell(label), cell(value, label === NUMBER_LABEL[o.tool_type] || label === 'Order Code' || label === 'PO No')] });
 	}
-	rows.push({ span: true, footer: true, cells: [cell(FOOTER, true)] });
+	rows.push({ span: true, footer: true, cells: [cell(o.po_group ? GROUP_FOOTER : FOOTER, true)] });
 
 	for (const row of rows) {
 		row.cells.forEach((c, i) => {
@@ -231,8 +259,16 @@ export async function buildPoPdf(o, vendorName, company, version, generatedAt, g
 	}
 
 	let top = 841.89 - 20 * MM;
-	for (const row of rows) {
+	const bottom = 20 * MM;
+	for (const [i, row] of rows.entries()) {
+		// a tool's heading is not left alone at the foot of a page
+		const need = row.height + (row.section ? rows[i + 1].height : 0);
+		if (top - need < bottom && top < 841.89 - 20 * MM) {
+			page = doc.addPage([595.28, 841.89]);
+			top = 841.89 - 20 * MM;
+		}
 		const y = top - row.height;
+		if (row.section) page.drawRectangle({ x: left, y, width, height: row.height, color: rgb(0.9, 0.93, 0.96) });
 		if (row.footer) page.drawRectangle({ x: left, y, width, height: row.height, color: rgb(1, 0xf3 / 255, 0xc4 / 255) });
 		let x = left;
 		row.cells.forEach((c, i) => {
@@ -258,7 +294,7 @@ export async function buildPoPdf(o, vendorName, company, version, generatedAt, g
 // ------------------------------------------------------------------ email text
 
 /** Subject "REQ <MACHINE> DIE | PO <no> | JOB <no> | MIS <no> | <JOB NAME>" and the body in the style prepress uses today. */
-export function emailText(o, vendor, userName) {
+export function emailText(o, vendor, userName, tools = [o]) {
 	const spec = o.spec || {};
 	let what;
 	if (o.tool_type === 'die') {
@@ -274,15 +310,17 @@ export function emailText(o, vendor, userName) {
 	const lines = [
 		'DEAR SIR,',
 		`PLEASE PROCESS THE ATTACHED FILE AS ${what}.`,
-		`THE PO IS ATTACHED FOR THIS JOB. PLEASE QUOTE THE ORDER NUMBER ${o.order_code} AND ATTACH THE PO WITH YOUR BILL.`,
-		`1. ${o.description || o.order_code}`,
+		o.po_group
+			? `THE PO IS ATTACHED FOR THESE ${tools.length} TOOLS. PLEASE QUOTE THE PO NUMBER ${o.po_group.no} AND EACH ORDER NUMBER (${tools.map((x) => x.order_code).join(', ')}) AND ATTACH THE PO WITH YOUR BILL.`
+			: `THE PO IS ATTACHED FOR THIS JOB. PLEASE QUOTE THE ORDER NUMBER ${o.order_code} AND ATTACH THE PO WITH YOUR BILL.`,
+		...tools.map((x, i) => `${i + 1}. ${x.description || x.order_code}`),
 	];
 	if (o.plan_date) lines.push(`REQUIRED BY ${ddmmyyyy(o.plan_date)}`);
 	if (o.drop_off) lines.push(`DROP OFF AT: ${String(o.drop_off).toUpperCase()}`);
 	lines.push('', 'Regards,', String(userName || '').trim(), 'Prepress Team');
 	// the tool, PO number, job card (or sales order) number, MIS and job name, so a vendor's mails can be told apart
 	const r = poRef(o);
-	const subject = ['REQ ' + what, r.po && `PO ${r.po}`, r.job, r.mis && `MIS ${r.mis}`, r.jobName].filter(Boolean).join(' | ').toUpperCase();
+	const subject = ['REQ ' + what + (tools.length > 1 ? ` X ${tools.length}` : ''), r.po && `PO ${r.po}`, r.job, r.mis && `MIS ${r.mis}`, r.jobName].filter(Boolean).join(' | ').toUpperCase();
 	return { to: vendor?.email || '', subject, body: lines.join('\n') };
 }
 
@@ -297,19 +335,21 @@ export const vendorName = (o, v) => (v ? v.name : o.vendor_raw || '');
 /** Make the next PO version for an order and store it. */
 export async function generatePo(o, user, reason = 'generate') {
 	if (o.cancelled) throw new ApiError(409, 'A cancelled order has no PO');
+	const tools = await poTools(o);
 	const v = await vendorOf(o);
 	const settings = (await db().collection('settings').findOne({ _id: 'global' })) || {};
-	const versions = o.files?.po_versions || [];
+	const versions = tools.flatMap((x) => x.files?.po_versions || []);
 	const version = Math.max(0, ...versions.map((x) => x.version || 0)) + 1;
 	const now = utcnow();
-	const pdf = await buildPoPdf(o, vendorName(o, v), settings.company || {}, version, now, user.name || '', settings.lists?.plant || []);
+	const pdf = await buildPoPdf(tools, vendorName(o, v), settings.company || {}, version, now, user.name || '', settings.lists?.plant || []);
 	const f = await saveFile(pdf, poFilename(o), 'po', 'application/pdf', user);
 	const entry = {
 		version, file_id: f._id, generated_at: now, generated_by: user._id, generated_by_name: user.name ?? null, reason,
-		rows: poRows(o, vendorName(o, v)),
+		rows: rowsFor(tools, vendorName(o, v)),
 	};
-	await db().collection('orders').updateOne({ _id: o._id }, { $push: { 'files.po_versions': entry } });
-	await audit(user, 'order', o._id, 'po', null, { version, file_id: f._id, reason });
+	// a shared PO is kept on every tool it prints, so each order page and bill packet has it
+	await db().collection('orders').updateMany({ _id: { $in: tools.map((x) => x._id) } }, { $push: { 'files.po_versions': entry } });
+	for (const x of tools) await audit(user, 'order', x._id, 'po', null, { version, file_id: f._id, reason });
 	return entry;
 }
 
@@ -318,5 +358,5 @@ export async function poChanged(o) {
 	const versions = o.files?.po_versions || [];
 	if (!versions.length) return true;
 	const v = await vendorOf(o);
-	return JSON.stringify(poRows(o, vendorName(o, v))) !== JSON.stringify(versions[versions.length - 1].rows);
+	return JSON.stringify(rowsFor(await poTools(o), vendorName(o, v))) !== JSON.stringify(versions[versions.length - 1].rows);
 }

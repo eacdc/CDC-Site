@@ -252,10 +252,15 @@ export function splitPlateLines(inv, card) {
 /** Order codes on a bill: DIE-12, EMB-3-R1, C-DIE-2562, FILM-6160, NFILM-4-R1, FJW-25-26-405. */
 const CODE_RX = /(?<![A-Z0-9-])(?:(?:(?:C-)?(?:DIE|EMB|FOIL)|N?FILM)-\d+(?:-R\d+)?|FJW-\d{2}-\d{2}-\d+)(?!\d)/g;
 
+/** A PO with several tools: MPO-12. Its number is not a tool's own number. */
+const GROUP_RX = /\bMPO[\s:.-]*0*(\d+)(?!\d)/gi;
+const groupsIn = (text) => new Set([...String(text || '').matchAll(GROUP_RX)].map((m) => `MPO-${m[1]}`));
+
 function hints(desc) {
-	const up = desc.toUpperCase();
+	const up = desc.toUpperCase().replace(GROUP_RX, ' ');
 	const noYears = up.replace(/\/\s*(?:\d{2})?\d{2}\s*-\s*\d{2}(?!\d)/g, ' '); // 'PO/405/25-26' -> 'PO/405'
 	return {
+		groups: groupsIn(desc),
 		codes: new Set(up.match(CODE_RX) || []),
 		dies: new Set([...up.matchAll(/\bDIE[\s_-]*(?:NO[\s.:-]*)?(\d{1,5})(?!\d)/g)].map((m) => Number(m[1]))),
 		pos: [...expandRanges(noYears, '/').matchAll(/PO\s*(?:NOS?)?[\s.:/-]*([\d][\d\s/&,]*)/g)].flatMap((m) => m[1].split(/[\s/&,]+/).filter(Boolean)),
@@ -299,6 +304,7 @@ function samePo(ln, hh, o) {
 /** Fill each line's order_id / options. Never chooses silently between several orders of one number. */
 export function proposeMapping(inv, candidates) {
 	const headerPos = new Set((inv.po_numbers || []).map(poNumber));
+	const headerGroups = groupsIn((inv.po_numbers || []).join(' , '));
 	const invDate = inv.invoice_date || '9999-12-31';
 	const used = new Set(inv.lines.filter((ln) => ln.order_id).map((ln) => String(ln.order_id)));
 	for (const ln of inv.lines) {
@@ -307,6 +313,8 @@ export function proposeMapping(inv, candidates) {
 		if (ln.job_hint) hh.jobs.add(String(ln.job_hint).split('-')[0]);
 		const linePos = new Set(hh.pos.map(stripZeros));
 		const pos = linePos.size ? linePos : headerPos;
+		const groups = hh.groups.size ? hh.groups : headerGroups;
+		const inGroup = (o) => groups.has(o.po_group?.no);
 		const tiers = [
 			candidates.filter((o) => hh.codes.has(o.order_code)),
 			candidates.filter((o) => linePos.size === 1 && linePos.has(String(o.tool_no))),
@@ -315,15 +323,16 @@ export function proposeMapping(inv, candidates) {
 			candidates.filter((o) => intersects(hh.mis, new Set(o.mis_numbers || []))),
 			candidates.filter((o) => inv.lines.length === 1 && headerPos.size === 1 && headerPos.has(String(o.tool_no))),
 			candidates.filter((o) => samePo(ln, hh, o)),
+			candidates.filter(inGroup), // the shared PO's number: any of its tools
 		];
 		let found = [];
 		let tier = -1;
 		for (let i = 0; i < tiers.length; i++) {
 			let t = tiers[i];
 			if (!t.length) continue;
-			if (i >= 3 && pos.size) {
+			if (i >= 3 && (pos.size || groups.size)) {
 				// a job or MIS match inside the quoted PO numbers wins
-				const inside = t.filter((o) => pos.has(String(o.tool_no)));
+				const inside = t.filter((o) => pos.has(String(o.tool_no)) || inGroup(o));
 				t = inside.length ? inside : t;
 			}
 			found = t;

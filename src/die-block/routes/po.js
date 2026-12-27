@@ -6,7 +6,7 @@ import { db, oid, jsonable } from '../db.js';
 import { h, ApiError } from '../errors.js';
 import { requireRole } from '../auth.js';
 import { loadFile, sendBytes, disposition } from '../files.js';
-import { generatePo, poFilename, emailText, vendorOf } from '../po.js';
+import { generatePo, poFilename, emailText, vendorOf, poTools } from '../po.js';
 import { qbool, qnum } from './orders.js';
 
 const router = Router();
@@ -45,11 +45,18 @@ router.get('/orders/:id/po/bundle.zip', h(async (req, res) => {
 	const x = pick(o, undefined);
 	const parts = [[poFilename(o), (await loadFile(x.file_id)).data]];
 	const names = new Set([parts[0][0]]);
-	const files = o.files || {};
-	for (const fid of [files.main_pdf, ...(files.extra || [])]) {
-		if (!fid) continue;
+	// every tool of a shared PO; a PDF used by several tools goes in once, named after all of them
+	const tools = o.cancelled ? [o] : await poTools(o);
+	const wanted = new Map();
+	for (const x of tools) {
+		for (const fid of [x.files?.main_pdf, ...(x.files?.extra || [])]) {
+			if (fid) wanted.set(String(fid), { fid, codes: [...(wanted.get(String(fid))?.codes || []), x.order_code] });
+		}
+	}
+	for (const { fid, codes } of wanted.values()) {
 		const { doc, data } = await loadFile(fid);
-		let name = doc.original_name;
+		const uses = [...new Set(codes)];
+		let name = o.po_group ? `${uses.length > 4 ? `${uses[0]} and ${uses.length - 1} more` : uses.join(', ')} - ${doc.original_name}` : doc.original_name;
 		while (names.has(name)) name = `1_${name}`;
 		names.add(name);
 		parts.push([name, data]);
@@ -66,7 +73,7 @@ router.get('/orders/:id/po/bundle.zip', h(async (req, res) => {
 
 router.get('/orders/:id/email', h(async (req, res) => {
 	const o = await orderFor(req.params.id);
-	res.json(emailText(o, await vendorOf(o), req.user.name));
+	res.json(emailText(o, await vendorOf(o), req.user.name, o.cancelled ? [o] : await poTools(o)));
 }));
 
 export default router;

@@ -20,6 +20,12 @@
  * impression agreed on the order; its PO numbers start again each financial
  * year (CDC/FOIL-PO/406/26-27, code FJW-26-27-406).
  *
+ * One PO can carry several tools (POST /orders/set, packaging types): each tool is
+ * an order of its own with its own number, and all of them carry the same
+ * po_group { id, no: 'MPO-12', line }. They share the vendor, plant, drop-off and
+ * dates (changing one of these changes it on every tool) and one PO document,
+ * which is made again when a tool on it is edited, cancelled or deleted.
+ *
  * An order made from the Prepress FMS's Create PO carries fms_tool_id. The Job
  * number box takes several jobs (job_code, then more_job_codes); the ones the
  * FMS has needing this tool are kept in fms_more_tool_ids. Every change to the
@@ -27,7 +33,7 @@
  */
 
 import { Router } from 'express';
-import { db, oid, jsonable, nextNumber, utcnow } from '../db.js';
+import { db, oid, jsonable, nextNumber, utcnow, ObjectId } from '../db.js';
 import { h, ApiError } from '../errors.js';
 import { audit } from '../audit.js';
 import { requireRole } from '../auth.js';
@@ -332,8 +338,8 @@ router.get('/orders/repeat-source', prepress, h(async (req, res) => {
 	res.json({ ...jsonable(last), next_repeat_no: await nextRepeatNo(db(), t, toolNo) });
 }));
 
-router.post('/orders', prepress, h(async (req, res) => {
-	const body = parse(OrderIn, req.body);
+/** Everything of a new order that is checked and worked out before it takes a number. Writes nothing. */
+async function prepare(body) {
 	splitJobs(body);
 	const dropOff = dropOffOf(body.plant, body.drop_off);
 	await vendorFor(body.vendor_id);
@@ -343,10 +349,142 @@ router.post('/orders', prepress, h(async (req, res) => {
 	const extras = [];
 	for (const x of body.extra_files) extras.push(await fileFor(x, ['extra', 'keyline', 'artwork'], 'Extra file'));
 	const spec = cleanSpec(body.tool_type, body.spec);
-	const { measurement, est } = await buildMeasurementAndEstimate(body, spec, pdf);
+	return { dropOff, pdf, extras, spec, ...(await buildMeasurementAndEstimate(body, spec, pdf)) };
+}
+
+/** The document of a new order. more: its foil PO number, FMS jobs or shared PO. */
+function newOrder(body, { dropOff, pdf, extras, spec, measurement, est }, toolNo, repeatNo, code, user, more) {
+	const flat = fields(body, spec, measurement, est, pdf, extras);
+	const doc = Object.fromEntries(Object.entries(flat).filter(([k]) => !k.startsWith('files.')));
+	doc.drop_off = dropOff;
+	doc.description = renumberDescription(doc.description, body.repeat_of ?? body.tool_no, toolNo);
+	const now = utcnow();
+	return Object.assign(doc, {
+		tool_type: body.tool_type, tool_no: toolNo, repeat_no: repeatNo, dup_no: 0, order_code: code,
+		files: { main_pdf: flat['files.main_pdf'], extra: flat['files.extra'], po_versions: [] },
+		received: false, received_date: null, billing_status: 'unbilled', invoice_id: null, invoice_line_value: null,
+		cancelled: false, cancel_reason: null, legacy: false, created_by: user._id, created_at: now, updated_at: now,
+		...more,
+	});
+}
+
+/** The last number of a series is given out again. */
+async function giveBackNumber(series, n) {
+	await db().collection('counters').updateOne({ _id: series, next_value: n + 1 }, { $set: { next_value: n } });
+}
+
+const MAX_TOOLS = 30;
+/** What every tool of a shared PO has the same. */
+const SHARED = ['vendor_id', 'order_date', 'plan_date', 'plant', 'drop_off'];
+
+const SetIn = z.object({
+	shared: z.record(z.string(), z.any()), // the order's fields that are the same for every tool
+	tools: z.array(z.object({ copies: z.number().int().min(1).max(MAX_TOOLS).default(1) }).passthrough()).min(1).max(MAX_TOOLS),
+});
+
+/** The first of the tool's own messages, saying which tool it is about. */
+async function ofTool(i, fn) {
+	try {
+		return await fn();
+	} catch (e) {
+		if (e instanceof ApiError) e.message = `Tool ${i + 1}: ${e.message}`;
+		throw e;
+	}
+}
+
+router.post('/orders/set', prepress, h(async (req, res) => {
+	// One PO with several tools: { shared: {...}, tools: [{ ...own fields, copies }] }. All of them are saved, or none.
+	const input = parse(SetIn, req.body);
+	const wanted = [];
+	for (const [i, { copies, ...own }] of input.tools.entries()) {
+		await ofTool(i, async () => {
+			const body = parse(OrderIn, { ...own, ...input.shared });
+			if (!isPackaging(body.tool_type)) throw new ApiError(422, `${TOOL_LABELS[body.tool_type]}: one tool on each PO`);
+			if ((body.repeat_of !== null && body.repeat_of !== undefined) || body.number_edited) throw new ApiError(422, 'On a PO with several tools each one gets the next new number');
+			wanted.push({ body, ready: await prepare(body), copies });
+		});
+	}
+	const each = wanted.flatMap((w) => Array.from({ length: w.copies }, () => w));
+	if (each.length < 2) throw new ApiError(422, 'A shared PO needs two tools or more');
+	if (each.length > MAX_TOOLS) throw new ApiError(422, `At most ${MAX_TOOLS} tools on one PO`);
+	const type = each[0].body.tool_type;
+	if (each.some((w) => w.body.tool_type !== type)) throw new ApiError(422, 'Every tool on one PO must be of the same type');
+	const orders = db().collection('orders');
+	const link = await fmsLink(each[0].body);
+	const group = { id: new ObjectId(), no: `MPO-${await nextNumber('po_group')}` };
+
+	let docs = [];
+	const undo = async () => {
+		await orders.deleteMany({ 'po_group.id': group.id });
+		for (const d of [...docs].reverse()) await giveBackNumber(type, d.tool_no);
+	};
+	try {
+		for (let attempt = 0; ; attempt++) {
+			docs = [];
+			for (const [i, w] of each.entries()) {
+				const [toolNo] = await takeNumber(w.body);
+				docs.push({ _id: new ObjectId(), ...newOrder(w.body, w.ready, toolNo, 0, orderCode(type, toolNo, 0), req.user, { ...link, po_group: { ...group, line: i + 1 } }) });
+			}
+			try {
+				await orders.insertMany(docs);
+				break;
+			} catch (e) {
+				if (e?.code !== 11000) throw e;
+				if (attempt >= 4) throw new ApiError(409, 'Could not take free numbers, please save again');
+				await orders.deleteMany({ 'po_group.id': group.id });
+			}
+		}
+		await generatePo(docs[0], req.user, 'order saved');
+	} catch (e) {
+		await undo();
+		throw e;
+	}
+	for (const d of docs) await audit(req.user, 'order', d._id, 'create', null, d);
+	await linkAndStore(docs);
+	await syncOrder(docs[0]);
+	const saved = await orders.find({ 'po_group.id': group.id }).sort({ 'po_group.line': 1 }).toArray();
+	res.json({ po_no: group.no, orders: saved.map(view) });
+}));
+
+/** The other tools on this order's shared PO that are not cancelled. */
+async function othersOnPo(o) {
+	if (!o.po_group) return [];
+	return db().collection('orders').find({ 'po_group.id': o.po_group.id, _id: { $ne: o._id }, cancelled: { $ne: true } }).sort({ 'po_group.line': 1 }).toArray();
+}
+
+/** A tool left the shared PO (cancelled or deleted): the PO is made again without it. */
+async function remakeSharedPo(o, user, reason) {
+	const [other] = await othersOnPo(o);
+	if (other) await generatePo(other, user, reason);
+}
+
+/**
+ * The vendor, plant, drop-off and dates of the other tools on the PO, when this
+ * edit changes them: -> [{ order, set }]. The tentative value is worked out again,
+ * as the vendor and the date decide the rate card.
+ */
+async function sharedChanges(o, upd) {
+	const same = (a, b) => JSON.stringify(jsonable(a ?? null)) === JSON.stringify(jsonable(b ?? null));
+	const changed = SHARED.filter((k) => !same(o[k], upd[k]));
+	if (!changed.length) return [];
+	const out = [];
+	for (const x of await othersOnPo(o)) {
+		if (x.invoice_id || x.billing_status === 'billed') throw new ApiError(409, `${x.order_code} on the same PO is billed, so the vendor, plant, drop-off and dates can no longer be changed`);
+		const set = Object.fromEntries(SHARED.map((k) => [k, upd[k]]));
+		if (changed.includes('vendor_id') || changed.includes('order_date')) {
+			const body = { tool_type: x.tool_type, vendor_id: String(upd.vendor_id), order_date: upd.order_date, figures: x.measurement?.used ?? {}, ups: x.ups };
+			set.estimate = (await buildMeasurementAndEstimate(body, x.spec || {}, null)).est;
+		}
+		out.push({ order: x, set });
+	}
+	return out;
+}
+
+router.post('/orders', prepress, h(async (req, res) => {
+	const body = parse(OrderIn, req.body);
+	const ready = await prepare(body);
 	const orders = db().collection('orders');
 	const link = await fmsLink(body);
-
 	for (let attempt = 0; attempt < 5; attempt++) {
 		let toolNo;
 		let repeatNo = 0;
@@ -365,18 +503,7 @@ router.post('/orders', prepress, h(async (req, res) => {
 			if ((body.repeat_of === null || body.repeat_of === undefined) && body.number_edited) throw new ApiError(409, `${code} already exists`);
 			continue;
 		}
-		const flat = fields(body, spec, measurement, est, pdf, extras);
-		const doc = Object.fromEntries(Object.entries(flat).filter(([k]) => !k.startsWith('files.')));
-		doc.drop_off = dropOff;
-		doc.description = renumberDescription(doc.description, body.repeat_of ?? body.tool_no, toolNo);
-		const now = utcnow();
-		Object.assign(doc, {
-			tool_type: body.tool_type, tool_no: toolNo, repeat_no: repeatNo, dup_no: 0, order_code: code,
-			files: { main_pdf: flat['files.main_pdf'], extra: flat['files.extra'], po_versions: [] },
-			received: false, received_date: null, billing_status: 'unbilled', invoice_id: null, invoice_line_value: null,
-			cancelled: false, cancel_reason: null, legacy: false, created_by: req.user._id, created_at: now, updated_at: now,
-			...(po || {}), ...link,
-		});
+		const doc = newOrder(body, ready, toolNo, repeatNo, code, req.user, { ...(po || {}), ...link });
 		try {
 			doc._id = (await orders.insertOne(doc)).insertedId;
 		} catch (e) {
@@ -457,7 +584,12 @@ router.put('/orders/:id', prepress, h(async (req, res) => {
 	for (const id of keepTools) if (!upd.fms_more_tool_ids.some((x) => String(x) === String(id))) upd.fms_more_tool_ids.push(id);
 	upd.updated_at = utcnow();
 	upd.updated_by = req.user._id;
+	const others = await sharedChanges(o, upd);
 	await orders.updateOne({ _id: o._id }, { $set: upd });
+	for (const { order, set } of others) {
+		await orders.updateOne({ _id: order._id }, { $set: { ...set, updated_at: upd.updated_at, updated_by: req.user._id } });
+		await audit(req.user, 'order', order._id, 'edit', auditView(order), auditView({ ...order, ...set }));
+	}
 	let after = await orders.findOne({ _id: o._id });
 	await audit(req.user, 'order', o._id, 'edit', auditView(o), auditView(after));
 	// a job added to the PO becomes Ordered, one taken off goes back to Required
@@ -466,6 +598,7 @@ router.put('/orders/:id', prepress, h(async (req, res) => {
 	if (['job_code', 'more_job_codes', 'mis_numbers', 'order_date', 'plant', 'description'].some((k) => JSON.stringify(o[k] ?? null) !== JSON.stringify(after[k] ?? null)) || !o.erp) {
 		await linkAndStore([after]);
 	}
+	if (others.length) await linkAndStore(others.map(({ order, set }) => ({ ...order, ...set })));
 	after = await orders.findOne({ _id: o._id });
 	res.json(view(after));
 }));
@@ -481,10 +614,11 @@ router.delete('/orders/:id', requireRole('prepress'), h(async (req, res) => {
 	// the last number of its series is given out again
 	if (!o.repeat_no && !o.dup_no && o.tool_no) {
 		const series = o.tool_type === 'foil_work' ? `foil_work:${o.po_fy}` : o.tool_type;
-		await db().collection('counters').updateOne({ _id: series, next_value: o.tool_no + 1 }, { $set: { next_value: o.tool_no } });
+		await giveBackNumber(series, o.tool_no);
 	}
 	await audit(req.user, 'order', o._id, 'delete', o, null);
 	await syncOrder(o);
+	await remakeSharedPo(o, req.user, `${o.order_code} deleted`);
 	res.json({ ok: true, deleted: o.order_code });
 }));
 
@@ -498,6 +632,7 @@ router.post('/orders/:id/cancel', requireRole('admin'), h(async (req, res) => {
 	await orders.updateOne({ _id: o._id }, { $set: upd });
 	await audit(req.user, 'order', o._id, 'cancel', { cancelled: false }, upd);
 	await syncOrder(o);
+	await remakeSharedPo(o, req.user, `${o.order_code} cancelled`);
 	res.json({ ok: true, status: 'cancelled' });
 }));
 

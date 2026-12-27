@@ -57,7 +57,7 @@ router.get('/fms-tools', h(async (req, res) => {
 	if (toolType && !TOOL_TYPES.includes(toolType)) throw new ApiError(422, 'tool_type: unknown');
 	let order = null;
 	if (req.query.order) {
-		order = await db().collection('orders').findOne({ _id: oid(String(req.query.order), 'Order not found') }, { projection: { fms_tool_id: 1, fms_more_tool_ids: 1 } });
+		order = await db().collection('orders').findOne({ _id: oid(String(req.query.order), 'Order not found') }, { projection: { fms_tool_id: 1, fms_more_tool_ids: 1, po_group: 1 } });
 		if (!order) throw new ApiError(404, 'Order not found');
 	}
 	if (!toolType && !order) throw new ApiError(422, 'tool_type or order: required');
@@ -71,7 +71,7 @@ router.get('/fms-tools/match', h(async (req, res) => {
 	const date = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || '')) ? String(req.query.date) : null;
 	let order = null;
 	if (req.query.order) {
-		order = await db().collection('orders').findOne({ _id: oid(String(req.query.order), 'Order not found') }, { projection: { fms_tool_id: 1, fms_more_tool_ids: 1 } });
+		order = await db().collection('orders').findOne({ _id: oid(String(req.query.order), 'Order not found') }, { projection: { fms_tool_id: 1, fms_more_tool_ids: 1, po_group: 1 } });
 		if (!order) throw new ApiError(404, 'Order not found');
 	}
 	res.json(await matchJobs({ toolType, plant: req.query.plant ? String(req.query.plant) : null, date, codes, order }));
