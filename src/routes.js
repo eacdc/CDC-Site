@@ -9805,9 +9805,7 @@ router.get('/jobs/possible-completed-jobs', async (req, res) => {
       (
           SELECT
               fgd.JobBookingID,
-              SUM(ISNULL(fgd.outercarton,0)
-                  * ISNULL(fgd.innercarton,0)
-                  * ISNULL(fgd.quantityperpack,0)
+              SUM(CAST(ISNULL(fgd.ReceiptQuantity, 0) AS INT)
               ) AS GpnUnits
           FROM FinishGoodsTransactionMain fgm
           JOIN FinishGoodsTransactionDetail fgd
