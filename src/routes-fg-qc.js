@@ -53,9 +53,9 @@ const MIN_QC_LOT_QTY = Number(process.env.FGQC_MIN_LOT_QTY || 50);
 /*
  * The lot is the GPN, so lot size is what this GPN delivered, in pieces.
  *
- * outercarton x innercarton x quantityperpack is how the rest of this codebase
- * already reads a GPN — see GPNAgg in src/job-card-queries.js. (A dispatch note
- * drops the outer carton; a GPN does not.)
+ * ReceiptQuantity is this job's own packed pieces. Do not use outercarton x
+ * innercarton x quantityperpack: on a mixed box only the first job's row carries
+ * the carton, so every other job would read 0. See sql/packing-slip/007.
  *
  * GetPendingFGQCList reports a LotSize of its own, and it is the job quantity,
  * not the GPN's. Matching a sampling plan against that asks for a sample drawn
@@ -67,9 +67,7 @@ SELECT
   fgd.FGTransactionID,
   fgd.JobBookingID,
   SUM(
-    ISNULL(fgd.outercarton, 0)
-    * ISNULL(fgd.innercarton, 0)
-    * ISNULL(fgd.quantityperpack, 0)
+    CAST(ISNULL(fgd.ReceiptQuantity, 0) AS INT)
   ) AS GpnUnits
 FROM dbo.FinishGoodsTransactionDetail fgd
 WHERE ISNULL(fgd.IsDeletedTransaction, 0) = 0

@@ -430,9 +430,7 @@ GPNAgg AS (
     SELECT
         fgd.JobBookingID,
         SUM(
-            ISNULL(fgd.outercarton, 0)
-            * ISNULL(fgd.innercarton, 0)
-            * ISNULL(fgd.quantityperpack, 0)
+            CAST(ISNULL(fgd.ReceiptQuantity, 0) AS INT)
         ) AS GpnUnits
     FROM dbo.FinishGoodsTransactionMain fgm
     JOIN dbo.FinishGoodsTransactionDetail fgd
