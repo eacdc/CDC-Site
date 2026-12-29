@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   financialYearStart, firstJobNo, toPoItem, toStockRow, DELIVERY_ADDRESSES, PAYMENT_TERMS,
-  poNumber, normalisePaymentTerms,
+  poNumber, normalisePaymentTerms, validPaymentTerms,
 } from '../services/po.js';
 
 test('the next PO number is in the ERP\'s own format', () => {
@@ -14,16 +14,28 @@ test('the next PO number is in the ERP\'s own format', () => {
   assert.equal(poNumber(1, 2099), 'PO00001_99_00');
 });
 
-test('the ERP\'s free-text payment terms become one of the fixed list', () => {
+test('the ERP\'s free-text payment terms take the tool\'s own wording', () => {
   assert.equal(normalisePaymentTerms('Payment in 90 Days\t'), 'Payment in 90 Days');
   assert.equal(normalisePaymentTerms('Payment in45Days'), 'Payment in 45 Days');
   assert.equal(normalisePaymentTerms('90 DAYS'), 'Payment in 90 Days');
   assert.equal(normalisePaymentTerms('Payment in 30 Days,Payment in 90 Days'), 'Payment in 30 Days');
   assert.equal(normalisePaymentTerms('IMMIDIATE'), 'Immediate');
   assert.equal(normalisePaymentTerms('advance\t'), 'Advance');
-  assert.equal(normalisePaymentTerms('Payment in 18 Days'), null, 'not on the list');
+  assert.equal(normalisePaymentTerms('Payment in 18 Days'), 'Payment in 18 Days', 'days that are not on the list are kept');
+  assert.equal(normalisePaymentTerms('Payment in 07 Days'), 'Payment in 7 Days');
+  assert.equal(normalisePaymentTerms('Payment in 0 Days'), null);
+  assert.equal(normalisePaymentTerms('Payment in 900 Days'), null);
   assert.equal(normalisePaymentTerms('URGENT'), null);
   assert.equal(normalisePaymentTerms(''), null);
+});
+
+test('a PO takes the listed payment terms or any 1 to 365 days, in one spelling', () => {
+  for (const t of [...PAYMENT_TERMS, 'Payment in 1 Days', 'Payment in 18 Days', 'Payment in 365 Days']) {
+    assert.equal(validPaymentTerms(t), true, t);
+  }
+  for (const t of ['', null, undefined, 18, 'other', '18 days', 'Payment in 0 Days', 'Payment in 018 Days', 'Payment in 366 Days', 'Payment in 18 Days, urgent']) {
+    assert.equal(validPaymentTerms(t), false, String(t));
+  }
 });
 
 test('the financial year starts on 1 April', () => {

@@ -41,7 +41,7 @@ import { supplierLedgers } from './erp-ledgers.js';
 import { normaliseGstin } from './supplier-groups.js';
 import { jobsById, clientsById } from './po-jobs.js';
 import {
-  DELIVERY_ADDRESSES, PAYMENT_TERMS, TRANSPORT_MODES, PURCHASE_DIVISION, CURRENCY_CODE,
+  DELIVERY_ADDRESSES, validPaymentTerms, TRANSPORT_MODES, PURCHASE_DIVISION, CURRENCY_CODE,
   bufferStock, toPoItem, firstJobNo, supplierLastPaid,
 } from './po.js';
 
@@ -103,7 +103,7 @@ export async function preparePo(site, body, { orderId = null, edit = null } = {}
 
   const address = (DELIVERY_ADDRESSES[site] || []).find((a) => a.id === b.deliveryAddressId);
   if (!address) problems.push('Choose where the goods are delivered.');
-  if (!PAYMENT_TERMS.includes(b.paymentTerms)) problems.push('Choose the payment terms.');
+  if (!validPaymentTerms(b.paymentTerms)) problems.push('Choose the payment terms.');
   if (!TRANSPORT_MODES.includes(b.transport)) problems.push('Choose the mode of transport.');
 
   const raw = Array.isArray(b.lines) ? b.lines : [];

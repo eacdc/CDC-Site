@@ -37,9 +37,25 @@ export const DELIVERY_ADDRESSES = {
   ],
 };
 
-/** A fixed list instead of the ERP's free text, which holds about 20 spellings of the same terms. */
+/**
+ * The usual choices, instead of the ERP's free text, which holds about 20
+ * spellings of the same terms. Any other number of days is typed as a number
+ * (Manu, 29 Dec 2026), so it too is always written "Payment in 18 Days".
+ */
 export const PAYMENT_TERMS = ['Advance', 'Immediate', 'Payment in 30 Days', 'Payment in 45 Days',
   'Payment in 60 Days', 'Payment in 75 Days', 'Payment in 90 Days', 'Payment in 120 Days'];
+
+/** Days of credit a buyer may type. */
+export const PAYMENT_DAYS_MAX = 365;
+
+const paymentInDays = (n) => (n >= 1 && n <= PAYMENT_DAYS_MAX ? `Payment in ${n} Days` : null);
+
+/** One of PAYMENT_TERMS, or "Payment in N Days" for 1 to PAYMENT_DAYS_MAX days, written exactly so. */
+export function validPaymentTerms(text) {
+  if (PAYMENT_TERMS.includes(text)) return true;
+  const m = String(text || '').match(/^Payment in (\d{1,3}) Days$/);
+  return Boolean(m) && paymentInDays(Number(m[1])) === text;
+}
 
 /** What the ERP's PO screen starts with. Every PO this year carries COM and INR. */
 export const DEFAULT_PAYMENT_TERMS = 'Payment in 30 Days';
@@ -48,7 +64,7 @@ export const CURRENCY_CODE = 'INR';
 
 /**
  * The ERP's free-text terms ("Payment in45Days", "IMMIDIATE", "90 DAYS",
- * "Payment in 90 Days\t") as one of PAYMENT_TERMS, or null.
+ * "Payment in 90 Days\t") in the tool's own wording (validPaymentTerms), or null.
  */
 export function normalisePaymentTerms(text) {
   const t = String(text || '').trim().toLowerCase();
@@ -56,9 +72,7 @@ export function normalisePaymentTerms(text) {
   if (/advance/.test(t)) return 'Advance';
   if (/imm?[ie]d/.test(t)) return 'Immediate';
   const m = t.match(/(\d+)\s*day/);
-  if (!m) return null;
-  const label = `Payment in ${Number(m[1])} Days`;
-  return PAYMENT_TERMS.includes(label) ? label : null;
+  return m ? paymentInDays(Number(m[1])) : null;
 }
 
 export const TRANSPORT_MODES = ['By Road', 'By Hand', 'Courier', 'By Air'];
@@ -108,6 +122,7 @@ export async function poReference(site, { today = new Date() } = {}) {
       pan: c.PAN || null,
     },
     paymentTerms: PAYMENT_TERMS,
+    paymentDaysMax: PAYMENT_DAYS_MAX,
     transportModes: TRANSPORT_MODES,
     terms: PO_TERMS,
   };
