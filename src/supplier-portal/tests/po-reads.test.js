@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  financialYearStart, firstJobNo, toPoItem, toStockRow, DELIVERY_ADDRESSES, PAYMENT_TERMS,
+  financialYearStart, firstJobNo, toPoItem, toStockRow, DELIVERY_ADDRESSES, PAYMENT_TERMS, DEFAULT_PAYMENT_TERMS,
   poNumber, normalisePaymentTerms, validPaymentTerms,
 } from '../services/po.js';
 
@@ -91,4 +91,6 @@ test('delivery points and payment terms are fixed lists, per plant', () => {
   assert.equal(DELIVERY_ADDRESSES.AHM.length, 1);
   assert.ok(!/rn/.test(DELIVERY_ADDRESSES.AHM[0].address.replace(/Corner|Barn/gi, '')), 'no literal rn line breaks');
   assert.ok(PAYMENT_TERMS.includes('Payment in 90 Days'));
+  assert.equal(DEFAULT_PAYMENT_TERMS, 'Payment in 90 Days');
+  assert.ok(PAYMENT_TERMS.includes(DEFAULT_PAYMENT_TERMS), 'the default is a listed choice');
 });

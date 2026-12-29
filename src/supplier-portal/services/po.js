@@ -40,7 +40,7 @@ export const DELIVERY_ADDRESSES = {
 /**
  * The usual choices, instead of the ERP's free text, which holds about 20
  * spellings of the same terms. Any other number of days is typed as a number
- * (Manu, 29 Dec 2026), so it too is always written "Payment in 18 Days".
+ * (Manu, 29 Dec 2026), so it too is always written "Payment in 21 Days".
  */
 export const PAYMENT_TERMS = ['Advance', 'Immediate', 'Payment in 30 Days', 'Payment in 45 Days',
   'Payment in 60 Days', 'Payment in 75 Days', 'Payment in 90 Days', 'Payment in 120 Days'];
@@ -57,8 +57,13 @@ export function validPaymentTerms(text) {
   return Boolean(m) && paymentInDays(Number(m[1])) === text;
 }
 
-/** What the ERP's PO screen starts with. Every PO this year carries COM and INR. */
-export const DEFAULT_PAYMENT_TERMS = 'Payment in 30 Days';
+/**
+ * What every new PO starts with, whatever the supplier's last PO said (Manu,
+ * 29 Dec 2026). Other terms belong to one PO only: the one they were chosen on.
+ */
+export const DEFAULT_PAYMENT_TERMS = 'Payment in 90 Days';
+
+/** Every PO this year carries COM and INR. */
 export const PURCHASE_DIVISION = 'COM';
 export const CURRENCY_CODE = 'INR';
 
@@ -256,8 +261,7 @@ function toSupplier(ledger) {
 
 /**
  * The supplier dropdown: every supplier ordered from since the start of last
- * financial year (about 150 in Kolkata), as the ERP lists them. Each carries
- * the payment terms of its last PO, which the screen starts with.
+ * financial year (about 150 in Kolkata), as the ERP lists them.
  */
 export async function poSuppliers(site, { today = new Date() } = {}) {
   assertSite(site);
@@ -267,7 +271,7 @@ export async function poSuppliers(site, { today = new Date() } = {}) {
     supplierLedgers(site),
     query(site, `
       WITH P AS (
-        SELECT ITM.LedgerID, ITM.TermsOfPayment, ITM.VoucherDate,
+        SELECT ITM.LedgerID, ITM.VoucherDate,
                ROW_NUMBER() OVER (PARTITION BY ITM.LedgerID ORDER BY ITM.VoucherDate DESC, ITM.TransactionID DESC) AS rn
         FROM ItemTransactionMain ITM
         WHERE ITM.CompanyID = @companyId
@@ -275,7 +279,7 @@ export async function poSuppliers(site, { today = new Date() } = {}) {
           AND ITM.VoucherDate >= @since
           AND ISNULL(ITM.IsDeletedTransaction,0) = 0
       )
-      SELECT LedgerID, TermsOfPayment, VoucherDate FROM P WHERE rn = 1
+      SELECT LedgerID, VoucherDate FROM P WHERE rn = 1
     `, { companyId: COMPANY_ID, po: VOUCHER.PURCHASE_ORDER, since: { type: sql.Date, value: since } }),
   ]);
   const lastPo = new Map(lastPos.map((r) => [Number(r.LedgerID), r]));
@@ -286,7 +290,6 @@ export async function poSuppliers(site, { today = new Date() } = {}) {
       return {
         ...toSupplier(l),
         lastPoDate: po.VoucherDate || null,
-        paymentTerms: normalisePaymentTerms(po.TermsOfPayment),
       };
     })
     .sort((a, b) => a.name.localeCompare(b.name));
