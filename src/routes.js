@@ -1996,6 +1996,7 @@ router.get('/jobs/diagnostics', async (req, res) => {
 				  AND MachineID IS NOT NULL;
 
 				SELECT
+					jsr.ScheduleSequenceID,
 					c.JobCardContentNo,
 					c.PlanContName                                   AS ComponentName,
 					j.JobBookingNo,
@@ -2058,9 +2059,254 @@ router.get('/jobs/diagnostics', async (req, res) => {
 				         LEN(jsr.JobCardFormNo), jsr.JobCardFormNo
 			`);
 
-		return res.json({ status: true, rows: result.recordset || [] });
+		// Past online/offline changes for these rows, newest first. Kept in its own
+		// query and its own try/catch so the page still works in a database where
+		// the log table has not been created yet.
+		let changes = [];
+		try {
+			const history = await pool.request()
+				.input('Search', sql.NVarChar(120), `%${search}%`)
+				.query(`
+					IF OBJECT_ID('dbo.CDCWeb_OnlineFlagChangeLog', 'U') IS NOT NULL
+					BEGIN
+						SELECT
+							l.ChangeID,
+							l.ScheduleSequenceID,
+							l.JobCardContentNo,
+							l.JobCardFormNo,
+							l.ProcessID,
+							l.ProcessName,
+							CAST(l.OldIsOnlineProcess AS INT) AS OldIsOnlineProcess,
+							CAST(l.NewIsOnlineProcess AS INT) AS NewIsOnlineProcess,
+							l.ChangeComment,
+							l.ChangedByUserName,
+							-- a literal string, so nothing downstream can shift the clock
+							CONVERT(VARCHAR(19), l.ChangedOn, 120) AS ChangedOn
+						FROM dbo.CDCWeb_OnlineFlagChangeLog l
+						JOIN dbo.JobScheduleRelease jsr
+						     ON jsr.ScheduleSequenceID = l.ScheduleSequenceID
+						JOIN dbo.JobBookingJobCardContents c
+						     ON c.JobBookingJobCardContentsID = jsr.JobBookingJobCardContentsID
+						WHERE c.JobCardContentNo LIKE @Search
+						ORDER BY l.ChangeID DESC;
+					END
+				`);
+			changes = history?.recordset || [];
+		} catch (historyErr) {
+			console.warn('Job diagnostics: change log unavailable:', historyErr?.message || historyErr);
+		}
+
+		return res.json({ status: true, rows: result.recordset || [], changes });
 	} catch (err) {
 		console.error('Job diagnostics error:', err);
+		return res.status(500).json({ status: false, error: err.message || 'Internal server error' });
+	}
+});
+
+/** Shortest reason we accept for an online/offline change. */
+const ONLINE_FLAG_COMMENT_MIN = 10;
+
+/**
+ * Admin-only: turn one scheduled process online or offline.
+ *
+ * The flag decides whether the ERP treats the process as printed in the same
+ * run as another one, and the app only shows processes that are NOT online, so
+ * this is a planning change and not just a display setting. Every change needs
+ * a written reason, and the reason is written to dbo.CDCWeb_OnlineFlagChangeLog
+ * inside the same transaction as the update, so a change can never exist
+ * without the reason for it.
+ */
+router.post('/jobs/online-flag', async (req, res) => {
+	let transaction = null;
+
+	// Rolls back at most once, so a rollback that itself fails is never retried.
+	const abandon = async () => {
+		const open = transaction;
+		transaction = null;
+		if (!open) return;
+		try {
+			await open.rollback();
+		} catch (rollbackErr) {
+			console.error('Online-flag rollback failed:', rollbackErr);
+		}
+	};
+
+	try {
+		const body = req.body || {};
+
+		const selectedDatabase = String(body.database || '').toUpperCase();
+		if (selectedDatabase !== 'KOL' && selectedDatabase !== 'AHM') {
+			return res.status(400).json({ status: false, error: 'Invalid or missing database (must be KOL or AHM)' });
+		}
+
+		// The real gate. The browser also hides the button from non-admins, but
+		// that is only cosmetic — anyone can edit their own browser storage.
+		const pin = body.pin != null ? String(body.pin).trim() : '';
+		if (pin !== CDC_WEB_ADMIN_APP_PIN) {
+			logAuth('Online-flag change rejected - wrong PIN', {
+				route: '/jobs/online-flag',
+				ip: req.ip,
+				username: body.username ?? null,
+				scheduleSequenceId: body.scheduleSequenceId ?? null
+			});
+			return res.status(403).json({ status: false, error: 'Administrator PIN is wrong. Nothing was changed.' });
+		}
+
+		const scheduleSequenceId = Number(body.scheduleSequenceId);
+		if (!Number.isInteger(scheduleSequenceId) || scheduleSequenceId <= 0) {
+			return res.status(400).json({ status: false, error: 'Missing or invalid scheduleSequenceId' });
+		}
+
+		const newValue = Number(body.newValue);
+		if (newValue !== 0 && newValue !== 1) {
+			return res.status(400).json({ status: false, error: 'newValue must be 0 (offline) or 1 (online)' });
+		}
+
+		const comment = String(body.comment || '').trim();
+		if (comment.length < ONLINE_FLAG_COMMENT_MIN) {
+			return res.status(400).json({
+				status: false,
+				error: `Please write why this is being changed — at least ${ONLINE_FLAG_COMMENT_MIN} characters.`
+			});
+		}
+		if (comment.length > 1000) {
+			return res.status(400).json({ status: false, error: 'The reason is too long (1000 characters maximum).' });
+		}
+
+		const changedByUserName = String(body.username || '').trim().slice(0, 100) || null;
+		const userIdNum = Number(body.userId);
+		const changedByUserId = Number.isInteger(userIdNum) && userIdNum > 0 ? userIdNum : null;
+
+		const pool = await getPool(selectedDatabase);
+
+		// Without the log table a change could be made with no record of why, so
+		// refuse before touching anything.
+		const tableCheck = await pool.request()
+			.query("SELECT OBJECT_ID('dbo.CDCWeb_OnlineFlagChangeLog', 'U') AS tableId");
+		if (!tableCheck?.recordset?.[0]?.tableId) {
+			return res.status(500).json({
+				status: false,
+				error: `The change log table does not exist in ${selectedDatabase}, so the reason cannot be saved and no change was made. `
+					+ 'Ask the DBA to run sql/CDCWeb_OnlineFlagChangeLog.sql on this database first.'
+			});
+		}
+
+		transaction = new sql.Transaction(pool);
+		await transaction.begin();
+
+		// UPDLOCK so two people cannot flip the same row at the same moment.
+		const current = await new sql.Request(transaction)
+			.input('ScheduleSequenceID', sql.Int, scheduleSequenceId)
+			.query(`
+				SELECT TOP (2)
+					jsr.ScheduleSequenceID,
+					jsr.JobCardFormNo,
+					jsr.ProcessID,
+					jsr.Status,
+					CAST(ISNULL(jsr.IsOnlineProcess, 0) AS INT)      AS IsOnlineProcess,
+					CAST(ISNULL(jsr.IsDeletedTransaction, 0) AS INT) AS IsDeleted,
+					c.JobCardContentNo,
+					pm.ProcessName
+				FROM dbo.JobScheduleRelease jsr WITH (UPDLOCK, HOLDLOCK)
+				LEFT JOIN dbo.JobBookingJobCardContents c
+				     ON c.JobBookingJobCardContentsID = jsr.JobBookingJobCardContentsID
+				LEFT JOIN dbo.ProcessMaster pm
+				     ON pm.ProcessID = jsr.ProcessID
+				WHERE jsr.ScheduleSequenceID = @ScheduleSequenceID
+			`);
+
+		const matches = current?.recordset || [];
+		if (matches.length === 0) {
+			await abandon();
+			return res.status(404).json({ status: false, error: 'That scheduled process no longer exists. Search the job again.' });
+		}
+		if (matches.length > 1) {
+			await abandon();
+			return res.status(500).json({ status: false, error: 'More than one schedule row has that id, so nothing was changed.' });
+		}
+
+		const row = matches[0];
+		if (Number(row.IsDeleted) === 1) {
+			await abandon();
+			return res.status(400).json({ status: false, error: 'That schedule row is marked deleted, so it cannot be changed here.' });
+		}
+
+		const oldValue = Number(row.IsOnlineProcess);
+		if (oldValue === newValue) {
+			await abandon();
+			return res.status(409).json({
+				status: false,
+				error: `This process is already marked ${newValue === 1 ? 'online' : 'offline'}. Search the job again to see the current state.`
+			});
+		}
+
+		const updated = await new sql.Request(transaction)
+			.input('ScheduleSequenceID', sql.Int, scheduleSequenceId)
+			.input('NewValue', sql.Bit, newValue)
+			.query(`
+				UPDATE dbo.JobScheduleRelease
+				SET IsOnlineProcess = @NewValue
+				WHERE ScheduleSequenceID = @ScheduleSequenceID;
+				SELECT @@ROWCOUNT AS Affected;
+			`);
+
+		const affected = Number(updated?.recordset?.[0]?.Affected ?? 0);
+		if (affected !== 1) {
+			await abandon();
+			return res.status(500).json({
+				status: false,
+				error: `The update would have changed ${affected} rows instead of 1, so it was cancelled.`
+			});
+		}
+
+		await new sql.Request(transaction)
+			.input('ScheduleSequenceID', sql.Int, scheduleSequenceId)
+			.input('JobCardContentNo', sql.NVarChar(120), row.JobCardContentNo ?? null)
+			.input('JobCardFormNo', sql.NVarChar(120), row.JobCardFormNo ?? null)
+			.input('ProcessID', sql.Int, row.ProcessID ?? null)
+			.input('ProcessName', sql.NVarChar(200), row.ProcessName ?? null)
+			.input('OldValue', sql.Bit, oldValue)
+			.input('NewValue', sql.Bit, newValue)
+			.input('ChangeComment', sql.NVarChar(1000), comment)
+			.input('ChangedByUserName', sql.NVarChar(100), changedByUserName)
+			.input('ChangedByUserID', sql.Int, changedByUserId)
+			.query(`
+				INSERT INTO dbo.CDCWeb_OnlineFlagChangeLog
+					(ScheduleSequenceID, JobCardContentNo, JobCardFormNo, ProcessID, ProcessName,
+					 OldIsOnlineProcess, NewIsOnlineProcess, ChangeComment, ChangedByUserName, ChangedByUserID)
+				VALUES
+					(@ScheduleSequenceID, @JobCardContentNo, @JobCardFormNo, @ProcessID, @ProcessName,
+					 @OldValue, @NewValue, @ChangeComment, @ChangedByUserName, @ChangedByUserID);
+			`);
+
+		await transaction.commit();
+		transaction = null;
+
+		logAuth('Online-flag changed', {
+			route: '/jobs/online-flag',
+			ip: req.ip,
+			database: selectedDatabase,
+			scheduleSequenceId,
+			jobCardContentNo: row.JobCardContentNo ?? null,
+			jobCardFormNo: row.JobCardFormNo ?? null,
+			processId: row.ProcessID ?? null,
+			oldValue,
+			newValue,
+			changedByUserName
+		});
+
+		return res.json({
+			status: true,
+			scheduleSequenceId,
+			jobCardContentNo: row.JobCardContentNo ?? null,
+			jobCardFormNo: row.JobCardFormNo ?? null,
+			processName: row.ProcessName ?? null,
+			oldValue,
+			newValue
+		});
+	} catch (err) {
+		await abandon();
+		console.error('Online-flag change error:', err);
 		return res.status(500).json({ status: false, error: err.message || 'Internal server error' });
 	}
 });
