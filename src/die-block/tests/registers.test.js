@@ -201,6 +201,31 @@ test('new orders: a commercial die priced per square inch, and foil job work num
 	assert.deepEqual(r.body.rows?.map((o) => o.order_code) ?? r.body.map((o) => o.order_code), ['FJW-26-27-2']);
 });
 
+test('bills: EP has no rate, so its bill waits for a written reason, not for a rate card', async () => {
+	const c = t.client();
+	await c.login();
+	await c.post('/vendors', { name: 'Epsilon Works', state: 'Home State', tool_types: ['ep'] });
+	const ep = (await c.post('/orders', {
+		tool_type: 'ep', order_date: '2026-11-20', vendor_id: await vendorId(c, 'Epsilon Works'), job_code: 'J01234', description: 'J01234_SAMPLE CARD', spec: { sq_inch: 50 },
+	})).body;
+	assert.equal(ep.order_code, 'EP-1');
+	const v = await uploadBill(c, 'Epsilon Works', {
+		invoice_no: 'E-7', invoice_date: '2026-11-29', po_numbers: [],
+		lines: [{ description: 'EP-1 SAMPLE CARD', items: [{ label: 'EP', qty: 1, rate: 1200, amount: 1200 }], line_total: 1200 }],
+		header_charges: [], taxable_value: 1200, cgst: 108, sgst: 108, igst: 0, round_off: 0, total: 1416,
+	});
+	assert.equal(v.lines[0].order_id, ep.id);
+	let r = await c.post(`/invoices/${v.id}/confirm`, bodyFrom(v));
+	assert.equal(r.status, 200, r.text);
+	const open = r.body.checks.filter((x) => !x.passed);
+	assert.deepEqual(open.map((x) => [x.code, x.blocking]), [['no_estimate', false]]);
+	assert.match(open[0].message, /EP has no fixed rate/);
+	assert.equal(r.body.status, 'held');
+	r = await c.post(`/invoices/${v.id}/reasons`, { reasons: { [open[0].key]: 'Amount agreed with the vendor' } });
+	assert.equal(r.status, 200, r.text);
+	assert.match(r.body.status, /^passed/);
+});
+
 test('bills: foil job work is matched by its PO number and checked against the PO amount; a commercial die by its die number', async () => {
 	const c = t.client();
 	await c.login();

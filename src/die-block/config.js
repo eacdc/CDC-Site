@@ -28,17 +28,19 @@
 /**
  * Order types. The packaging ones (die, emboss_block, foil_block) are measured
  * from the PDF. The commercial ones and positive and negative films are priced per square
- * inch. Foil job work is a PO for foil stamping at an agreed rate per piece.
+ * inch. EP has the same fields as a film but no fixed rate. Foil job work is a PO for foil stamping at an agreed rate per piece.
  * Each type is its own number series.
  */
 export const PACKAGING_TYPES = ['die', 'emboss_block', 'foil_block'];
-export const SQ_INCH_TYPES = ['com_die', 'com_emboss', 'com_foil', 'film', 'neg_film'];
+export const SQ_INCH_TYPES = ['com_die', 'com_emboss', 'com_foil', 'film', 'neg_film', 'ep'];
 export const TOOL_TYPES = [...PACKAGING_TYPES, ...SQ_INCH_TYPES, 'foil_work'];
 export const TOOL_LABELS = {
 	die: 'Cutting die', emboss_block: 'Emboss block', foil_block: 'Foil block',
 	com_die: 'Commercial die', com_emboss: 'Commercial emboss block', com_foil: 'Commercial foil block',
-	film: 'Positive film', neg_film: 'Negative film', foil_work: 'Foil job work',
+	film: 'Positive film', neg_film: 'Negative film', ep: 'EP', foil_work: 'Foil job work',
 };
+/** A type's label inside a sentence: 'cutting die', but 'EP' stays in capitals. */
+export const toolWord = (t) => (t === 'ep' ? 'EP' : String(TOOL_LABELS[t] ?? t).toLowerCase());
 /**
  * Types that can be ordered as a repeat: the same tool made again, keeping its
  * number (DIE-1234-R2, FILM-60-R1). Foil job work is a PO for work: its
@@ -52,9 +54,13 @@ export const TOOL_LABELS = {
 export const DROP_OFFS = { kolkata: ['Panchla', 'Tangra'], ahmedabad: ['Ahmedabad'] };
 export const dropOffsFor = (plant) => DROP_OFFS[String(plant || '').trim().toLowerCase()] ?? [];
 
-export const REPEAT_TYPES = ['die', 'emboss_block', 'foil_block', 'com_die', 'com_emboss', 'com_foil', 'film', 'neg_film'];
-/** Types whose bills are checked against the order's own agreed amount, not a rate card. */
-export const NO_RATE_CARD_TYPES = new Set(['foil_work']);
+export const REPEAT_TYPES = ['die', 'emboss_block', 'foil_block', 'com_die', 'com_emboss', 'com_foil', 'film', 'neg_film', 'ep'];
+/**
+ * Types with no rate card. Foil job work is checked against the order's own agreed
+ * amount. EP has no fixed rate: no tentative value, and its bills are held until
+ * someone has looked at the amount and written a reason.
+ */
+export const NO_RATE_CARD_TYPES = new Set(['foil_work', 'ep']);
 export const ROLES = ['prepress', 'coordinator', 'admin'];
 
 export const FORMULA_DIE = 'die_rule_length';

@@ -28,10 +28,11 @@ const TITLES = {
 	com_foil: 'FOIL BLOCK ORDER CONFIRMATION - Commercial Jobs',
 	film: 'POSITIVE FILM ORDER CONFIRMATION',
 	neg_film: 'NEGATIVE FILM ORDER CONFIRMATION',
+	ep: 'EP ORDER CONFIRMATION',
 	foil_work: 'FOIL STAMPING JOB WORK ORDER',
 };
 const NUMBER_LABEL = {
-	die: 'Die No', emboss_block: 'Order No', foil_block: 'Order No', com_die: 'Die No', com_emboss: 'Order No', com_foil: 'Order No', film: 'Order No', neg_film: 'Order No', foil_work: 'PO No',
+	die: 'Die No', emboss_block: 'Order No', foil_block: 'Order No', com_die: 'Die No', com_emboss: 'Order No', com_foil: 'Order No', film: 'Order No', neg_film: 'Order No', ep: 'Order No', foil_work: 'PO No',
 };
 const SQ_INCH = new Set(SQ_INCH_TYPES);
 
@@ -305,7 +306,7 @@ export function emailText(o, vendor, userName, tools = [o]) {
 	} else {
 		what = {
 			emboss_block: 'EMBOSS BLOCK', foil_block: 'FOIL BLOCK', com_die: 'DIE', com_emboss: 'EMBOSS BLOCK', com_foil: 'FOIL BLOCK',
-			film: 'POSITIVE FILM', neg_film: 'NEGATIVE FILM', foil_work: 'FOIL STAMPING',
+			film: 'POSITIVE FILM', neg_film: 'NEGATIVE FILM', ep: 'EP', foil_work: 'FOIL STAMPING',
 		}[o.tool_type] || 'ORDER';
 	}
 	const lines = [

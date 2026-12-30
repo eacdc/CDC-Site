@@ -249,8 +249,8 @@ export function splitPlateLines(inv, card) {
 
 // ---------- mapping ----------
 
-/** Order codes on a bill: DIE-12, EMB-3-R1, C-DIE-2562, FILM-6160, NFILM-4-R1, FJW-25-26-405. */
-const CODE_RX = /(?<![A-Z0-9-])(?:(?:(?:C-)?(?:DIE|EMB|FOIL)|N?FILM)-\d+(?:-R\d+)?|FJW-\d{2}-\d{2}-\d+)(?!\d)/g;
+/** Order codes on a bill: DIE-12, EMB-3-R1, C-DIE-2562, FILM-6160, NFILM-4-R1, EP-7, FJW-25-26-405. */
+const CODE_RX = /(?<![A-Z0-9-])(?:(?:(?:C-)?(?:DIE|EMB|FOIL)|N?FILM|EP)-\d+(?:-R\d+)?|FJW-\d{2}-\d{2}-\d+)(?!\d)/g;
 
 /** A PO with several tools: MPO-12. Its number is not a tool's own number. */
 const GROUP_RX = /\bMPO[\s:.-]*0*(\d+)(?!\d)/gi;
@@ -480,7 +480,9 @@ export function runChecks(inv, vendor, cards, orders, otherInvoices, settings) {
 			ln.tentative = tentative;
 			if (tentative === null) {
 				ln.variance_pct = null;
-				checks.push(check('no_estimate', false, `${o.order_code} has no tentative value (no size or amount on the order, for example an order from an old register).`, i));
+				checks.push(check('no_estimate', false, o.tool_type === 'ep'
+					? `EP has no fixed rate, so the amount of ${o.order_code} cannot be checked. Check it yourself and write a reason.`
+					: `${o.order_code} has no tentative value (no size or amount on the order, for example an order from an old register).`, i));
 			} else {
 				checks.push(check('no_estimate', true, '', i));
 				const billed = ln.line_total || 0;
