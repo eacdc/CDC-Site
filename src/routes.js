@@ -3982,6 +3982,49 @@ router.get('/grn/delivery-note-dispatch-excel', async (req, res) => {
     }
 });
 
+/**
+ * Sets clientName on PO line records (matched on transactionDetailId): who the item was ordered for.
+ * ItemTransactionDetail.ClientID when set. The ERP leaves it empty when one line covers jobs of
+ * several clients; those come from the job numbers in RefJobCardContentNo ("J1[1_2],J2[3_3]").
+ * '' = general stock, no client.
+ */
+async function addPoLineClientNames(pool, records) {
+    const detailIds = records
+        .map((r) => Number(r.transactionDetailId))
+        .filter((id) => Number.isInteger(id) && id > 0);
+    const nameById = new Map();
+    if (detailIds.length) {
+        const result = await pool.request()
+            .input('DetailIds', sql.NVarChar(sql.MAX), JSON.stringify(detailIds))
+            .query(`
+                SELECT ITD.TransactionDetailID, LM.LedgerName AS ClientName
+                FROM OPENJSON(@DetailIds) WITH (DetailID BIGINT '$') ids
+                JOIN dbo.ItemTransactionDetail ITD ON ITD.TransactionDetailID = ids.DetailID
+                JOIN dbo.LedgerMaster LM           ON LM.LedgerID = ITD.ClientID
+                WHERE ISNULL(ITD.ClientID, 0) > 0
+                UNION
+                SELECT ITD.TransactionDetailID, LM.LedgerName
+                FROM OPENJSON(@DetailIds) WITH (DetailID BIGINT '$') ids
+                JOIN dbo.ItemTransactionDetail ITD ON ITD.TransactionDetailID = ids.DetailID
+                CROSS APPLY STRING_SPLIT(ITD.RefJobCardContentNo, ',') s
+                JOIN dbo.JobBookingJobCardContents JCC ON JCC.JobCardContentNo = LTRIM(RTRIM(s.value))
+                JOIN dbo.JobBookingJobCard JJ          ON JJ.JobBookingID = JCC.JobBookingID
+                JOIN dbo.LedgerMaster LM               ON LM.LedgerID = JJ.LedgerID
+                WHERE ISNULL(ITD.ClientID, 0) = 0
+                  AND s.value <> ''
+                ORDER BY TransactionDetailID, ClientName
+            `);
+        (result.recordset || []).forEach((row) => {
+            const id = Number(row.TransactionDetailID);
+            const name = String(row.ClientName || '').trim();
+            if (name) nameById.set(id, nameById.has(id) ? `${nameById.get(id)}, ${name}` : name);
+        });
+    }
+    records.forEach((r) => {
+        r.clientName = nameById.get(Number(r.transactionDetailId)) || '';
+    });
+}
+
 // GRN: Pending purchase orders where GRN is not fully delivered
 router.get('/grn/pending-po-not-fully-delivered', async (req, res) => {
     try {
@@ -4084,7 +4127,7 @@ LEFT JOIN dbo.JobBookingJobCard JEJ
     ON  JEJ.JobBookingID = (
             SELECT TOP 1 JEJC.JobBookingID
             FROM dbo.JobBookingJobCardContents JEJC
-            WHERE JEJC.JobBookingJobCardContentsID = ITD_PO.RefJobBookingJobCardContentsID
+            WHERE JEJC.JobBookingJobCardContentsID = TRY_CAST(ITD_PO.RefJobBookingJobCardContentsID AS BIGINT)  -- text column; several jobs' ids are run together and overflow
         )
 
 WHERE ITM_PO.VoucherID                          = -11   -- Purchase Orders only
@@ -4151,8 +4194,10 @@ ORDER BY ITD_PO.ExpectedDeliveryDate, ITM_PO.VoucherDate;
             pendingQty: Number(row.PendingQty ?? row.pendingqty ?? 0),
             jbjccId: row.JBJCC_ID ?? row.jbjcc_id ?? null,
             jobBookingNo: row.JobBookingNo ?? row.jobbookingno ?? '',
-            jobName: row.JobName ?? row.jobname ?? ''
+            jobName: row.JobName ?? row.jobname ?? '',
+            transactionDetailId: row.PODetailID ?? row.podetailid ?? null
         }));
+        await addPoLineClientNames(pool, records);
 
         return res.json({ status: true, records });
     } catch (err) {
@@ -4396,6 +4441,7 @@ router.get('/grn/completed-pos', async (req, res) => {
             isReversed: pick(row, 'IsReversed', 'isReversed') ?? null,
             companyId: pick(row, 'CompanyID', 'companyId') ?? null
         }));
+        await addPoLineClientNames(pool, records);
 
         return res.json({ status: true, records });
     } catch (err) {
