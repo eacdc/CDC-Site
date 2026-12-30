@@ -204,6 +204,11 @@ export const ticketSchema = new Schema({
 	/** When the machine ran again (Breakdown only); downtime = runningAt − downSince. */
 	runningAt: { type: Date, default: null },
 	downtimeMinutes: { type: Number, default: null },
+	/** Times the machine was stopped to do the work of an Issue or planned maintenance (services/stops.js); `to` null: still stopped. */
+	stops: {
+		type: [new Schema({ from: { type: Date, required: true }, to: { type: Date, default: null }, by: actor, endedBy: actor }, { _id: false })],
+		default: [],
+	},
 	cancelReason: { type: String, default: '' },
 	updates: { type: [ticketUpdateSchema], default: [] },
 	createdBy: actor,
@@ -220,7 +225,7 @@ ticketSchema.index({ plant: 1, status: 1, 'target.dueAt': 1 });
  */
 const waOutboxSchema = new Schema({
 	ticketNo: { type: String, required: true },
-	/** report | closed (to the group) | assigned (to the engineer). */
+	/** report | stopped | closed (to the group) | assigned (to the engineer). */
 	kind: { type: String, default: 'report' },
 	/** A group id (…@g.us) or a mobile with country code (91…). */
 	to: { type: String, required: true },

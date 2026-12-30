@@ -227,7 +227,16 @@ export const assignBody = z.object({
 }).refine((b) => b.target !== 'date' || b.targetDate, { message: 'Pick the date it should be done by.', path: ['targetDate'] });
 export const closeBody = z.object({
 	note: optText(2000).default(''),
+	/** When the machine ran again: a Breakdown, or a stop still running. */
 	runningAt: z.iso.datetime({ offset: true }).optional(),
+	/** The machine was stopped for this work, and nobody marked it at the time. */
+	stopped: z.object({ from: z.iso.datetime({ offset: true }), to: z.iso.datetime({ offset: true }) }).optional(),
+});
+/** The machine stopped for the work, or ran again (default now). */
+export const stopTimeBody = z.object({ at: z.iso.datetime({ offset: true }).optional() });
+/** An admin correcting a ticket's stops: the whole list. */
+export const stopsBody = z.object({
+	stops: z.array(z.object({ from: z.iso.datetime({ offset: true }), to: z.iso.datetime({ offset: true }).nullable() })).max(50),
 });
 /** An admin correcting when a closed ticket was closed (and, for a Breakdown, ran again). */
 export const closeTimeBody = z.object({

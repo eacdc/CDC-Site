@@ -966,3 +966,107 @@ test('Tangra POs share Panchla’s series and numbering', async () => {
 	assert.equal(poSeriesPlant('AHM'), 'AHM');
 	assert.ok(PO_PLANTS.TAN.addresses.some((a) => a.code === PO_PLANTS.TAN.shipTo));
 });
+
+// ── stops for the work of an Issue or planned maintenance ──
+
+import { checkStops, openStop, stopMinutes } from './services/stops.js';
+import { spansLeft } from './services/downtime.js';
+import { machineStoppedPost } from './services/wa-post.js';
+import { stopsBody, stopTimeBody } from './schemas.js';
+import { ticketSchema } from './db.js';
+
+test('a machine stopped for the work: its status, and back when it runs again', () => {
+	const on = [{ from: new Date(), to: null }];
+	const off = [{ from: new Date(), to: new Date() }];
+	assert.equal(deriveMachineStatus('Running with issue', [{ type: 'Issue', stops: on }]), 'Stopped for repair');
+	assert.equal(deriveMachineStatus('Stopped for repair', [{ type: 'Issue', stops: off }]), 'Running with issue');
+	assert.equal(deriveMachineStatus('Under planned maintenance', [{ type: 'Planned maintenance', stops: on }]), 'Stopped for maintenance');
+	assert.equal(deriveMachineStatus('Stopped for maintenance', [{ type: 'Planned maintenance', stops: off }]), 'Under planned maintenance');
+	assert.equal(deriveMachineStatus('Running', [{ type: 'Issue', stops: on }, { type: 'Planned maintenance', stops: on }]), 'Stopped for repair');
+	assert.equal(deriveMachineStatus('Running', [{ type: 'Issue', stops: on }, { type: 'Breakdown' }]), 'Down');
+	assert.equal(deriveMachineStatus('Stopped for repair', []), 'Running');
+	assert.equal(deriveMachineStatus('Stopped for maintenance', []), 'Running');
+	assert.ok(ticketSchema.path('stops'), 'kept on the ticket');
+});
+
+test('stops: checked for order, overlap, future and closing time', () => {
+	const now = new Date('2026-12-30T12:00:00Z');
+	const at = (h, m = 0) => new Date(Date.UTC(2026, 11, 30, h, m));
+	const opts = { reportedAt: at(5), now };
+	const list = checkStops([{ from: at(9), to: null }, { from: at(6), to: at(8) }], opts);
+	assert.deepEqual(list.map((s) => +s.from), [+at(6), +at(9)], 'in time order');
+	assert.equal(stopMinutes({ stops: list }, now), 120 + 180);
+	assert.equal(+openStop({ stops: list }).from, +at(9));
+	assert.equal(openStop({}), null);
+	assert.equal(stopMinutes({}), 0);
+	checkStops([{ from: at(6), to: at(8) }, { from: at(8), to: at(9) }], opts); // one right after the other
+	assert.throws(() => checkStops([{ from: at(6), to: at(8) }, { from: at(7), to: at(9) }], opts), /overlap/);
+	assert.throws(() => checkStops([{ from: at(6), to: null }, { from: at(7), to: at(9) }], opts), /overlap/);
+	assert.throws(() => checkStops([{ from: at(8), to: at(7) }], opts), /before the machine stopped/);
+	assert.throws(() => checkStops([{ from: at(13), to: null }], opts), /future/);
+	assert.throws(() => checkStops([{ from: at(8), to: at(13) }], opts), /future/);
+	assert.throws(() => checkStops([{ from: new Date('2026-12-28T00:00:00Z'), to: at(6) }], opts), /more than a day before/);
+	assert.throws(() => checkStops([{ from: at(8), to: null }], { ...opts, closedAt: at(10) }), /say when/);
+	assert.throws(() => checkStops([{ from: at(8), to: at(11) }], { ...opts, closedAt: at(10) }), /after the ticket was closed/);
+});
+
+test('stop requests are checked', () => {
+	assert.deepEqual(stopTimeBody.parse({}), {});
+	assert.equal(stopTimeBody.safeParse({ at: 'yesterday' }).success, false);
+	assert.equal(stopsBody.safeParse({ stops: [{ from: '2026-12-30T06:00:00Z', to: null }] }).success, true);
+	assert.equal(stopsBody.safeParse({ stops: [{ from: '2026-12-30T06:00:00Z' }] }).success, false);
+	assert.equal(closeBody.safeParse({ stopped: { from: '2026-12-30T06:00:00Z' } }).success, false);
+});
+
+test('the stopped post says why, since when and on which ticket; the closed post gives the hours', () => {
+	const issue = { ...sampleTicket, type: 'Issue', downtimeMinutes: null };
+	const text = machineStoppedPost({ ticket: issue, departmentName: 'Printing', plantName: 'Panchla', by: 'Sanjib Maity', at: '2026-12-30T08:30:00Z' });
+	assert.equal(text, '🔧 *MACHINE STOPPED FOR REPAIR* · PAN-PRT-001\nHeidelberg CD102 (Printing, Panchla)\n*Problem:* Feeder jam\n*Stopped at:* 30 Dec, 2:00 pm\n*Marked by:* Sanjib Maity\n*Ticket:* TK-PAN-0007');
+	const pm = { ...issue, type: 'Planned maintenance' };
+	assert.match(machineStoppedPost({ ticket: pm, by: 'X', at: new Date() }), /MACHINE STOPPED FOR PLANNED MAINTENANCE.*\n.*\n\*Work:\*/);
+	const stops = [{ from: '2026-12-30T08:30:00Z', to: '2026-12-30T11:30:00Z' }, { from: '2026-12-30T12:00:00Z', to: '2026-12-30T12:30:00Z' }];
+	assert.match(closedPost({ ticket: { ...issue, stops }, closedBy: 'X' }), /\*Machine stopped for repair:\* 3 h 30 min$/);
+	assert.match(closedPost({ ticket: { ...pm, stops }, closedBy: 'X' }), /\*Machine stopped for maintenance:\* 3 h 30 min$/);
+});
+
+test('downtime: stops counted apart from breakdowns, and no hour twice', () => {
+	assert.deepEqual(spansLeft(0, 10, [[2, 4], [6, 12]]), [[0, 2], [4, 6]]);
+	assert.deepEqual(spansLeft(0, 10, [[0, 10]]), []);
+	const now = new Date('2026-12-30T06:00:00Z'); // Wed 30 Dec: current week 21-27 Dec
+	const periods = downtimePeriods(now);
+	const d = (day, h) => new Date(Date.UTC(2026, 11, day, h));
+	const base = { plant: 'PAN', assetId: 'PAN-PRT-001', status: 'Closed', closedAt: d(29, 0) };
+	const tickets = [
+		{ ...base, ticketNo: 'TK-PAN-0001', type: 'Breakdown', downSince: d(22, 4), runningAt: d(22, 6) },
+		// 03-07 UTC: 4 h, 2 of them inside the breakdown; then 1 h the next day
+		{ ...base, ticketNo: 'TK-PAN-0002', type: 'Issue', downSince: null, stops: [{ from: d(22, 3), to: d(22, 7) }, { from: d(23, 3), to: d(23, 4) }] },
+		// 06-09 UTC: 3 h, 1 of them already counted as repair
+		{ ...base, ticketNo: 'TK-PAN-0003', type: 'Planned maintenance', downSince: null, stops: [{ from: d(22, 6), to: d(22, 9) }] },
+		// another machine, stopped now for 2 h; one wholly inside a breakdown adds nothing
+		{ ...base, ticketNo: 'TK-PAN-0004', assetId: 'PAN-PRT-002', type: 'Issue', status: 'Assigned', closedAt: null, downSince: null, stops: [{ from: d(30, 4), to: null }] },
+		{ ...base, ticketNo: 'TK-PAN-0005', type: 'Issue', downSince: null, stops: [{ from: d(22, 4), to: d(22, 5) }] },
+	];
+	const machines = new Map([['PAN-PRT-001', { name: 'Heidelberg', criticality: 'A' }], ['PAN-PRT-002', { name: 'Komori', criticality: null }]]);
+	const r = downtimeNumbers(tickets, machines, periods, now);
+	const g = Object.fromEntries(r.groups.map((x) => [x.label, x]));
+	assert.deepEqual(g.A.per.thisWeek, { breakdowns: 1, minutes: 120 }, 'breakdowns as before');
+	assert.deepEqual(g.A.stopPer.thisWeek, { repair: { stops: 2, minutes: 180 }, maintenance: { stops: 1, minutes: 120 }, all: { stops: 4, minutes: 420 } });
+	assert.deepEqual(g['Not rated'].stopPer.mtd.repair, { stops: 1, minutes: 120 });
+	assert.deepEqual(g.Total.stopPer.thisWeek.all, { stops: 4, minutes: 420 });
+	assert.deepEqual(g.Total.stopPer.d30.all, { stops: 5, minutes: 540 });
+	assert.deepEqual(g.Total.stopPer.lastWeek.all, { stops: 0, minutes: 0 });
+	assert.equal(r.machines.find((m) => m.assetId === 'PAN-PRT-002').stopped, 'repair');
+	assert.equal(r.machines.find((m) => m.assetId === 'PAN-PRT-002').down, false);
+	const lines = downtimeCsv(r).split('\r\n');
+	assert.match(lines[5], /^A,0,0\.0,1,2\.0,/, 'the breakdown table stays where it was');
+	assert.match(lines[11], /^Updated/);
+	const at = (title) => lines.findIndex((l) => l.startsWith(title));
+	assert.match(lines[at('Machine stopped for repair') + 3], /^A,0,0\.0,2,3\.0,/);
+	assert.match(lines[at('Machine stopped for planned maintenance') + 3], /^A,0,0\.0,1,2\.0,/);
+	assert.match(lines[at('All downtime') + 7], /^Total,0,0\.0,4,7\.0,5,9\.0,/);
+	const data = downtimeDataCsv(r).split('\r\n');
+	assert.match(data[0], /,Kind$/);
+	assert.match(data[1], /^TK-PAN-0001,.*,Breakdown$/);
+	assert.ok(data.some((l) => /^TK-PAN-0004,.*,Still stopped,2:00,.*,Stopped for repair$/.test(l)));
+	assert.ok(!data.some((l) => l.startsWith('TK-PAN-0005')));
+});
