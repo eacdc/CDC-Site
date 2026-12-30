@@ -10,7 +10,7 @@ import { h, ApiError } from '../errors.js';
 import { audit } from '../audit.js';
 import { requireRole, login, issueSession, issueLinkToken, publicUser, hashPassword, loginId, needsPassword } from '../auth.js';
 import { parse, z, isoDate, addDays } from '../validate.js';
-import { ROLES, TOOL_TYPES, FORMULAS, MAX_FILE_BYTES } from '../config.js';
+import { ROLES, TOOL_TYPES, TOOL_LABELS, NO_RATE_CARD_TYPES, FORMULAS, MAX_FILE_BYTES } from '../config.js';
 import { saveFile, loadFile, sendBytes } from '../files.js';
 
 const router = Router();
@@ -191,6 +191,7 @@ router.post('/rate-cards', admin, h(async (req, res) => {
 		tolerance_pct: z.number().min(0).max(100).nullish(),
 	}), req.body);
 	if (!TOOL_TYPES.includes(body.tool_type)) throw new ApiError(422, 'Unknown tool type');
+	if (NO_RATE_CARD_TYPES.has(body.tool_type)) throw new ApiError(422, `${TOOL_LABELS[body.tool_type]} has no rate card`);
 	if (!FORMULAS.includes(body.formula)) throw new ApiError(422, 'Unknown formula');
 	const vid = oid(body.vendor_id, 'Vendor not found');
 	const vendor = await db().collection('vendors').findOne({ _id: vid });

@@ -91,6 +91,7 @@ export function estimateSqInch(card, sqIn) {
  * emboss_block: width_cm, height_cm; per-square-inch types: sq_inch.
  */
 export function estimate(card, toolType, m) {
+	if (toolType === 'ep') return { lines: [], total: null, available: false, warnings: ['EP has no fixed rate, so no tentative value.'] };
 	if (!card) return { lines: [], total: null, available: false, warnings: ['The vendor has no rate card for this tool type.'] };
 	const need = (k) => {
 		if (m?.[k] === undefined || m?.[k] === null || m?.[k] === '' || !Number.isFinite(Number(m[k]))) throw new MissingFigure(k);

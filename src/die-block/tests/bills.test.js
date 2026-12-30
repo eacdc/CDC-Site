@@ -81,6 +81,7 @@ test('a line names an order by the tool number, not by the job or MIS number of 
 	assert.deepEqual(namedOrders(ln, orders).map((o) => o.order_code), ['DIE-3101']);
 	assert.deepEqual(namedOrders({ description: 'C-DIE-12-R1' }, [{ order_code: 'C-DIE-12-R1', tool_type: 'com_die', tool_no: 12 }]).length, 1);
 	assert.deepEqual(toolNumbersOf({ description: 'SAMPLE CARTON 240X110' }), []);
+	assert.deepEqual(namedOrders({ description: 'EP-7 SAMPLE CARTON' }, [{ order_code: 'EP-7', tool_type: 'ep', tool_no: 7 }, { order_code: 'DIE-7', tool_type: 'die', tool_no: 7 }]).map((o) => o.order_code), ['EP-7']);
 });
 
 test('an order placed after the bill is not proposed on its own', () => {

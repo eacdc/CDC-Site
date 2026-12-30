@@ -39,7 +39,7 @@ import { audit } from '../audit.js';
 import { requireRole } from '../auth.js';
 import { estimate, normaliseWoodSize } from '../estimate.js';
 import { orderCode, todayIST, foilWorkCode, foilWorkEstimate, financialYear } from '../initialise/parse.js';
-import { TOOL_TYPES, TOOL_LABELS, PACKAGING_TYPES, SQ_INCH_TYPES, REPEAT_TYPES, FORMULA_SQ_INCH, dropOffsFor } from '../config.js';
+import { TOOL_TYPES, TOOL_LABELS, PACKAGING_TYPES, SQ_INCH_TYPES, REPEAT_TYPES, FORMULA_SQ_INCH, dropOffsFor, toolWord } from '../config.js';
 import { syncOrder, toolById, toolIdsOf, moreToolsFor } from '../fms.js';
 import { rateCardFor } from './core.js';
 import { nextRepeatNo, orderStatus, deleteBlock, openBillOf } from './orders.js';
@@ -186,7 +186,7 @@ export async function buildMeasurementAndEstimate(body, spec, pdf) {
 		figures = { sq_inch: spec.sq_inch ?? null };
 		needed = ['sq_inch'];
 	}
-	if (needed.some((k) => figures[k] === null || figures[k] === undefined)) {
+	if (body.tool_type !== 'ep' && needed.some((k) => figures[k] === null || figures[k] === undefined)) {
 		est = { lines: [], total: null, available: false, rate_card_id: null, warnings: ['Measurement incomplete, no tentative value.'] };
 	} else {
 		est = estimate(card, body.tool_type, figures);
@@ -251,7 +251,7 @@ async function fmsLink(body) {
 	if (body.fms_tool_id) {
 		const t = await toolById(oid(body.fms_tool_id, 'FMS tool not found'));
 		if (!t) throw new ApiError(422, 'The Prepress FMS job of this order was not found');
-		if (t.tool_type !== body.tool_type) throw new ApiError(422, `The Prepress FMS asked for a ${TOOL_LABELS[t.tool_type].toLowerCase()}, not a ${TOOL_LABELS[body.tool_type].toLowerCase()}`);
+		if (t.tool_type !== body.tool_type) throw new ApiError(422, `The Prepress FMS asked for: ${toolWord(t.tool_type)}, not ${toolWord(body.tool_type)}`);
 		out.fms_tool_id = t._id;
 	}
 	out.fms_more_tool_ids = await moreToolsFor({ ...body, fms_tool_id: out.fms_tool_id ?? null });
@@ -280,7 +280,7 @@ async function takeNumber(body) {
 	const orders = db().collection('orders');
 	if (body.repeat_of !== null && body.repeat_of !== undefined) {
 		if (!REPEAT_TYPES.includes(t)) throw new ApiError(422, `${TOOL_LABELS[t]} is not ordered as a repeat`);
-		if (!(await orders.findOne({ tool_type: t, tool_no: body.repeat_of }))) throw new ApiError(404, `There is no ${TOOL_LABELS[t].toLowerCase()} ${body.repeat_of} to repeat`);
+		if (!(await orders.findOne({ tool_type: t, tool_no: body.repeat_of }))) throw new ApiError(404, `There is no ${toolWord(t)} ${body.repeat_of} to repeat`);
 		return [body.repeat_of, await nextRepeatNo(db(), t, body.repeat_of)];
 	}
 	if (body.number_edited && body.tool_no) {
@@ -334,7 +334,7 @@ router.get('/orders/repeat-source', prepress, h(async (req, res) => {
 	const orders = db().collection('orders');
 	const last = (await orders.findOne({ tool_type: t, tool_no: toolNo, cancelled: { $ne: true } }, { sort: { repeat_no: -1, order_date: -1 } }))
 		|| (await orders.findOne({ tool_type: t, tool_no: toolNo }, { sort: { repeat_no: -1 } }));
-	if (!last) throw new ApiError(404, `There is no ${TOOL_LABELS[t].toLowerCase()} ${toolNo}`);
+	if (!last) throw new ApiError(404, `There is no ${toolWord(t)} ${toolNo}`);
 	res.json({ ...jsonable(last), next_repeat_no: await nextRepeatNo(db(), t, toolNo) });
 }));
 

@@ -50,6 +50,29 @@ test('a negative film is its own series, priced by its own rate card, and can be
 	assert.equal(e.subject, 'REQ POSITIVE FILM | PO FILM-1-R1 | JOB J01234 | J01234_SAMPLE LEAFLET');
 });
 
+test('EP is ordered like a positive film, in its own series and with no rate card', async () => {
+	const c = t.client();
+	await c.login();
+	await c.post('/vendors', { name: 'Epsilon Works', state: 'Other State', tool_types: ['ep'] });
+	const card = await c.post('/rate-cards', { vendor_id: await vendorId(c, 'Epsilon Works'), tool_type: 'ep', formula: 'per_sq_inch', valid_from: '2026-04-01', rates: { per_sq_inch: 3 } });
+	assert.equal(card.status, 422, 'EP has no rate');
+	const ep = async (over = {}) => filmOrder(c, { tool_type: 'ep', vendor_id: await vendorId(c, 'Epsilon Works'), ...over });
+	assert.equal((await c.get('/orders/next-number?tool_type=ep')).body.tool_no, 1);
+	let r = await c.post('/orders', await ep());
+	assert.equal(r.status, 200, r.text);
+	assert.deepEqual([r.body.order_code, r.body.estimate.total], ['EP-1', null]);
+	assert.deepEqual(r.body.estimate.warnings, ['EP has no fixed rate, so no tentative value.']);
+	assert.equal((await c.get(`/orders/${r.body.id}/po`)).status, 200);
+	r = await c.post('/orders', await ep({ repeat_of: 1 }));
+	assert.equal(r.body.order_code, 'EP-1-R1');
+	assert.equal((await c.get(`/orders/${r.body.id}/email`)).body.subject, 'REQ EP | PO EP-1-R1 | JOB J01234 | J01234_SAMPLE LEAFLET');
+	r = await c.get('/orders/repeat-source?tool_type=ep&tool_no=9');
+	assert.equal(r.status, 404);
+	assert.match(r.text, /There is no EP 9/);
+	assert.equal((await setTool(t.client(), 'ep', 'required')).status, 200, 'the FMS can ask for it');
+	assert.equal(writes.at(-1).status, 'Required');
+});
+
 test('foil job work is repeated as a new PO filled in from the old one', async () => {
 	const c = t.client();
 	await c.login();
@@ -78,8 +101,8 @@ const setTool = (c, tool_type, status, over = {}) => c.put('/fms-tools', {
 });
 
 test('the FMS picks tools by segment; Create PO, received and cancel move the worklist columns', async () => {
-	assert.deepEqual(toolsForSegment('Packaging'), ['die', 'emboss_block', 'foil_block', 'film', 'neg_film', 'foil_work']);
-	assert.deepEqual(toolsForSegment('Books'), ['com_die', 'com_emboss', 'com_foil', 'film', 'neg_film', 'foil_work']);
+	assert.deepEqual(toolsForSegment('Packaging'), ['die', 'emboss_block', 'foil_block', 'film', 'neg_film', 'ep', 'foil_work']);
+	assert.deepEqual(toolsForSegment('Books'), ['com_die', 'com_emboss', 'com_foil', 'film', 'neg_film', 'ep', 'foil_work']);
 	assert.equal(columnStatus(['ordered', 'required', 'received']), 'Required');
 	assert.equal(columnStatus(['received', 'ordered']), 'Ordered');
 	assert.equal(columnStatus([]), null);

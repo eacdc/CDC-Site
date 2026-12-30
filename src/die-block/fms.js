@@ -33,8 +33,8 @@ import { TOOL_LABELS } from './config.js';
 import { jobCodesOf, jobKeys, parseJobCode } from './erp.js';
 
 export const FMS_SOURCES = ['KOL_SQL', 'AMD_SQL', 'MONGO_UNORDERED'];
-export const PACKAGING_TOOLS = ['die', 'emboss_block', 'foil_block', 'film', 'neg_film', 'foil_work'];
-export const COMMERCIAL_TOOLS = ['com_die', 'com_emboss', 'com_foil', 'film', 'neg_film', 'foil_work'];
+export const PACKAGING_TOOLS = ['die', 'emboss_block', 'foil_block', 'film', 'neg_film', 'ep', 'foil_work'];
+export const COMMERCIAL_TOOLS = ['com_die', 'com_emboss', 'com_foil', 'film', 'neg_film', 'ep', 'foil_work'];
 const DIE_COLUMN = new Set(['die', 'com_die']);
 const SET_STATUSES = ['na', 'old', 'required'];
 const CANON = { required: 'Required', ordered: 'Ordered', received: 'Received', old: 'Old', na: 'NA' };
