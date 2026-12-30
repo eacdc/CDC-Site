@@ -77,13 +77,13 @@ export const CAN = {
 	raiseTickets: ['admin', 'coordinator', 'plant_head', 'engineer'],
 	/** Assign, cancel, change Breakdown ↔ Issue. */
 	manageTickets: ['admin', 'coordinator', 'plant_head'],
-	/** Start work, close with what was done, add a note. */
+	/** Start work, mark the machine stopped / running again, close with what was done, add a note. */
 	workTickets: ['admin', 'coordinator', 'plant_head', 'engineer'],
 	/** Set a machine's maintenance plan, rename or delete it from the list. */
 	planMaintenance: ['admin'],
 	/** Mark a planned maintenance as done (the plan's Actual date). */
 	recordMaintenance: ['admin', 'coordinator', 'plant_head', 'engineer'],
-	/** Correct a closed ticket's closing time (and running-again time, which sets the downtime). */
+	/** Correct a closed ticket's closing time (and running-again time, which sets the downtime), and any ticket's stops. */
 	editTicketTimes: ['admin'],
 	/** Suppliers, the parts list and purchase orders (Manu, 3 Dec 2026: admin only for now, no approval). */
 	purchaseOrders: ['admin'],
@@ -105,7 +105,7 @@ export function can(role, action) {
 }
 
 /** Machine status values from the plan. Only Running and Idle are set by hand. */
-export const STATUSES = ['Running', 'Running with issue', 'Down', 'Under planned maintenance', 'Idle'];
+export const STATUSES = ['Running', 'Running with issue', 'Down', 'Stopped for repair', 'Under planned maintenance', 'Stopped for maintenance', 'Idle'];
 export const MANUAL_STATUSES = ['Running', 'Idle'];
 
 export const CRITICALITY = ['A', 'B', 'C'];
@@ -148,7 +148,8 @@ export function qrBaseUrl() {
 
 /**
  * Tickets. A Breakdown means the machine has stopped and runs the downtime
- * clock; an Issue means it still runs. Open, Assigned and In progress are the
+ * clock; an Issue means it still runs (when it is stopped to do the work, the
+ * ticket records that stop: services/stops.js). Open, Assigned and In progress are the
  * open states.
  */
 export const TICKET_TYPES = ['Breakdown', 'Issue', 'Planned maintenance'];

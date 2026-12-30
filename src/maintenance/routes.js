@@ -42,7 +42,10 @@
  *   GET  /tickets/:ticketNo              one ticket with its timeline
  *   POST /tickets/:ticketNo/assign       { userId }
  *   POST /tickets/:ticketNo/start
- *   POST /tickets/:ticketNo/close        { note, runningAt? }
+ *   POST /tickets/:ticketNo/stop         { at? }  the machine is stopped for this Issue / planned maintenance (posted in the WhatsApp group)
+ *   POST /tickets/:ticketNo/running      { at? }  it runs again
+ *   POST /tickets/:ticketNo/stops        { stops: [{ from, to }] }  admin: correct a ticket's stops
+ *   POST /tickets/:ticketNo/close        { note, runningAt?, stopped?: { from, to } }
  *   POST /tickets/:ticketNo/close-time   { closedAt, runningAt? }  admin: correct a closed ticket's times
  *   POST /tickets/:ticketNo/cancel       { reason }
  *   POST /tickets/:ticketNo/note         { text }
@@ -51,8 +54,8 @@
  *   GET  /mis?plant                      the weekly MIS numbers (last and current week, both finished), and the sheet link for admin
  *   GET  /public/mis.csv?key=…&plant     the same as CSV for Google Sheets' IMPORTDATA (no sign-in: the key), with the downtime by criticality below it
  *   GET  /public/mis-data.csv?key=…&plant  the tickets behind those numbers, one row each, to check by hand
- *   GET  /downtime?plant                 machine downtime by criticality (A/B/C/not rated) over six periods, machine-wise and per breakdown
- *   GET  /downtime/breakdowns.csv?plant  the breakdowns behind it, to download
+ *   GET  /downtime?plant                 machine downtime by criticality (A/B/C/not rated) over six periods: breakdowns, stops for repair and for planned maintenance
+ *   GET  /downtime/breakdowns.csv?plant  the breakdowns and stops behind it, to download
  *   GET  /public/downtime.csv?key=…&plant · /public/downtime-data.csv?key=…&plant  the same for Google Sheets (no sign-in: the key)
  *
  * Purchase orders (admin): PO numbers go in URLs with _ for / (PO_CDC-K_298_26-27).
@@ -113,10 +116,10 @@ import {
 	billIdParam, billUploadBody, billsQuery, billSaveBody, cancelBillBody,
 	itemCodeParam, stockQuery, plantQuery, receivableQuery, receiveBody, grnNoParam, issueBody, openingBody, adjustBody, moveIdParam, undoBody, openingImportBody,
 	posExportBody, billsExportBody,
-	ticketsQuery, ticketsExportBody, ticketNoParam, raiseTicketBody, publicReportBody, assignBody, closeBody, closeTimeBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
+	ticketsQuery, ticketsExportBody, ticketNoParam, raiseTicketBody, publicReportBody, assignBody, closeBody, closeTimeBody, stopTimeBody, stopsBody, cancelBody, noteBody, ticketTypeBody, assigneesQuery,
 } from './schemas.js';
 import {
-	listTickets, ticketsWorkbook, getTicket, raiseTicket, assignTicket, closeTicket, setCloseTime, cancelTicket, noteTicket, setTicketType,
+	listTickets, ticketsWorkbook, getTicket, raiseTicket, assignTicket, closeTicket, setCloseTime, stopMachine, machineRunning, setStops, cancelTicket, noteTicket, setTicketType,
 	assignees, machineTickets, publicMachine, reportFromForm,
 } from './services/tickets.js';
 import { whatsappStatus } from './services/wa-post.js';
@@ -437,6 +440,9 @@ const ticketAction = (permission, schema, fn) => [requireCan(permission), async 
 }];
 
 router.post('/tickets/:ticketNo/assign', ...ticketAction('manageTickets', assignBody, (u, no, b) => assignTicket(u, no, b)));
+router.post('/tickets/:ticketNo/stop', ...ticketAction('workTickets', stopTimeBody, (u, no, b) => stopMachine(u, no, b)));
+router.post('/tickets/:ticketNo/running', ...ticketAction('workTickets', stopTimeBody, (u, no, b) => machineRunning(u, no, b)));
+router.post('/tickets/:ticketNo/stops', ...ticketAction('editTicketTimes', stopsBody, (u, no, b) => setStops(u, no, b)));
 router.post('/tickets/:ticketNo/close', ...ticketAction('workTickets', closeBody, (u, no, b) => closeTicket(u, no, b)));
 router.post('/tickets/:ticketNo/close-time', ...ticketAction('editTicketTimes', closeTimeBody, (u, no, b) => setCloseTime(u, no, b)));
 router.post('/tickets/:ticketNo/cancel', ...ticketAction('manageTickets', cancelBody, (u, no, b) => cancelTicket(u, no, b.reason)));

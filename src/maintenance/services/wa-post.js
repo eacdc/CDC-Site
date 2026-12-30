@@ -5,7 +5,8 @@
  *
  *   - A new ticket (QR form or the screens) is posted into the plant's
  *     maintenance group, with the photo when there is one.
- *   - A closed ticket is posted into the same group.
+ *   - A machine stopped for the work of an Issue or planned maintenance is
+ *     posted into the same group (Manu, 30 Dec 2026), and so is a closed ticket.
  *   - When someone other than the assigned engineer closes or cancels a
  *     ticket, the engineer is told one to one.
  *   - An assigned ticket is sent to the engineer, one to one, with when it
@@ -22,6 +23,7 @@
 
 import { ready, WaOutbox } from '../db.js';
 import { appUrl, waGroups, waSendEnabled, waPhoneId, WA_GROUP_FROM } from '../config.js';
+import { stopMinutes, stopKind } from './stops.js';
 
 const MAX_TRIES = 5;
 const RETRY_FOR_MS = 6 * 60 * 60 * 1000;
@@ -90,9 +92,24 @@ export function reportPost({ machine, departmentName, plantName, type, problem, 
 	].filter(Boolean).join('\n');
 }
 
+/** The group message when a machine is stopped for an Issue's repair or for planned maintenance. */
+export function machineStoppedPost({ ticket, departmentName, plantName, by, at }) {
+	const where = whereOf({ departmentName, plantName });
+	const pm = ticket.type === 'Planned maintenance';
+	return [
+		`${pm ? '🛠️ *MACHINE STOPPED FOR PLANNED MAINTENANCE*' : '🔧 *MACHINE STOPPED FOR REPAIR*'} · ${ticket.assetId}`,
+		`${ticket.machineName}${where ? ` (${where})` : ''}`,
+		`*${pm ? 'Work' : 'Problem'}:* ${ticket.problem}`,
+		`*Stopped at:* ${fmtWhen(at)}`,
+		`*Marked by:* ${by}`,
+		`*Ticket:* ${ticket.ticketNo}`,
+	].join('\n');
+}
+
 /** The group message for a closed ticket. */
 export function closedPost({ ticket, departmentName, plantName, closedBy, note }) {
 	const where = whereOf({ departmentName, plantName });
+	const stopped = stopMinutes(ticket);
 	return [
 		`✅ *CLOSED* · ${ticket.assetId}`,
 		`${ticket.machineName}${where ? ` (${where})` : ''}`,
@@ -100,6 +117,7 @@ export function closedPost({ ticket, departmentName, plantName, closedBy, note }
 		`*Closed by:* ${closedBy}`,
 		note ? `*Work done:* ${note}` : '',
 		ticket.type === 'Breakdown' && ticket.downtimeMinutes != null ? `*Downtime:* ${fmtMinutes(ticket.downtimeMinutes)}` : '',
+		stopped ? `*Machine stopped for ${stopKind(ticket.type)}:* ${fmtMinutes(stopped)}` : '',
 	].filter(Boolean).join('\n');
 }
 
@@ -239,7 +257,8 @@ export async function deliver(id) {
  * Queues a message and tries it straight away, waiting at most `waitMs` so the
  * person on the screen is not kept waiting on a slow Maytapi. Returns 'sent',
  * 'pending' (the background job carries on with it) or 'skipped' (sending is
- * off here). `kind` is report | assigned | closed | closed-dm | cancelled-dm.
+ * off here). `kind` is report | stopped | assigned | closed |
+ * closed-dm | cancelled-dm.
  */
 export async function send({ ticketNo, kind, to, toName = '', text, mediaKey = '' }, { waitMs = 15000 } = {}) {
 	await ready();
