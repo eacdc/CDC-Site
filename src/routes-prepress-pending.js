@@ -740,7 +740,7 @@ router.get('/prepress/pending', async (req, res) => {
     const allRows = [...kolFilteredRows, ...ahmFilteredRows, ...mongoRows];
     let combined;
     try {
-      combined = await prioritiseWorklist(db, await usernameToUserKey(db, trimmedUsername), allRows);
+      combined = await prioritiseWorklist({ db, getPool }, await usernameToUserKey(db, trimmedUsername), allRows);
     } catch (e) {
       console.error('[PRIORITY] Could not read priorities:', e.message);
       combined = sortWorklist(allRows);

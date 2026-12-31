@@ -10,6 +10,10 @@
 // A number counts only while the job is in that person's pending list. The
 // job is moved on in several places (this tool, the ERP), so that is checked
 // against the job itself, not trusted from the stored document.
+//
+// When a job leaves the list (work done, cancelled, given to another person)
+// that person's later numbers move up by one. Clearing or changing a number by
+// hand moves nothing, so admin can free number 1 for an urgent job.
 
 import { ObjectId } from 'mongodb';
 
@@ -117,13 +121,13 @@ export async function attachGridPriorities({ db, getPool }, rows, sources) {
     row.PlatePriorityBlock = missing || priorityBlock(row, 'plate');
     if (key) rowsByJob.set(key, row);
   }
-  const live = [];
-  for (const slot of slots) {
+  const heldRoles = (slot) => {
     const row = rowsByJob.get(slot.jobKey);
-    const roles = row ? slot.roles.filter((r) => holds(slot, row, r)) : [];
-    if (roles.length) live.push(publicSlot(slot, roles));
-  }
-  return live;
+    return row ? slot.roles.filter((r) => holds(slot, row, r)) : [];
+  };
+  const current = await releaseFinished({ db, getPool }, slots,
+    (s) => heldRoles(s).length < s.roles.length, { source: { $in: sources } });
+  return current.map((s) => publicSlot(s, heldRoles(s))).filter((s) => s.roles.length);
 }
 
 /** A plan date as a day number, whether text ("02-Jan-2026") or a date; null when blank. */
@@ -151,17 +155,20 @@ export function sortWorklist(rows) {
 }
 
 /** Add Priority to one person's pending rows and put them in order. */
-export async function prioritiseWorklist(db, person, rows) {
+export async function prioritiseWorklist(ctx, person, rows) {
+  const workKey = (row) => {
+    const key = jobKeyOf(row.__SourceDB, row.__SourceDB === 'MONGO_UNORDERED' ? row.__MongoId : row.ID);
+    return `${key}|${row.Operation === 'Plate Output' ? 'plate' : 'prepress'}`;
+  };
+  const listed = new Set(rows.map(workKey));
+  const mine = { person: personKey(person) };
   const slots = person
-    ? await db.collection(PRIORITY_COLLECTION).find({ person: personKey(person) }).toArray()
+    ? await releaseFinished(ctx, await ctx.db.collection(PRIORITY_COLLECTION).find(mine).toArray(),
+      (s) => s.roles.some((r) => !listed.has(`${s.jobKey}|${r}`)), mine)
     : [];
   const rank = new Map();
   for (const s of slots) for (const r of s.roles) rank.set(`${s.jobKey}|${r}`, s.rank);
-  return sortWorklist(rows.map((row) => {
-    const key = jobKeyOf(row.__SourceDB, row.__SourceDB === 'MONGO_UNORDERED' ? row.__MongoId : row.ID);
-    const role = row.Operation === 'Plate Output' ? 'plate' : 'prepress';
-    return { ...row, Priority: rank.get(`${key}|${role}`) ?? null };
-  }));
+  return sortWorklist(rows.map((row) => ({ ...row, Priority: rank.get(workKey(row)) ?? null })));
 }
 
 // ---------- the job as it is now ----------
@@ -249,9 +256,40 @@ async function loadJob({ db, getPool }, source, ref) {
 
 // ---------- changes ----------
 
-async function dropRoles(col, filter, roles) {
-  await col.updateMany({ ...filter, roles: { $in: roles } }, { $pull: { roles: { $in: roles } } });
-  await col.deleteMany({ ...filter, roles: { $size: 0 } });
+async function dropRoles(col, filter, roles, session) {
+  await col.updateMany({ ...filter, roles: { $in: roles } }, { $pull: { roles: { $in: roles } } }, { session });
+  const { deletedCount } = await col.deleteMany({ ...filter, roles: { $size: 0 } }, { session });
+  return deletedCount;
+}
+
+/** All of `work` or none of it, also when two saves touch the same numbers. */
+function inTransaction(db, work) {
+  return db.client.withSession((session) => session.withTransaction(() => work(session)));
+}
+
+/** End `gone` roles of a slot; when nothing is left of it, the person's later numbers move up by one. */
+async function endRoles(db, slot, gone) {
+  const col = db.collection(PRIORITY_COLLECTION);
+  await inTransaction(db, async (session) => {
+    const { _id, jobKey, person, rank } = slot;
+    // 0: its other role still needs the number, or another save has already ended it and moved the rest
+    if (!(await dropRoles(col, { _id, jobKey }, gone, session))) return;
+    const later = await col.find({ person, rank: { $gt: rank } }, { session }).toArray();
+    if (!later.length) return;
+    await col.deleteMany({ _id: { $in: later.map((s) => s._id) } }, { session });
+    await col.insertMany(later.map((s) => ({ ...s, _id: `${person}|${s.rank - 1}`, rank: s.rank - 1 })), { session });
+  });
+}
+
+/**
+ * Work can also be finished in the ERP, without a save here. Check the slots
+ * that look finished against the job itself, then read the numbers again.
+ */
+async function releaseFinished(ctx, slots, looksFinished, filter) {
+  const jobs = new Map(slots.filter(looksFinished).map((s) => [s.jobKey, s]));
+  if (!jobs.size) return slots;
+  for (const s of jobs.values()) await releaseStaleQuietly(ctx, s.source, { jobId: s.jobId });
+  return ctx.db.collection(PRIORITY_COLLECTION).find(filter).toArray();
 }
 
 /** Free a job's numbers that no longer hold: work done, or given to another person. */
@@ -263,9 +301,10 @@ export async function releaseStale(ctx, source, ref) {
   const job = await loadJob(ctx, source, ref);
   const jobKey = jobKeyOf(source, job ? job.jobId : ref.jobId);
   if (!jobKey) return;
-  for (const slot of await col.find({ jobKey }).toArray()) {
+  // the highest number first: ending one moves only the numbers after it
+  for (const slot of await col.find({ jobKey }).sort({ rank: -1 }).toArray()) {
     const gone = slot.roles.filter((r) => !job || !holds(slot, job, r));
-    if (gone.length) await dropRoles(col, { _id: slot._id, jobKey }, gone);
+    if (gone.length) await endRoles(ctx.db, slot, gone);
   }
 }
 
@@ -299,15 +338,18 @@ export async function setPriority(ctx, { source, ref, role, rank, setBy }) {
     const _id = `${person}|${rank}`;
     for (let attempt = 0; ; attempt += 1) {
       try {
-        await col.updateOne(
-          { _id, jobKey },
-          {
-            $addToSet: { roles: role },
-            $set: { source, jobId: job.jobId, jobLabel: job.jobLabel, setBy: setBy || 'admin', setAt: new Date() },
-            $setOnInsert: { person, rank },
-          },
-          { upsert: true }
-        );
+        await inTransaction(ctx.db, async (session) => {
+          await col.updateOne(
+            { _id, jobKey },
+            {
+              $addToSet: { roles: role },
+              $set: { source, jobId: job.jobId, jobLabel: job.jobLabel, setBy: setBy || 'admin', setAt: new Date() },
+              $setOnInsert: { person, rank },
+            },
+            { upsert: true, session }
+          );
+          await dropRoles(col, { jobKey, _id: { $ne: _id } }, [role], session);
+        });
         break;
       } catch (e) {
         if (e.code !== 11000) throw e;
@@ -318,12 +360,13 @@ export async function setPriority(ctx, { source, ref, role, rank, setBy }) {
         await releaseStale(ctx, holder.source, { jobId: holder.jobId });
         const still = await col.findOne({ _id });
         if (still && still.jobKey !== jobKey) {
-          throw new PriorityError(409, `Priority ${rank} is already used by ${still.jobLabel} for this person. Change or clear that one first.`);
+          throw new PriorityError(409, still.jobKey === holder.jobKey
+            ? `Priority ${rank} is already used by ${still.jobLabel} for this person. Change or clear that one first.`
+            : `${holder.jobLabel} is finished, so the numbers moved up and ${still.jobLabel} is now priority ${rank}. Refresh the page to see them.`);
         }
       }
       if (attempt >= 3) throw new PriorityError(409, `Priority ${rank} was taken just now. Try again.`);
     }
-    await dropRoles(col, { jobKey, _id: { $ne: _id } }, [role]);
   }
 
   const slots = person ? await col.find({ person }).toArray() : [];

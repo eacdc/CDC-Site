@@ -3,7 +3,7 @@
 import test, { after, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { MongoClient, ObjectId } from 'mongodb';
-import { MongoMemoryServer } from 'mongodb-memory-server-core';
+import { MongoMemoryReplSet } from 'mongodb-memory-server-core';
 import {
   attachGridPriorities, planDay, prioritiseWorklist, PRIORITY_COLLECTION, priorityBlock, releaseStale, setPriority, sortWorklist,
 } from './prepress-priority.js';
@@ -43,7 +43,7 @@ const refused = (status, text) => (e) => {
 };
 
 before(async () => {
-  mongod = await MongoMemoryServer.create({ instance: { launchTimeout: 120000 } });
+  mongod = await MongoMemoryReplSet.create({ replSet: { count: 1 }, instanceOpts: [{ launchTimeout: 120000 }] });
   client = await MongoClient.connect(mongod.getUri());
   db = client.db('prepress');
   ctx = { db, getPool: async (key) => fakePool(key) };
@@ -115,6 +115,106 @@ test('after a save the number goes if the work is done or the job has another pe
   assert.deepEqual(await inUse(), []);
 });
 
+const three = async () => {
+  erp.KOL.push(job(4, 11, 12), job(5, 11, 12));
+  await set('KOL_SQL', 1, 'prepress', 1);
+  await set('KOL_SQL', 2, 'prepress', 2);
+  await set('AMD_SQL', 1, 'prepress', 3);
+};
+
+test('when a job is finished the later numbers move up by one, for that person only', async () => {
+  await three();
+  await set('KOL_SQL', 2, 'plate', 2).catch(() => {}); // not approved yet: refused
+  await set('KOL_SQL', 3, 'prepress', 2).catch(() => {});
+  erp.KOL[2].FinallyApproved = 'Yes'; erp.KOL[2].PlatePersonID = 12;
+  await set('KOL_SQL', 3, 'plate', 2); // person b
+  erp.KOL[0].SoftApprovalStatus = 'Sent';
+  await releaseStale(ctx, 'KOL_SQL', { jobId: '1' });
+  assert.deepEqual(await inUse(), ['a|1 KOL_SQL:2 prepress', 'a|2 AMD_SQL:1 prepress', 'b|2 KOL_SQL:3 plate']);
+  await releaseStale(ctx, 'KOL_SQL', { jobId: '1' }); // again: nothing more moves
+  assert.equal((await inUse())[0], 'a|1 KOL_SQL:2 prepress');
+});
+
+test('finishing a middle job leaves the numbers before it', async () => {
+  await three();
+  erp.KOL[1].EmployeeID = 12; // given to another person
+  await releaseStale(ctx, 'KOL_SQL', { jobId: '2' });
+  assert.deepEqual(await inUse(), ['a|1 KOL_SQL:1 prepress', 'a|2 AMD_SQL:1 prepress']);
+});
+
+test('clearing a number by hand moves nothing, so an urgent job can take it', async () => {
+  await three();
+  await set('KOL_SQL', 1, 'prepress', null);
+  assert.deepEqual(await inUse(), ['a|2 KOL_SQL:2 prepress', 'a|3 AMD_SQL:1 prepress']);
+  await set('KOL_SQL', 4, 'prepress', 1);
+  assert.equal((await inUse())[0], 'a|1 KOL_SQL:4 prepress');
+});
+
+test('two jobs finished at the same moment, or one saved twice: every other job moves up correctly', async () => {
+  for (let i = 0; i < 5; i += 1) {
+    await db.collection(PRIORITY_COLLECTION).deleteMany({});
+    erp.KOL = [job(1, 11, 12), job(2, 11, 12)];
+    await three();
+    await set('KOL_SQL', 4, 'prepress', 4);
+    await set('KOL_SQL', 5, 'prepress', 5);
+    erp.KOL[0].SoftApprovalStatus = 'Sent';
+    erp.AHM[0].SoftApprovalStatus = 'Sent';
+    await Promise.all([
+      releaseStale(ctx, 'KOL_SQL', { jobId: '1' }), releaseStale(ctx, 'AMD_SQL', { jobId: '1' }),
+      releaseStale(ctx, 'KOL_SQL', { jobId: '1' }),
+    ]);
+    assert.deepEqual(await inUse(), ['a|1 KOL_SQL:2 prepress', 'a|2 KOL_SQL:4 prepress', 'a|3 KOL_SQL:5 prepress']);
+    erp.AHM[0].SoftApprovalStatus = 'Pending';
+  }
+});
+
+test('a finished job saved twice at once, with an empty number after it, moves the rest one step only', async () => {
+  await three();
+  await set('KOL_SQL', 2, 'prepress', null);
+  erp.KOL[0].SoftApprovalStatus = 'Sent';
+  await Promise.all([1, 2, 3].map(() => releaseStale(ctx, 'KOL_SQL', { jobId: '1' })));
+  assert.deepEqual(await inUse(), ['a|2 AMD_SQL:1 prepress']);
+});
+
+test('one job with two numbers for the same person: the plate number stays and moves up', async () => {
+  erp.KOL[0].FinallyApproved = 'Yes';
+  await set('KOL_SQL', 1, 'prepress', 1);
+  await set('KOL_SQL', 1, 'plate', 2);
+  await set('KOL_SQL', 2, 'prepress', 3);
+  erp.KOL[0].SoftApprovalStatus = 'Approved';
+  await releaseStale(ctx, 'KOL_SQL', { jobId: '1' });
+  assert.deepEqual(await inUse(), ['a|1 KOL_SQL:1 plate', 'a|2 KOL_SQL:2 prepress']);
+});
+
+test('work finished in the ERP: both screens move the numbers up when they are opened', async () => {
+  await three();
+  erp.KOL[0].SoftApprovalStatus = 'Sent';
+  const list = await prioritiseWorklist(ctx, 'a', [
+    { __SourceDB: 'AMD_SQL', ID: '1', Operation: 'Soft Copy Approval' }, { __SourceDB: 'KOL_SQL', ID: '2', Operation: 'Soft Copy Approval' },
+  ]);
+  assert.deepEqual(list.map((r) => [r.ID, r.Priority]), [['2', 1], ['1', 2]]);
+  erp.KOL[1].SoftApprovalStatus = 'Sent';
+  const live = await attachGridPriorities(ctx, [
+    { ...erp.KOL[1], __SourceDB: 'KOL_SQL', EmployeeUserKey: 'a' }, { ...erp.AHM[0], __SourceDB: 'AMD_SQL', EmployeeUserKey: 'a' },
+  ], ['KOL_SQL', 'AMD_SQL']);
+  assert.deepEqual(live.map((s) => [s.rank, s.jobKey]), [[1, 'AMD_SQL:1']]);
+});
+
+test('if the ERP cannot be read, no number is lost or moved', async () => {
+  await three();
+  const down = { db, getPool: async () => { throw new Error('ERP down'); } };
+  const list = await prioritiseWorklist(down, 'a', [{ __SourceDB: 'KOL_SQL', ID: '2', Operation: 'Soft Copy Approval' }]);
+  assert.equal(list[0].Priority, 2);
+  assert.equal((await inUse()).length, 3);
+});
+
+test('picking the number of a finished job says that the numbers moved', async () => {
+  await three();
+  erp.KOL[0].SoftApprovalStatus = 'Sent';
+  await assert.rejects(set('KOL_SQL', 4, 'prepress', 1), refused(409, /J1 is finished.*J2 is now priority 1/));
+  await set('KOL_SQL', 4, 'prepress', 3);
+});
+
 test('a job that is not in the person\'s list cannot take a number', async () => {
   await assert.rejects(set('KOL_SQL', 1, 'plate', 1), refused(422, /after final approval/));
   await assert.rejects(set('KOL_SQL', 3, 'prepress', 1), refused(422, /No soft copy/));
@@ -171,7 +271,7 @@ test('the pending list: 1 to 5 first, then plan date over all sources, no date l
   await set('KOL_SQL', 2, 'prepress', 2);
   await set('AMD_SQL', 1, 'prepress', 1);
   const row = (src, ID, Operation, PlanDate) => ({ __SourceDB: src, ID, Operation, PlanDate });
-  const out = await prioritiseWorklist(db, 'a', [
+  const out = await prioritiseWorklist(ctx, 'a', [
     row('KOL_SQL', '7', 'Soft Copy Approval', null),
     row('KOL_SQL', '8', 'Soft Copy Approval', '02-Jan-2027'),
     row('KOL_SQL', '2', 'Soft Copy Approval', '05-Jan-2027'),
