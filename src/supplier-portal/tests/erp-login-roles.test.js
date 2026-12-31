@@ -13,17 +13,35 @@ function withRoles(value, fn) {
   }
 }
 
-test('everyone signed in with an ERP name may approve, including accounts made before', () => {
+test('Manu and Admin have full access, however the name is typed in the ERP', () => {
   withRoles(undefined, () => {
-    const older = { authSource: 'ERP', roles: ['STORE'] };
-    assert.deepEqual(effectiveRoles(older).sort(), ['APPROVER', 'STORE']);
+    for (const erpUserName of ['Manu', 'Admin', ' ADMIN ']) {
+      const roles = effectiveRoles({ authSource: 'ERP', erpUserName, roles: ['STORE'] });
+      assert.deepEqual(roles.sort(), ['APPROVER', 'BUYER', 'STORE'], erpUserName);
+    }
   });
 });
 
-test('the env var takes approving back from every ERP account at once', () => {
-  withRoles('STORE', () => {
-    assert.deepEqual(effectiveRoles({ authSource: 'ERP', roles: ['VIEWER'] }).sort(), ['STORE', 'VIEWER']);
+test('every other ERP user gets receiving only, including names that look close', () => {
+  withRoles(undefined, () => {
+    for (const erpUserName of ['Bikram', 'Manu Choudhury', 'Administrator', '', undefined]) {
+      const roles = effectiveRoles({ authSource: 'ERP', erpUserName, roles: ['VIEWER'] });
+      assert.deepEqual(roles.sort(), ['STORE', 'VIEWER'], String(erpUserName));
+    }
   });
+});
+
+test('the env var cannot hand approving to everyone, nor take it from Manu and Admin', () => {
+  withRoles('STORE,APPROVER,ADMIN', () => {
+    assert.deepEqual(effectiveRoles({ authSource: 'ERP', erpUserName: 'Bikram', roles: [] }), ['STORE']);
+  });
+  withRoles('STORE', () => {
+    assert.ok(effectiveRoles({ authSource: 'ERP', erpUserName: 'Manu', roles: [] }).includes('APPROVER'));
+  });
+});
+
+test('a password account named like a full-access ERP user gets nothing from the name', () => {
+  assert.deepEqual(effectiveRoles({ authSource: 'LOCAL', erpUserName: 'Admin', roles: ['VIEWER'] }), ['VIEWER']);
 });
 
 test('password accounts keep exactly the roles granted on them', () => {

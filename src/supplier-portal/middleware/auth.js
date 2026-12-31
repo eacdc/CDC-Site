@@ -21,27 +21,35 @@ import { erpUserByName } from '../services/erp-ledgers.js';
 const SESSION_DAYS = Number(process.env.SP_SESSION_DAYS) || 7;
 
 /**
- * Roles every ERP-authenticated account holds. Receiving needs STORE; CDC
- * chose, for now, to let everyone who signs in with their ERP name approve
- * quote mappings too. `SP_ERP_LOGIN_ROLES` (comma-separated) replaces the
- * default, e.g. `STORE` to take approving away again.
+ * The ERP users with full access to the portal, in either plant (Manu's rule,
+ * 31 Dec 2026). Names as in the ERP's `UserMaster.UserName`, lower case.
+ */
+const FULL_ACCESS_ERP_USERS = ['manu', 'admin'];
+const FULL_ACCESS_ROLES = ['STORE', 'BUYER', 'APPROVER'];
+
+/**
+ * Roles every other ERP-authenticated account holds: receiving needs STORE.
+ * `SP_ERP_LOGIN_ROLES` (comma-separated) replaces the default, but can never
+ * hand approving to everyone.
  */
 function erpLoginRoles() {
   const configured = (process.env.SP_ERP_LOGIN_ROLES || '').split(',')
-    .map((r) => r.trim().toUpperCase()).filter(Boolean);
-  return configured.length ? configured : ['STORE', 'APPROVER'];
+    .map((r) => r.trim().toUpperCase())
+    .filter((r) => r && r !== 'APPROVER' && r !== 'ADMIN');
+  return configured.length ? configured : ['STORE'];
 }
 
 /**
- * The roles a user acts with. An ERP account holds the ERP login roles on
- * top of whatever was granted on it - applied on each request rather than
- * saved, so accounts created before a change get it too, and changing the
- * env var takes it back from everyone at once.
+ * The roles a user acts with. An ERP account holds the roles its name gives
+ * it on top of whatever was granted on it - applied on each request rather
+ * than saved, so a change here reaches accounts and sessions that already
+ * exist.
  */
 export function effectiveRoles(user) {
   const stored = user?.roles || [];
   if (user?.authSource !== 'ERP') return stored;
-  return [...new Set([...stored, ...erpLoginRoles()])];
+  const full = FULL_ACCESS_ERP_USERS.includes(String(user.erpUserName || '').trim().toLowerCase());
+  return [...new Set([...stored, ...(full ? FULL_ACCESS_ROLES : erpLoginRoles())])];
 }
 
 /**
