@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { getPool, sql } from './db.js';
 import { MongoClient, ObjectId } from 'mongodb';
+import { prioritiseWorklist, releaseStaleQuietly, sortWorklist } from './prepress-priority.js';
 
 // User-wise pending data API for Prepress FMS Tool
 // Exposed as: GET /api/prepress/pending?username=<username>
@@ -735,11 +736,20 @@ router.get('/prepress/pending', async (req, res) => {
     // console.log(`[FETCH] ============================================================`);
     
     // Combine all results
-    const combined = [...kolFilteredRows, ...ahmFilteredRows, ...mongoRows];
+    // Priority 1-5 first, then plan date, over the three sources together
+    const allRows = [...kolFilteredRows, ...ahmFilteredRows, ...mongoRows];
+    let combined;
+    try {
+      combined = await prioritiseWorklist(db, await usernameToUserKey(db, trimmedUsername), allRows);
+    } catch (e) {
+      console.error('[PRIORITY] Could not read priorities:', e.message);
+      combined = sortWorklist(allRows);
+    }
     
     // Extract required output columns + metadata fields needed for updates
     const formattedData = combined.map((row) => ({
       // Visible columns for UI
+      Priority: row.Priority ?? null,
       PONumber: row.PONumber,
       PODate: row.PODate,
       Jobcardnumber: row.Jobcardnumber,
@@ -1204,6 +1214,7 @@ router.post('/prepress/pending/update', async (req, res) => {
           const result = await updateMongoArtworkProcessStatus(db, mongoId, Operation, Remark, Link, ToolingStatus, item.username);
           
           console.log(`✅ [UPDATE] Successfully updated MongoDB document ${mongoId}`);
+          await releaseStaleQuietly({ db, getPool }, __SourceDB, { jobId: String(mongoId) });
           
           results.push({
             item,
@@ -1261,6 +1272,7 @@ router.post('/prepress/pending/update', async (req, res) => {
           const result = await request.execute('UpdateArtworkProcessStatus');
           
           console.log(`✅ [UPDATE] Successfully updated item ID ${ID} in ${databaseKey}`);
+          await releaseStaleQuietly({ db, getPool }, __SourceDB, { jobId: String(ID) });
           
           results.push({
             item,

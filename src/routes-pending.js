@@ -7,6 +7,7 @@ import {
   buildMongoCompletedQuery,
   buildMongoPendingQuery,
 } from './mongo-artwork-status.js';
+import { attachGridPriorities } from './prepress-priority.js';
 
 // ---------- Prepress FMS auth config ----------
 const ADMIN_USERNAME = 'admin';
@@ -435,10 +436,24 @@ router.get('/artwork/pending', async (req, res) => {
     // Combined
     const combined = [...kolNorm, ...amdNorm, ...mongoNorm];
 
+    // Priorities are an extra: the table still opens if they cannot be read
+    // (priorities: null switches them off on the screen).
+    let priorities = null;
+    try {
+      priorities = await attachGridPriorities(db, combined, [
+        ...(includeKOL ? ['KOL_SQL'] : []),
+        ...(includeAHM ? ['AMD_SQL'] : []),
+        ...(includeMongo ? ['MONGO_UNORDERED'] : []),
+      ]);
+    } catch (e) {
+      console.error('[PRIORITY] Could not read priorities:', e.message);
+    }
+
     res.json({
       ok: true,
       count: combined.length,
       data: combined,
+      priorities,
       unmapped: {
         kolkata: kolLedgerIds.filter((id) => id && !kolMap.has(Number(id))).map(Number),
         ahmedabad: amdLedgerIds.filter((id) => id && !amdMap.has(Number(id))).map(Number),
