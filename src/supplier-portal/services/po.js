@@ -7,7 +7,7 @@
  * when needed"). A line's price is checked against the last rate paid to the
  * same supplier for the item (LAST_PAID_CAP_DAYS), and the buyer sees, before
  * ordering, the free stock of the same or a similar item from
- * GetItemDetailsWithBufferTotal_Manu_v4, on the floor and on open POs kept apart.
+ * GetItemDetailsWithBufferTotal_Manu_v6, on the floor and on open POs kept apart.
  *
  * Everything here reads; po-save.js writes.
  */
@@ -509,10 +509,17 @@ export async function supplierLastPaid(site, itemId, { days = LAST_PAID_CAP_DAYS
  *   size  -1% / +5% of the length and width ordered, in both plants (Manu,
  *         3 Dec 2026, "for this tool only"), against the ERP's -4%/+18%
  *         (Kolkata) and -3%/+10% (Ahmedabad).
- * Both lie inside the ERP's, so filtering the proc's rows is enough.
+ * Paper that has been on the floor for more than OLD_STOCK_DAYS days counts
+ * up to OLD_STOCK_PLUS_MM bigger on each side (Manu, 31 Dec 2026), in this
+ * tool only; its minus side and its GSM stay as above. A lot's age runs from
+ * its GRN date, and only the old lots' kg count at the bigger size.
+ * All of it lies inside what GetItemDetailsWithBufferTotal_Manu_v6 returns,
+ * so filtering the proc's rows is enough.
  */
 export const GSM_TOLERANCE_SHARE = 0.5;
 export const SIZE_TOLERANCE_PCT = { minus: 1, plus: 5 };
+export const OLD_STOCK_DAYS = 100;
+export const OLD_STOCK_PLUS_MM = 100;
 
 /** The tool's tolerances, in %, from the ERP's. */
 export function poTolerances(erp) {
@@ -547,21 +554,23 @@ async function bufferTolerances(site) {
  * Whether a row of the buffer proc is within the tolerances `tol` (in %, as
  * poTolerances gives them) of the item being ordered, by the proc's own
  * matching: GSM in range; a sheet's size either way round; a reel's width at
- * 1, 1/2 or 2 times. The item itself always is.
+ * 1, 1/2 or 2 times. The item itself always is. `tol.sizePlusMm` lets the plus
+ * side of a size reach that many mm when that is more than `sizePlus` %.
  */
 export function withinBuffer(r, ordered, tol) {
   if (Number(r.ItemID) === Number(ordered.ItemID)) return true;
   const eps = 1e-9;
-  const inRange = (value, centre, minusPct, plusPct) => {
+  const inRange = (value, centre, minusPct, plusPct, plusMm = 0) => {
     const v = Number(value) || 0;
-    return v >= centre - (centre * minusPct) / 100 - eps && v <= centre + (centre * plusPct) / 100 + eps;
+    const plus = Math.max((centre * plusPct) / 100, centre > 0 ? plusMm : 0);
+    return v >= centre - (centre * minusPct) / 100 - eps && v <= centre + plus + eps;
   };
   const gsm = Math.round(Number(ordered.GSM) || 0);
   if (!inRange(r.GSM, gsm, tol.gsmMinus, tol.gsmPlus)) return false;
   const w = Number(ordered.SizeW) || 0;
   const l = Number(ordered.SizeL) || 0;
   if (w === 0 && l === 0) return true;
-  const size = (value, centre) => inRange(value, centre, tol.sizeMinus, tol.sizePlus);
+  const size = (value, centre) => inRange(value, centre, tol.sizeMinus, tol.sizePlus, tol.sizePlusMm);
   if (Number(r.ItemGroupID) === 2) {
     return size(r.SizeW, w) || size(r.SizeW, w / 2) || size(r.SizeW, w * 2);
   }
@@ -569,18 +578,45 @@ export function withinBuffer(r, ordered, tol) {
 }
 
 /**
+ * The proc's rows that count as this or a similar item, as the page wants
+ * them. A floor row beyond the usual size but within the old-stock one counts
+ * for its old lots only. Bookings are per item and tag, not per lot, so they
+ * are taken from the newer lots first: whatever is free, up to the old kg.
+ */
+export function similarStock(rows, ordered, tol) {
+  const oldTol = { ...tol, sizePlusMm: OLD_STOCK_PLUS_MM };
+  return rows.flatMap((r) => {
+    if (withinBuffer(r, ordered, tol)) return [toStockRow(r)];
+    const oldKg = Number(r.OldStockKG) || 0;
+    if (r.Section !== 'ON FLOOR' || !(oldKg > 0) || !withinBuffer(r, ordered, oldTol)) return [];
+    const row = toStockRow(r);
+    const freeKg = Math.min(Number(row.freeKg) || 0, oldKg);
+    return [{
+      ...row,
+      stockType: freeKg > 0 ? row.stockType : 'Fully Booked',
+      stockKg: oldKg,
+      bookedKg: Math.round((oldKg - freeKg) * 100) / 100,
+      freeKg,
+      oldStock: true,
+      ageDays: r.OldestDays ?? null,
+    }];
+  });
+}
+
+/**
  * Free stock of this or a similar paper item, from the buffer proc, as the
  * page wants it: one row per item and client tag on the floor, one row per
- * open PO on order. Only rows within the tool's tolerances (poTolerances):
+ * open PO on order. Only rows within the tool's tolerances (similarStock):
  * what the page shows is also what decides approval.
  */
 export async function bufferStock(site, row, { clientId = null } = {}) {
   assertSite(site);
   const tol = poTolerances(await bufferTolerances(site));
   const rows = await query(site, `
-    EXEC dbo.GetItemDetailsWithBufferTotal_Manu_v4
+    EXEC dbo.GetItemDetailsWithBufferTotal_Manu_v6
       @Quality = @quality, @GSM = @gsm, @SizeW = @sizeW, @SizeL = @sizeL,
-      @CompanyID = @companyId, @ItemID = @itemId, @ClientID = @clientId
+      @CompanyID = @companyId, @ItemID = @itemId, @ClientID = @clientId,
+      @OldDays = @oldDays, @OldSizePlusMM = @oldPlusMm
   `, {
     quality: { type: sql.NVarChar(255), value: String(row.Quality || '').trim() },
     gsm: { type: sql.Int, value: Math.round(Number(row.GSM) || 0) },
@@ -589,8 +625,10 @@ export async function bufferStock(site, row, { clientId = null } = {}) {
     companyId: COMPANY_ID,
     itemId: { type: sql.BigInt, value: Number(row.ItemID) },
     clientId: { type: sql.BigInt, value: clientId != null && clientId !== '' ? Number(clientId) : null },
+    oldDays: OLD_STOCK_DAYS,
+    oldPlusMm: { type: sql.Float, value: OLD_STOCK_PLUS_MM },
   });
-  return rows.filter((r) => withinBuffer(r, row, tol)).map(toStockRow);
+  return similarStock(rows, row, tol);
 }
 
 export function toStockRow(r) {

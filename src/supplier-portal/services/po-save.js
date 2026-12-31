@@ -350,6 +350,8 @@ function stockSummary(r) {
     clientTag: r.clientTag,
     clientTagName: r.clientTagName,
     coversAlone: r.coversAlone,
+    oldStock: r.oldStock || undefined,
+    ageDays: r.ageDays ?? undefined,
   };
 }
 

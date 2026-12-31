@@ -30,6 +30,8 @@ const stockRowSchema = new Schema({
   clientTag: String,
   clientTagName: String,
   coversAlone: Boolean,
+  oldStock: Boolean, // counted at the old-stock size (over 100 days, up to +100 mm)
+  ageDays: Number, // its oldest lot
 }, { _id: false });
 
 const lineSchema = new Schema({

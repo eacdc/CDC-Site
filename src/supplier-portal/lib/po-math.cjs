@@ -173,7 +173,7 @@
   /**
    * The buffer-stock rule for one paper line.
    *
-   * Free stock of the item and similar items (GetItemDetailsWithBufferTotal_Manu_v4),
+   * Free stock of the item and similar items (GetItemDetailsWithBufferTotal_Manu_v6),
    * on the floor and on open POs, counted separately. Any client's tag counts.
    * Approval is needed when the free stock physically on the floor covers what
    * is being ordered; stock still on order is shown but never triggers it
