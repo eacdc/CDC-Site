@@ -314,6 +314,7 @@ async function fetchMongoPending(db) {
   return docs.map((d) => ({
     __SourceDB: 'MONGO_UNORDERED',
     __MongoId: d._id.toString(),
+    IsCancelled: Number(d.iscancelled) === 1,
     __Site: d.site || 'COMMON',
     TagJobs: d.tagedJobNo ?? null,
 
@@ -440,7 +441,7 @@ router.get('/artwork/pending', async (req, res) => {
     // (priorities: null switches them off on the screen).
     let priorities = null;
     try {
-      priorities = await attachGridPriorities(db, combined, [
+      priorities = await attachGridPriorities({ db, getPool }, combined, [
         ...(includeKOL ? ['KOL_SQL'] : []),
         ...(includeAHM ? ['AMD_SQL'] : []),
         ...(includeMongo ? ['MONGO_UNORDERED'] : []),

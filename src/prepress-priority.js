@@ -53,6 +53,9 @@ export function priorityBlock(job, role) {
     if (name) return 'This person is not in the FMS user list';
     return plate ? 'Choose the plate person first' : 'Choose the prepress person first';
   }
+  if (job.IsCancelled) return 'This unordered job is cancelled';
+  // the pending list goes by the job card on the artwork record
+  if (job.OldJobCard) return 'Not in the pending list: its artwork record still has the old job card, which was deleted or cancelled';
   if (!hasFileDate(job.FileReceivedDate)) return 'The file is not received yet';
   if (plate) {
     if (['DONE', 'NOT REQUIRED'].includes(upper(job.PlateOutput))) return 'The plate work is closed';
@@ -92,12 +95,21 @@ const publicSlot = (s, roles = s.roles) => ({
  * keys and why a priority is off for a role. Returns the numbers in use.
  * `sources` are the sources the rows were read from.
  */
-export async function attachGridPriorities(db, rows, sources) {
-  const slots = await db.collection(PRIORITY_COLLECTION).find({ source: { $in: sources } }).toArray();
+export async function attachGridPriorities({ db, getPool }, rows, sources) {
+  const [slots, ...old] = await Promise.all([
+    db.collection(PRIORITY_COLLECTION).find({ source: { $in: sources } }).toArray(),
+    ...sources.filter((s) => POOL[s]).map(async (source) => {
+      const pool = await getPool(POOL[source]);
+      const { recordset } = await pool.request().query(SQL_OLD_CARDS);
+      return (recordset || []).map((r) => jobKeyOf(source, r.ArtworkProcessApprovalID));
+    }),
+  ]);
+  const oldCard = new Set(old.flat());
   const rowsByJob = new Map();
   for (const row of rows) {
     const key = rowJobKey(row);
     row.PriorityJobKey = key;
+    row.OldJobCard = oldCard.has(key);
     row.PrepressPersonKey = rolePerson(row, 'prepress');
     row.PlatePersonKey = rolePerson(row, 'plate');
     const missing = key ? null : 'Save the prepress details of this job first';
@@ -177,18 +189,27 @@ async function loadMongoJob(db, id) {
   };
 }
 
+// Artwork records whose own job card was deleted or cancelled, with another card in use.
+const SQL_OLD_CARDS = `
+  SELECT a.ArtworkProcessApprovalID
+  FROM dbo.ArtworkProcessApproval a
+  JOIN dbo.JobBookingJobCard c ON c.JobBookingID = a.JobBookingID
+  WHERE ISNULL(c.IsDeletedTransaction, 0) <> 0 OR ISNULL(c.IsCancel, 0) <> 0`;
+
 // Only a job the prepress table still lists (not deleted, cancelled or closed).
 const SQL_JOB = `
   SELECT TOP 1
     a.ArtworkProcessApprovalID, a.EmployeeID, a.PlatePersonID, a.FileReceivedDate,
     a.SoftApprovalReqd, a.SoftApprovalStatus, a.HardApprovalReqd, a.HardApprovalStatus,
     a.MProofApprovalReqd, a.MProofApprovalStatus, a.FinallyApproved, a.PlateOutput,
-    JobLabel = COALESCE(NULLIF(j.JobBookingNo, ''), d.SalesOrderNo)
+    JobLabel = COALESCE(NULLIF(j.JobBookingNo, ''), d.SalesOrderNo),
+    OldJobCard = CASE WHEN ISNULL(c.IsDeletedTransaction, 0) <> 0 OR ISNULL(c.IsCancel, 0) <> 0 THEN 1 ELSE 0 END
   FROM dbo.ArtworkProcessApproval a
   JOIN dbo.JobOrderBookingDetails d
     ON d.OrderBookingDetailsID = a.OrderBookingDetailsID AND ISNULL(d.IsDeletedTransaction, 0) = 0
   LEFT JOIN dbo.JobBookingJobCard j
     ON j.OrderBookingDetailsID = a.OrderBookingDetailsID AND ISNULL(j.IsDeletedTransaction, 0) = 0
+  LEFT JOIN dbo.JobBookingJobCard c ON c.JobBookingID = a.JobBookingID
   WHERE ISNULL(j.IsCancel, 0) <> 1 AND ISNULL(j.IsClose, 0) <> 1 AND `;
 
 async function loadSqlJob(db, getPool, source, { jobId, orderBookingDetailsId }) {
