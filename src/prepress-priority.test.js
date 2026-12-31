@@ -26,6 +26,7 @@ const fakePool = (site) => ({
     return {
       input(_n, v) { id = v; return this; },
       async query(sql) {
+        if (!sql.includes('@id')) return { recordset: erp[site].filter((r) => r.OldJobCard) };
         const field = /a\.OrderBookingDetailsID = @id$/.test(sql) ? 'OrderBookingDetailsID' : 'ArtworkProcessApprovalID';
         return { recordset: erp[site].filter((r) => Number(r[field]) === id) };
       },
@@ -145,11 +146,25 @@ test('the prepress table gets the live numbers only, and why a priority is off',
     { ...erp.KOL[1], __SourceDB: 'KOL_SQL', EmployeeUserKey: 'b', PlateUserKey: 'b' }, // reassigned meanwhile
     { ...base, __SourceDB: 'KOL_SQL', ArtworkProcessApprovalID: null },
   ];
-  const live = await attachGridPriorities(db, rows, ['KOL_SQL']);
+  const live = await attachGridPriorities(ctx, rows, ['KOL_SQL']);
   assert.deepEqual(live.map((s) => [s.person, s.rank, s.jobKey, s.jobLabel]), [['a', 1, 'KOL_SQL:1', 'J1']]);
   assert.equal(rows[0].PrepressPriorityBlock, null);
   assert.match(rows[0].PlatePriorityBlock, /final approval/);
   assert.match(rows[2].PrepressPriorityBlock, /Save/);
+});
+
+test('a job the pending list hides cannot take or keep a number', async () => {
+  await set('KOL_SQL', 1, 'prepress', 1);
+  erp.KOL[0].OldJobCard = 1; // the card on the artwork record was deleted and made again
+  await assert.rejects(set('KOL_SQL', 1, 'prepress', 2), refused(422, /old job card/));
+  const rows = [
+    { ...erp.KOL[0], OldJobCard: undefined, __SourceDB: 'KOL_SQL', EmployeeUserKey: 'a' },
+    { ...base, __SourceDB: 'MONGO_UNORDERED', __MongoId: 'x', EmployeeUserKey: 'a', IsCancelled: true },
+  ];
+  assert.deepEqual(await attachGridPriorities(ctx, rows, ['KOL_SQL', 'MONGO_UNORDERED']), []);
+  assert.match(rows[0].PrepressPriorityBlock, /old job card/);
+  assert.match(rows[1].PrepressPriorityBlock, /cancelled/);
+  await set('KOL_SQL', 2, 'prepress', 1);
 });
 
 test('the pending list: 1 to 5 first, then plan date over all sources, no date last', async () => {
