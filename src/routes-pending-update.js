@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { getPool, sql } from './db.js';
 import { MongoClient, ObjectId } from 'mongodb';
 import { buildMongoPendingQuery } from './mongo-artwork-status.js';
+import { PriorityError, releaseStaleQuietly, setPriority } from './prepress-priority.js';
 
 // Update API for combined pending grid
 // Exposed as: POST /api/artwork/pending/update
@@ -877,6 +878,28 @@ async function updateMongoRow(db, mongoId, mergedRow, updatedBy) {
   return r.modifiedCount;
 }
 
+// ---------- POST /artwork/priority (admin: priority 1-5 of a job for its prepress or plate person) ----------
+// Body: { __SourceDB, OrderBookingDetailsID | __MongoId, role: 'prepress'|'plate', priority: 1-5|null, adminPassword }
+router.post('/artwork/priority', async (req, res) => {
+  try {
+    const { __SourceDB: source, OrderBookingDetailsID, __MongoId, role, priority, adminPassword } = req.body || {};
+    if (!adminPassword || adminPassword !== ADMIN_PASSWORD) {
+      return res.status(403).json({ ok: false, error: 'Only admin can set a priority. Please sign in again as admin.' });
+    }
+    const db = await getMongoDb();
+    const ref = source === 'MONGO_UNORDERED'
+      ? { jobId: String(__MongoId || '') }
+      : { orderBookingDetailsId: Number(OrderBookingDetailsID) };
+    const rank = priority === null || priority === undefined || priority === '' ? null : Number(priority);
+    const result = await setPriority({ db, getPool }, { source, ref, role, rank, setBy: 'admin' });
+    res.json({ ok: true, ...result });
+  } catch (e) {
+    if (e instanceof PriorityError) return res.status(e.status).json({ ok: false, error: e.message });
+    console.error('Error in POST /api/artwork/priority:', e);
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
 // ---------- GET /artwork/unordered/pending-ids (for MSSQL rows dropdown) ----------
 router.get('/artwork/unordered/pending-ids', async (req, res) => {
   try {
@@ -1282,6 +1305,7 @@ router.post('/artwork/pending/update', async (req, res) => {
 
       const merged = applyRules(currentRow, incoming);
       await updateMongoRow(db, mongoId, merged, updatedBy);
+      await releaseStaleQuietly({ db, getPool }, sourceDb, { jobId: String(mongoId) });
 
       return res.json({ ok: true, updated: 1, source: 'MONGO_UNORDERED', reload: true });
     }
@@ -1418,6 +1442,8 @@ router.post('/artwork/pending/update', async (req, res) => {
       ToolingPersonID,
       PlatePersonID,
     });
+
+    await releaseStaleQuietly({ db, getPool }, sourceDb, { orderBookingDetailsId });
 
     // Verify the update was saved by querying directly
     const pool = await getPool(databaseKey);
