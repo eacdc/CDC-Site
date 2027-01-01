@@ -9,11 +9,12 @@
  * POST /issues/:id/refresh-stock.
  */
 
-import { execute, query, sql } from '../db.js';
+import { execute, inList, query, sql } from '../db.js';
 import { POST_PROC, DELETE_PROC, STOCK_REFRESH_PROC, writesEnabled } from '../config.js';
 import { ApiError } from '../errors.js';
 import { todayInKolkata, toIsoDate } from '../dates.js';
 import { qty, str } from '../queries/shared.js';
+import { PLATE_SUB_GROUP_ID, plateWritesEnabled } from '../../plate-issue/config.js';
 
 /** Why a request ran as a dry run, or null when it really wrote. */
 export function dryRunReason({ requested, allowWrites }) {
@@ -26,6 +27,8 @@ export async function postIssue({ site, companyId, erpUserId, body }) {
 	if (body.voucherDate > todayInKolkata()) {
 		throw new ApiError(400, 'VOUCHER_DATE_IN_FUTURE', 'The voucher date cannot be later than today.');
 	}
+
+	await refusePlates({ site, companyId, itemIds: body.lines.map((l) => l.itemId) });
 
 	const reason = dryRunReason({ requested: body.dryRun, allowWrites: writesEnabled() });
 	const dryRun = reason !== null;
@@ -66,6 +69,24 @@ export async function postIssue({ site, companyId, erpUserId, body }) {
 		if (!refresh.ok) response.stockRefreshError = refresh.error;
 	}
 	return response;
+}
+
+/**
+ * Plates are issued against a job from the Plate Issue Tool only, once that
+ * tool is switched on (PLATE_ISSUE_ALLOW_WRITES).
+ */
+async function refusePlates({ site, companyId, itemIds }) {
+	if (!plateWritesEnabled()) return;
+	const list = inList('i', [...new Set(itemIds)]);
+	const plates = await query(site, `
+		SELECT TOP (1) ItemName
+		FROM dbo.ItemMaster
+		WHERE CompanyID = @companyId AND ItemSubGroupID = @plateSubGroup AND ItemID IN (${list.sql})
+	`, { companyId: [sql.Int, companyId], plateSubGroup: [sql.BigInt, PLATE_SUB_GROUP_ID], ...list.params });
+	if (plates.length) {
+		throw new ApiError(409, 'PLATES_NOT_ALLOWED',
+			`${str(plates[0].ItemName)} is a printing plate. Issue plates against the job from the Plate Issue tool.`);
+	}
 }
 
 /**
@@ -143,8 +164,9 @@ function parseJson(text, fallback) {
 	}
 }
 
-export async function deleteIssue({ site, companyId, erpUserId, transactionId }) {
-	const reason = dryRunReason({ requested: false, allowWrites: writesEnabled() });
+/** allowWrites: the Plate Issue Tool has its own switch. */
+export async function deleteIssue({ site, companyId, erpUserId, transactionId, allowWrites = writesEnabled() }) {
+	const reason = dryRunReason({ requested: false, allowWrites });
 	const dryRun = reason !== null;
 
 	const result = await execute(site, DELETE_PROC, {
@@ -223,7 +245,7 @@ export async function retryStockRefresh({ site, companyId, transactionId }) {
 	return { ok: true, transactionId, mode: deleted ? 'ITEMS' : 'TRANSACTION', itemIds };
 }
 
-async function refreshStockForTransaction({ site, companyId, transactionId }) {
+export async function refreshStockForTransaction({ site, companyId, transactionId }) {
 	try {
 		await execute(site, STOCK_REFRESH_PROC, {
 			CompanyID: [sql.Int, companyId],
