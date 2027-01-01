@@ -830,17 +830,16 @@ router.get('/job-card', async (req, res) => {
       if (jobBookingId) {
         try {
           request = pool.request();
-          request.input('PrimaryJobBookingNo', sql.NVarChar(100), header.jobNo || jobNo);
-          console.log('[PENDING] primaryjobbookingno:', header.jobNo);
+          request.input('JobBookingID', sql.BigInt, parseInt(String(jobBookingId), 10));
           const gangRes = await request.query(GangJobsQuery);
-          console.log('[PENDING] gangRes:', gangRes);
           const gangRows = gangRes.recordset || [];
           gangJobs = gangRows.map(r => ({
+            gangWorkOrderNo: str(get(r, 'GangWorkOrderNo')),
+            gangJobType: str(get(r, 'GangJobType')) || '-', // Primary | Secondary
             jobBookingNo: str(get(r, 'JobBookingNo')) || '-',
-            quantity: str(get(r, 'OrderOty')) || '-',
+            quantity: str(get(r, 'OrderQuantity')) || '-',
             gangUps: str(get(r, 'GangUps')) || '-',
-            jobCardContentNo: str(get(r, 'JobCardContentNo')) || '-',
-            primaryjobbookingno: str(get(r, 'primaryjobbookingno')) || ''
+            jobCardContentNo: str(get(r, 'JobCardContentNo')) || '-'
           }));
         } catch (e) {
           console.warn('[job-card] GangJobs query failed:', e.message);

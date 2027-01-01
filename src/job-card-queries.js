@@ -821,25 +821,32 @@ ORDER BY MAX(fgd.CreatedDate), fgm.VoucherNo;
 `;
 
 /**
- * Gang Jobs for a given primary job booking/card number (JJG.primaryjobbookingno).
- * Columns returned (note: caller can hide JobBookingNo and primaryjobbookingno):
- * - JobBookingNo
- * - Quantity
- * - GangUps
- * - JobCardContentNo
- * - primaryjobbookingno
+ * Gang Jobs: every member of the gang(s) a job is in, the primary first. Param: @JobBookingID.
+ *
+ * JobBookingJobCardGang stores only the secondary jobs; the primary is just named on their rows.
+ * So the members come from JobBookingJobcardGangView, which the ERP's own gang print uses: it adds
+ * the primary and leaves out deleted gangs. The view repeats the primary when its secondaries have
+ * different sheets or clients, hence the GROUP BY.
+ * Works from the card of the primary or of a secondary. A job can be in more than one gang.
  */
 export const GangJobsQuery = `
 SELECT
-  JJG.JobBookingNo,
-  JJG.OrderOty,
-  JJG.GangUps,
-  JJC.JobCardContentNo,
-  JJG.primaryjobbookingno
-FROM jobbookingjobcardgang JJG
-LEFT JOIN JobBookingJobCardContents JJC
-  ON JJG.JobBookingJobCardContentsID = JJC.JobBookingJobCardContentsID
-WHERE JJG.primaryjobbookingno = @PrimaryJobBookingNo;
+  GV.GangWorkOrderNo,
+  GV.GangJobType,
+  GV.JobBookingNo,
+  GV.OrderQuantity,
+  MAX(GV.GangUps) AS GangUps,
+  GV.JobCardContentNo
+FROM dbo.JobBookingJobcardGangView GV
+WHERE GV.GangWorkOrderNo IN (
+  SELECT G.GangWorkOrderNo
+  FROM dbo.JobBookingJobCardGang G
+  WHERE ISNULL(G.IsDeletedTransaction, 0) = 0
+    AND ( G.PrimaryJobBookingID = @JobBookingID OR G.JobBookingID = @JobBookingID )
+)
+GROUP BY GV.GangWorkOrderNo, GV.GangJobType, GV.JobBookingNo, GV.OrderQuantity,
+         GV.JobCardContentNo, GV.JobBookingJobCardContentsID
+ORDER BY GV.GangWorkOrderNo, GV.GangJobType, GV.JobBookingJobCardContentsID;
 `;
 
 /**
