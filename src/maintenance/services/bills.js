@@ -12,8 +12,8 @@
  * line's billed quantity, which moves the PO to Part billed / Billed; what
  * is not billed stays pending. A bill means the goods came (Manu): lines on
  * stock POs also go into stock, as a goods receipt linked to the bill (only
- * what was not received already). Cancelling or reopening a submitted bill
- * takes all of it back; refused while those parts are issued.
+ * what was not received already), at the PO's plant. Cancelling or reopening
+ * a submitted bill takes all of it back; refused while those parts are issued.
  *
  * The reading and matching only save typing (Manu): the admin can change
  * anything on the review page, add or remove lines, enter a bill by hand
@@ -22,7 +22,7 @@
 
 import { ready, Bill, Supplier, PurchaseOrder, Machine, Department, nextSeq, audit } from '../db.js';
 import { ApiError } from '../errors.js';
-import { PLANTS, PO_PLANTS, poTypeKeepsStock, GENERAL_ASSET, GENERAL_NAME } from '../config.js';
+import { PLANTS, PO_PLANTS, billPlants, poTypeKeepsStock, GENERAL_ASSET, GENERAL_NAME } from '../config.js';
 import { assertPlant } from '../auth.js';
 import { nameKey, poTotals, lineNetRate } from './po-money.js';
 import { readBill, matchLines, decideMatches, billChecks, netRate, lineNet, SURE } from './bill-ai.js';
@@ -87,7 +87,8 @@ function presentBill(b, { full = false } = {}) {
 
 /**
  * Pending PO lines a bill from this supplier can bill: the supplier's open
- * POs in the plant, and any PO whose number is printed on the bill.
+ * POs in the plant (Panchla and Tangra count as one: billPlants), and any PO
+ * there whose number is printed on the bill.
  * `exceptBillId`: a submitted bill's own quantities do not count against it.
  */
 export async function pendingPoLines(plant, supplierId, poRefs = []) {
@@ -96,7 +97,7 @@ export async function pendingPoLines(plant, supplierId, poRefs = []) {
 	if (supplierId) or.push({ supplierId });
 	if (refs.length) or.push({ poNo: { $in: refs } });
 	if (!or.length) return [];
-	const pos = await PurchaseOrder.find({ plant, closed: { $ne: true }, $or: or }).sort({ date: -1 }).limit(200).lean();
+	const pos = await PurchaseOrder.find({ plant: { $in: billPlants(plant) }, closed: { $ne: true }, $or: or }).sort({ date: -1 }).limit(200).lean();
 	const out = [];
 	for (const po of pos) {
 		const stock = poTypeKeepsStock(po.type, po.addToStock);
@@ -105,7 +106,7 @@ export async function pendingPoLines(plant, supplierId, poRefs = []) {
 			// A reopened PO offers its lines even when they are billed in full.
 			if (pending <= 0 && !po.reopened) continue;
 			out.push({
-				poNo: po.poNo, poDate: po.date, line: l.lineNo, description: l.description, qty: l.qty, qtyPending: Math.max(0, pending), unit: l.unit, rate: lineNetRate(l),
+				poNo: po.poNo, plant: po.plant, plantName: PLANTS[po.plant]?.name || po.plant, poDate: po.date, line: l.lineNo, description: l.description, qty: l.qty, qtyPending: Math.max(0, pending), unit: l.unit, rate: lineNetRate(l),
 				assetId: l.assetId || '', machineName: l.machineName || '', stock, supplierName: po.supplier?.name || '', sameSupplier: po.supplierId === supplierId,
 			});
 		}
@@ -279,6 +280,7 @@ export async function getBill(user, billId) {
 		if (bill.checks.badLines) warnings.push(`${bill.checks.badLines} line(s) where qty × rate is not the amount.`);
 	}
 	bill.warnings = warnings;
+	bill.goesToPlants = billPlants(b.plant);
 	bill.poOptions = b.status === 'review' ? await pendingPoLines(b.plant, b.supplierId, b.poRefs) : [];
 	return { bill };
 }
@@ -353,8 +355,9 @@ export async function saveBill(user, billId, body) {
 		const poLines = await pendingPoLines(b.plant, b.supplierId, b.poRefs);
 		const cand = new Map(poLines.map((p) => [`${p.poNo}#${p.line}`, p]));
 		const assetIds = [...new Set(body.lines.map((l) => l.map?.assetId).filter(Boolean))];
-		const machines = new Map((await Machine.find({ assetId: { $in: assetIds }, plant: b.plant }, { assetId: 1, name: 1 }).lean()).map((m) => [m.assetId, m.name]));
+		const machines = new Map((await Machine.find({ assetId: { $in: assetIds }, plant: { $in: billPlants(b.plant) } }, { assetId: 1, name: 1 }).lean()).map((m) => [m.assetId, m.name]));
 		machines.set(GENERAL_ASSET, GENERAL_NAME);
+		const where = billPlants(b.plant).map((p) => PLANTS[p].name).join(' or ');
 		const before = new Map(b.lines.map((l) => [l.lineNo, l]));
 		b.lines = body.lines.map((l, i) => {
 			const old = before.get(l.lineNo) || {};
@@ -373,14 +376,14 @@ export async function saveBill(user, billId, body) {
 				}
 				if (!c) throw new ApiError(400, 'UNKNOWN_PO_LINE', `Line ${i + 1}: ${m.poNo} line ${m.poLine} is not a pending line of this supplier's POs.`);
 				const assetId = c.assetId || m.assetId || '';
-				if (assetId && !c.assetId && !machines.has(assetId)) throw new ApiError(400, 'UNKNOWN_MACHINE', `Line ${i + 1}: no machine ${assetId} in ${PLANTS[b.plant].name}.`);
+				if (assetId && !c.assetId && !machines.has(assetId)) throw new ApiError(400, 'UNKNOWN_MACHINE', `Line ${i + 1}: no machine ${assetId} in ${where}.`);
 				const same = old.map?.kind === 'po' && old.map.poNo === c.poNo && old.map.poLine === c.line && (old.map.assetId || '') === assetId;
 				line.map = { kind: 'po', poNo: c.poNo, poLine: c.line, assetId, machineName: c.machineName || machines.get(assetId) || '', by: same ? old.map.by : 'admin', confidence: same ? old.map.confidence : null, reason: same ? old.map.reason : '' };
 				if (Number(l.qty) > c.qtyPending + 1e-9) line.flags.push(`More than the PO has pending (${c.qtyPending} left)`);
 				const rate = netRate(l);
 				if (rate > c.rate * 1.005 && c.rate > 0) line.flags.push(`Rate ${rate}${l.discPct ? ` (after ${l.discPct}% discount)` : ''} is above the PO rate ${c.rate}`);
 			} else if (m?.kind === 'machine') {
-				if (!machines.has(m.assetId)) throw new ApiError(400, 'UNKNOWN_MACHINE', `Line ${i + 1}: no machine ${m.assetId} in ${PLANTS[b.plant].name}.`);
+				if (!machines.has(m.assetId)) throw new ApiError(400, 'UNKNOWN_MACHINE', `Line ${i + 1}: no machine ${m.assetId} in ${where}.`);
 				const same = old.map?.kind === 'machine' && old.map.assetId === m.assetId;
 				line.map = { kind: 'machine', assetId: m.assetId, machineName: machines.get(m.assetId), by: same ? old.map.by : 'admin', confidence: same ? old.map.confidence : null, reason: same ? old.map.reason : '' };
 			}

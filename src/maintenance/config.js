@@ -330,3 +330,10 @@ PO_PLANTS.TAN = {
 
 /** The plant whose PO numbers a plant uses (its own, or the one it shares). */
 export const poSeriesPlant = (plant) => PO_PLANTS[plant]?.seriesOf || plant;
+
+/**
+ * The plants whose POs and machines a plant's bill can go to, its own first:
+ * plants sharing a PO series buy together, so a Panchla bill can bill a Tangra
+ * PO and the other way round (Manu, 1 Jan 2027). Ahmedabad stays on its own.
+ */
+export const billPlants = (plant) => [plant, ...PLANT_CODES.filter((p) => p !== plant && poSeriesPlant(p) === poSeriesPlant(plant))];
