@@ -676,7 +676,6 @@ router.get('/job-card/search', async (req, res) => {
     request.input('ToJobDate', sql.Date, toDate && !isNaN(toDate.getTime()) ? toDate : null);
     bindBookFilters(request, req.query || {});
     const result = await request.query(JobCardSearchQuery);
-    console.log('[PENDING] result:', JSON.stringify(result.recordset));
     const rawRows = rowsFromQueryResult(result);
     const rows = rawRows.map((r) => {
       const statusFromSql = pickCol(
@@ -691,7 +690,6 @@ router.get('/job-card/search', async (req, res) => {
         str(statusFromSql) ||
         deriveBookingStatusFromFlags(get(r, 'IsClose'), get(r, 'IsCancel'));
       const statusReason = str(reasonFromSql);
-      console.log('[PENDING] status, statusReason:', status, statusReason);
       return {
         salesOrderNo: get(r, 'SalesOrderNo'),
         poNo: get(r, 'PONo'),

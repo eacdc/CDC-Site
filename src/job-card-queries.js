@@ -268,8 +268,9 @@ ORDER BY JBC.PlyNo ASC
  * "SizeHeight=210AndOrSizeLength=148AndOr...AndOrJobNoOfPages=96AndOr...".
  * Only components with pages > 0 count, so cartons etc. get no row.
  * Ends without a trailing comma; the last CTE is named BookDetails.
+ * contentFilter: extra condition on JobBookingJobCardContents C, to read only some jobs.
  */
-const BOOK_DETAILS_CTES = `
+const bookDetailsCtes = (contentFilter = '') => `
 ContentSizeParsed AS (
     SELECT
         C.JobBookingID,
@@ -287,6 +288,7 @@ ContentSizeParsed AS (
         CHARINDEX('SizeHeight=',   S.Txt) AS HeightAt,
         CHARINDEX('SizeLength=',   S.Txt) AS LengthAt) P
     WHERE ISNULL(C.IsDeletedTransaction, 0) = 0
+      ${contentFilter}
 ),
 
 MainTextContent AS (
@@ -327,7 +329,7 @@ BookDetails AS (
 
 /** Book size filter: distinct main-text-component sizes with how many jobs use each (most used first). */
 export const BookSizesFilterQuery = `
-WITH ${BOOK_DETAILS_CTES}
+WITH ${bookDetailsCtes()}
 SELECT BD.BookSize, COUNT(*) AS JobCount
 FROM BookDetails BD
 JOIN dbo.JobBookingJobCard JB
@@ -338,11 +340,124 @@ GROUP BY BD.BookSize
 ORDER BY COUNT(*) DESC, BD.BookSize;
 `;
 
+const IN_JOBS = 'IN (SELECT J.JobBookingID FROM #Jobs J)';
+const JOBS_BOOK_DETAILS_CTES = bookDetailsCtes(`AND C.JobBookingID ${IN_JOBS}`);
+
+/** Binding production and GPN per job, only for the jobs in #Jobs. */
+const JOBS_BINDING_GPN_CTES = `
+-- ============================================================
+-- Binding Production Qty
+-- ============================================================
+BindingAgg AS (
+    SELECT
+        PE.JobBookingID,
+        SUM(ISNULL(PE.ProductionQuantity, 0)) AS BindingQty
+    FROM dbo.ProductionEntry PE
+    WHERE PE.ProcessID IN (
+        SELECT ProcessID
+        FROM dbo.ProcessMaster
+        WHERE ProcessName LIKE '%perfect%'
+           OR ProcessName LIKE '%stitch%'
+           OR ProcessName LIKE '%past%'
+    )
+      AND PE.JobBookingID ${IN_JOBS}
+    GROUP BY PE.JobBookingID
+),
+
+-- ============================================================
+-- GPN Qty (voucherid = -50)
+-- ============================================================
+GPNAgg AS (
+    SELECT
+        fgd.JobBookingID,
+        SUM(
+            CAST(ISNULL(fgd.ReceiptQuantity, 0) AS INT)
+        ) AS GpnUnits
+    FROM dbo.FinishGoodsTransactionMain fgm
+    JOIN dbo.FinishGoodsTransactionDetail fgd
+        ON fgd.FGTransactionID = fgm.FGtransactionID
+    WHERE fgm.voucherid = -50
+      AND ISNULL(fgm.IsDeletedTransaction, 0) = 0
+      AND ISNULL(fgd.IsDeletedTransaction, 0) = 0
+      AND fgd.JobBookingID ${IN_JOBS}
+    GROUP BY fgd.JobBookingID
+)`;
+
 /**
- * Job card search for UI: filter by JobBookingNo, ClientName, SalesPersonID, FromJobDate, ToJobDate.
- * Returns TOP 10 rows for download selection.
+ * Job card search for UI: the latest 1000 jobs that match the filters (NULL = filter not used).
+ *
+ * Works in steps, because totalling printing, binding, packing and dispatch for every job in the
+ * ERP and filtering afterwards took KOL from 20 seconds to over 2 minutes:
+ *   1. #Jobs = jobs matching the plain filters (job no, client, sales person, date);
+ *   2. drop those that fail the book / GPN filters, only when such a filter is used;
+ *   3. keep the latest 1000;
+ *   4. total those jobs only, each total once into its own temp table. Joining the totals as CTEs
+ *      made SQL Server work them out again and again when few jobs matched;
+ *   5. return the rows.
+ * The # tables are local temp tables: private to this call and gone when it ends.
  */
 export const JobCardSearchQuery = `
+SET NOCOUNT ON;
+
+CREATE TABLE #Jobs (JobBookingID BIGINT NOT NULL PRIMARY KEY, JobBookingDate DATETIME NULL);
+
+DECLARE @HasBookFilter BIT = CASE WHEN @MinPages IS NOT NULL OR @MaxPages IS NOT NULL
+    OR ISNULL(@BookSize, '') <> '' OR @MinForms IS NOT NULL OR @MaxForms IS NOT NULL THEN 1 ELSE 0 END;
+
+INSERT INTO #Jobs (JobBookingID, JobBookingDate)
+SELECT JB.JobBookingID, JB.JobBookingDate
+FROM dbo.JobBookingJobCard JB
+LEFT JOIN dbo.JobOrderBooking JOB
+    ON JB.OrderBookingID = JOB.OrderBookingID
+LEFT JOIN dbo.LedgerMaster LM_CLIENT
+    ON JOB.LedgerID = LM_CLIENT.LedgerID
+WHERE ( @JobBookingNo IS NULL OR JB.JobBookingNo LIKE '%' + @JobBookingNo + '%' )
+  AND ( @ClientName IS NULL OR @ClientName = ''
+        OR ISNULL(JB.ClientName, LM_CLIENT.LedgerName) LIKE '%' + @ClientName + '%' )
+  AND ( @SalesPersonID IS NULL OR JB.SalesEmployeeID = @SalesPersonID )
+  AND ( @FromJobDate IS NULL OR JB.JobBookingDate >= @FromJobDate )
+  AND ( @ToJobDate   IS NULL OR JB.JobBookingDate < DATEADD(DAY, 1, @ToJobDate) )
+  AND ISNULL(JB.IsDeletedTransaction, 0) = 0
+OPTION (RECOMPILE);
+
+IF @HasBookFilter = 1
+BEGIN
+    WITH ${JOBS_BOOK_DETAILS_CTES}
+    DELETE J
+    FROM #Jobs J
+    LEFT JOIN BookDetails BD
+        ON BD.JobBookingID = J.JobBookingID
+    WHERE NOT EXISTS (
+        SELECT 1
+        WHERE ( @MinPages IS NULL OR BD.NoOfPages >= @MinPages )
+          AND ( @MaxPages IS NULL OR BD.NoOfPages <= @MaxPages )
+          AND ( @BookSize IS NULL OR @BookSize = '' OR BD.BookSize = @BookSize )
+          AND ( @MinForms IS NULL OR BD.NoOfForms >= @MinForms )
+          AND ( @MaxForms IS NULL OR BD.NoOfForms <= @MaxForms )
+    )
+    OPTION (RECOMPILE);
+END;
+
+IF @GpnBelowPct IS NOT NULL
+BEGIN
+    WITH ${JOBS_BINDING_GPN_CTES}
+    DELETE J
+    FROM #Jobs J
+    LEFT JOIN BindingAgg BA
+        ON BA.JobBookingID = J.JobBookingID
+    LEFT JOIN GPNAgg GPN
+        ON GPN.JobBookingID = J.JobBookingID
+    WHERE NOT ( ISNULL(BA.BindingQty, 0) > 0
+                AND ISNULL(GPN.GpnUnits, 0) < BA.BindingQty * @GpnBelowPct / 100.0 )
+    OPTION (RECOMPILE);
+END;
+
+WITH Ranked AS (
+    SELECT ROW_NUMBER() OVER (ORDER BY JobBookingDate DESC, JobBookingID DESC) AS Rn
+    FROM #Jobs
+)
+DELETE FROM Ranked WHERE Rn > 1000;
+
 -- ============================================================
 -- Supporting CTEs for PrintStatus & PrintEnd
 -- ============================================================
@@ -376,6 +491,11 @@ PrintingAgg AS (
         ) AS LastPrintActualEnd
     FROM dbo.JobScheduleRelease JSR
     WHERE JSR.ProcessID IN (SELECT ProcessID FROM PrintingProcs)
+      AND JSR.JobBookingJobCardContentsID IN (
+            SELECT C.JobBookingJobCardContentsID
+            FROM dbo.JobBookingJobCardContents C
+            WHERE C.JobBookingID ${IN_JOBS}
+      )
       AND ISNULL(JSR.IsDeletedTransaction, 0) = 0
       AND ISNULL(JSR.IsOnlineProcess, 0) = 0
     GROUP BY JSR.JobBookingJobCardContentsID
@@ -402,49 +522,25 @@ PrintingByJob AS (
     FROM dbo.JobBookingJobCardContents JEJC
     LEFT JOIN PrintingAgg PA
            ON PA.JobBookingJobCardContentsID = JEJC.JobBookingJobCardContentsID
+    WHERE JEJC.JobBookingID ${IN_JOBS}
     GROUP BY JEJC.JobBookingID
-),
+)
+SELECT * INTO #Printing FROM PrintingByJob OPTION (RECOMPILE);
 
--- ============================================================
--- Binding Production Qty
--- ============================================================
-BindingAgg AS (
-    SELECT
-        PE.JobBookingID,
-        SUM(ISNULL(PE.ProductionQuantity, 0)) AS BindingQty
-    FROM dbo.ProductionEntry PE
-    WHERE PE.ProcessID IN (
-        SELECT ProcessID
-        FROM dbo.ProcessMaster
-        WHERE ProcessName LIKE '%perfect%'
-           OR ProcessName LIKE '%stitch%'
-           OR ProcessName LIKE '%past%'
-    )
-    GROUP BY PE.JobBookingID
-),
-
--- ============================================================
--- GPN Qty (voucherid = -50)
--- ============================================================
-GPNAgg AS (
-    SELECT
-        fgd.JobBookingID,
-        SUM(
-            CAST(ISNULL(fgd.ReceiptQuantity, 0) AS INT)
-        ) AS GpnUnits
-    FROM dbo.FinishGoodsTransactionMain fgm
-    JOIN dbo.FinishGoodsTransactionDetail fgd
-        ON fgd.FGTransactionID = fgm.FGtransactionID
-    WHERE fgm.voucherid = -50
-      AND ISNULL(fgm.IsDeletedTransaction, 0) = 0
-      AND ISNULL(fgd.IsDeletedTransaction, 0) = 0
-    GROUP BY fgd.JobBookingID
-),
+WITH ${JOBS_BINDING_GPN_CTES}
+SELECT J.JobBookingID, BA.BindingQty, GPN.GpnUnits
+INTO #BindingGpn
+FROM #Jobs J
+LEFT JOIN BindingAgg BA
+    ON BA.JobBookingID = J.JobBookingID
+LEFT JOIN GPNAgg GPN
+    ON GPN.JobBookingID = J.JobBookingID
+OPTION (RECOMPILE);
 
 -- ============================================================
 -- Dispatch / Delivered Qty (voucherid = -51, VoucherPrefix = 'DN')
 -- ============================================================
-DispatchAgg AS (
+WITH DispatchAgg AS (
     SELECT
         fgd.JobBookingID,
         SUM(
@@ -459,14 +555,17 @@ DispatchAgg AS (
       AND fgm.VoucherPrefix = 'DN'
       AND ISNULL(fgm.IsDeletedTransaction, 0) = 0
       AND ISNULL(fgd.IsDeletedTransaction, 0) = 0
+      AND fgd.JobBookingID ${IN_JOBS}
     GROUP BY fgd.JobBookingID
-),
+)
+SELECT * INTO #Dispatch FROM DispatchAgg OPTION (RECOMPILE);
 
 -- ============================================================
 -- Book details: pages, size (H x L mm) and forms of the main
 -- text component = the component with the most pages
 -- ============================================================
-${BOOK_DETAILS_CTES}
+WITH ${JOBS_BOOK_DETAILS_CTES}
+SELECT * INTO #Books FROM BookDetails OPTION (RECOMPILE);
 
 -- ============================================================
 -- Main Query
@@ -487,16 +586,16 @@ SELECT TOP 1000
     JB.OrderQuantity,
 
     -- GPN & Delivered Qty
-    ISNULL(GPN.GpnUnits, 0)                            AS GpnQty,
+    ISNULL(BG.GpnUnits, 0)                            AS GpnQty,
     ISNULL(DISP.DispatchQty, 0)                        AS DeliveredQty,
 
     -- Binding Production Qty
-    ISNULL(BA.BindingQty, 0)                           AS BindingProdQty,
+    ISNULL(BG.BindingQty, 0)                           AS BindingProdQty,
 
     -- GPN as % of Binding Production Qty (NULL when nothing produced)
     CASE
-        WHEN ISNULL(BA.BindingQty, 0) = 0 THEN NULL
-        ELSE CAST(ROUND(100.0 * ISNULL(GPN.GpnUnits, 0) / BA.BindingQty, 1) AS DECIMAL(9,1))
+        WHEN ISNULL(BG.BindingQty, 0) = 0 THEN NULL
+        ELSE CAST(ROUND(100.0 * ISNULL(BG.GpnUnits, 0) / BG.BindingQty, 1) AS DECIMAL(9,1))
     END                                                 AS GpnPct,
 
     -- Print Completion % (same as portal_order_processes Printing row)
@@ -553,9 +652,9 @@ SELECT TOP 1000
                  + ' of '
                  + CAST(ISNULL(JB.OrderQuantity, 0) AS VARCHAR(50))
                  + ')'
-        WHEN ISNULL(GPN.GpnUnits, 0) > 0
+        WHEN ISNULL(BG.GpnUnits, 0) > 0
             THEN 'Packed, Awaiting Dispatch'
-        WHEN ISNULL(BA.BindingQty, 0) > 0
+        WHEN ISNULL(BG.BindingQty, 0) > 0
             THEN 'In Binding / Finishing'
         WHEN ISNULL(PBJ.JobPrintDoneQty, 0) > 0
             THEN 'Printing In Progress'
@@ -586,7 +685,10 @@ SELECT TOP 1000
     BD.BookSize,
     BD.NoOfForms
 
-FROM JobBookingJobCard JB
+FROM #Jobs JL
+
+JOIN JobBookingJobCard JB
+    ON JB.JobBookingID = JL.JobBookingID
 
 LEFT JOIN JobOrderBooking JOB
     ON JB.OrderBookingID = JOB.OrderBookingID
@@ -609,6 +711,7 @@ LEFT JOIN (
         MAX(JobType)              AS JobType,
         MAX(CoordinatorLedgerID)  AS CoordinatorLedgerID
     FROM JobBookingJobCardContents
+    WHERE JobBookingID ${IN_JOBS}
     GROUP BY JobBookingID
 ) JJC_MAX
     ON JB.JobBookingID = JJC_MAX.JobBookingID
@@ -616,38 +719,20 @@ LEFT JOIN (
 LEFT JOIN LedgerMaster LM2
     ON JJC_MAX.CoordinatorLedgerID = LM2.LedgerID
 
-LEFT JOIN GPNAgg GPN
-    ON GPN.JobBookingID = JB.JobBookingID
+LEFT JOIN #BindingGpn BG
+    ON BG.JobBookingID = JB.JobBookingID
 
-LEFT JOIN DispatchAgg DISP
+LEFT JOIN #Dispatch DISP
     ON DISP.JobBookingID = JB.JobBookingID
 
-LEFT JOIN BindingAgg BA
-    ON BA.JobBookingID = JB.JobBookingID
-
-LEFT JOIN PrintingByJob PBJ
+LEFT JOIN #Printing PBJ
     ON PBJ.JobBookingID = JB.JobBookingID
 
-LEFT JOIN BookDetails BD
+LEFT JOIN #Books BD
     ON BD.JobBookingID = JB.JobBookingID
 
-WHERE ( @JobBookingNo IS NULL OR JB.JobBookingNo LIKE '%' + @JobBookingNo + '%' )
-  AND ( @MinPages IS NULL OR BD.NoOfPages >= @MinPages )
-  AND ( @MaxPages IS NULL OR BD.NoOfPages <= @MaxPages )
-  AND ( @BookSize IS NULL OR @BookSize = '' OR BD.BookSize = @BookSize )
-  AND ( @MinForms IS NULL OR BD.NoOfForms >= @MinForms )
-  AND ( @MaxForms IS NULL OR BD.NoOfForms <= @MaxForms )
-  AND ( @GpnBelowPct IS NULL
-        OR ( ISNULL(BA.BindingQty, 0) > 0
-             AND ISNULL(GPN.GpnUnits, 0) < BA.BindingQty * @GpnBelowPct / 100.0 ) )
-  AND ( @ClientName IS NULL OR @ClientName = ''
-        OR ISNULL(JB.ClientName, LM_CLIENT.LedgerName) LIKE '%' + @ClientName + '%' )
-  AND ( @SalesPersonID IS NULL OR JB.SalesEmployeeID = @SalesPersonID )
-  AND ( @FromJobDate IS NULL OR JB.JobBookingDate >= @FromJobDate )
-  AND ( @ToJobDate   IS NULL OR JB.JobBookingDate < DATEADD(DAY, 1, @ToJobDate) )
-  AND ISNULL(JB.IsDeletedTransaction, 0) = 0
-
-ORDER BY JB.JobBookingDate DESC;
+ORDER BY JB.JobBookingDate DESC, JB.JobBookingID DESC
+OPTION (RECOMPILE);
 
 `;
 
