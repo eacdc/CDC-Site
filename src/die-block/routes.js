@@ -23,7 +23,8 @@
  *   POST /orders/:id/po (new version; prepress), GET /orders/:id/po[?version=&inline=],
  *        GET /orders/:id/po/bundle.zip, GET /orders/:id/email
  *   GET  /invoices, /invoices/:id; POST /invoices (vendor_id + scan: read by Claude), /invoices/:id/extract,
- *        PUT /invoices/:id (save typed fields), POST /invoices/:id/confirm (checks: pass or hold),
+ *        PUT /invoices/:id (save typed fields), POST /invoices/:id/confirm (checks: pass or hold; also saves
+ *        an edit of a bill that passed in the last 7 days),
  *        /invoices/:id/reasons (the uploader only), /invoices/:id/reject   (coordinator)
  *   GET  /invoices/:id/packet[?inline=] (approval packet of a passed bill), POST (make it again)
  *   GET  /reports, /reports/:name[?date_from&date_to&mis&format=xlsx], /reports/register.xlsx
