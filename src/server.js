@@ -38,6 +38,8 @@ import dieBlockRoutes from './die-block/routes.js';
 import { ready as dieBlockReady, closeDieBlock } from './die-block/db.js';
 import expenseRoutes from './expenses/routes.js';
 import { closeExpenses } from './expenses/db.js';
+import agentRoutes from './agent/routes.js';
+import { closeAgent } from './agent/db.js';
 import { corsOrigins as issueToolCorsOrigins } from './issue-tool/config.js';
 import { scheduleJobs as scheduleSupplierPortalJobs } from './supplier-portal/jobs/index.js';
 import { closeSupplierPortal } from './supplier-portal/db/mongo.js';
@@ -212,6 +214,11 @@ app.use('/api/die-block', dieBlockRoutes);
 // by mobile number, each number its own tracker. Screens: repo eacdc/expense-tracker.
 app.use('/api/expenses', expenseRoutes);
 
+// CDC AI Agent: chat over the other tools, with its own users, roles and activity log.
+// Own Mongo database (MONGODB_URI_AGENT or MONGODB_URI, AGENT_DB_NAME), mobile + PIN
+// sign-in. Screens: the "CDC Agent" folder of CDC Site.
+app.use('/api/agent', agentRoutes);
+
 // Contractor PO System routes (loaded as CommonJS via createRequire)
 // Keep Contractor PO under a dedicated prefix to avoid collisions with shared /api routes.
 app.use('/api/contractor-po/auth',        require('./contractor-po/routes/auth.js'));
@@ -266,6 +273,7 @@ process.on('SIGINT', async () => {
 	await closeSupplierPortal();
 	await closeDieBlock();
 	await closeExpenses();
+	await closeAgent();
 	await mongoose.connection.close();
 	server.close(() => {
 		console.log('Server closed');
@@ -282,6 +290,7 @@ process.on('SIGTERM', async () => {
 	await closeSupplierPortal();
 	await closeDieBlock();
 	await closeExpenses();
+	await closeAgent();
 	await mongoose.connection.close();
 	server.close(() => {
 		console.log('Server closed');
