@@ -14,7 +14,8 @@
 
 import { query, assertSite, sql } from '../db/mssql.js';
 import { COMPANY_ID, VOUCHER } from '../config/constants.js';
-import { getItem, getItems, hsnForItems, lastPaidRates, searchItems } from './erp-items.js';
+import { getItem, getItems, hsnForItems, lastPaidRates } from './erp-items.js';
+import { itemWhere, likeText, ITEM_JOINS } from './item-search.js';
 import { supplierLedgers } from './erp-ledgers.js';
 import { normaliseGstin } from './supplier-groups.js';
 import { PAPER_GROUP_IDS } from './paper/band.js';
@@ -295,17 +296,26 @@ export async function poSuppliers(site, { today = new Date() } = {}) {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** The most item-master matches one search sends. */
+const ITEM_MATCH_LIMIT = 500;
+
 /**
  * Rows for the "Add item" table: one per item and supplier it was bought
  * from within LAST_PAID_CAP_DAYS, with that supplier's last rate and date.
  * With `supplierLedgerId`, only that supplier's rows unless `allSuppliers`.
- * With search text, also every active ERP item that matches, on a row with
- * no supplier when no row above holds it, since an item never bought can be
- * ordered too. Rows of the chosen supplier come first, then by item name.
+ * With search text or item filters (item-search.js), also every active ERP
+ * item that matches, on a row with no supplier when no row above holds it,
+ * since an item never bought can be ordered too. Rows of the chosen supplier
+ * come first, then by item name.
+ * Kolkata buys about 4,000 item-supplier pairs a year, more than `limit`:
+ * the latest are sent, with `more` true, and searching reaches the rest.
  */
-export async function poItems(site, { q = '', supplierLedgerId = null, allSuppliers = false, limit = 1500 } = {}) {
+export async function poItems(site, {
+  q = '', filters = {}, supplierLedgerId = null, allSuppliers = false, limit = 1500,
+} = {}) {
   assertSite(site);
-  const term = String(q || '').trim();
+  const { where, params } = itemWhere(q, filters);
+  const supplierText = String(filters.supplierName || '').trim().slice(0, 100);
   const wanted = supplierLedgerId != null ? Number(supplierLedgerId) : null;
   const onlyWanted = wanted != null && !allSuppliers;
   const [bought, found] = await Promise.all([
@@ -317,32 +327,45 @@ export async function poItems(site, { q = '', supplierLedgerId = null, allSuppli
         FROM ItemTransactionDetail ITD
         JOIN ItemTransactionMain ITM ON ITM.TransactionID = ITD.TransactionID AND ITM.VoucherID = @po
         JOIN ItemMaster IM ON IM.ItemID = ITD.ItemID AND IM.CompanyID = ITD.CompanyID
+        ${where.length ? ITEM_JOINS : ''}
         WHERE ITD.CompanyID = @companyId AND ITD.PurchaseRate > 0
           AND ITM.VoucherDate >= DATEADD(DAY, -@days, GETDATE())
           AND ISNULL(ITM.IsDeletedTransaction,0) = 0
           AND ISNULL(ITD.IsDeletedTransaction,0) = 0
           AND ISNULL(ITD.IsCancelled,0) = 0
           ${onlyWanted ? 'AND ITM.LedgerID = @ledgerId' : ''}
-          ${term ? 'AND (IM.ItemName LIKE @like OR IM.ItemCode LIKE @like)' : ''}
+          ${where.map((w) => `AND ${w}`).join(' ')}
       )
       SELECT TOP (@limit) L.ItemID, L.LedgerID, LM.LedgerName, L.PurchaseRate, L.PurchaseUnit, L.VoucherDate
       FROM L
       LEFT JOIN LedgerMaster LM ON LM.LedgerID = L.LedgerID AND LM.CompanyID = @companyId
       WHERE L.rn = 1
+        ${supplierText ? 'AND LM.LedgerName LIKE @supplierText' : ''}
       ORDER BY L.VoucherDate DESC
     `, {
       po: VOUCHER.PURCHASE_ORDER,
       companyId: COMPANY_ID,
       days: { type: sql.Int, value: LAST_PAID_CAP_DAYS },
       ledgerId: { type: sql.BigInt, value: wanted },
-      like: `%${term}%`,
-      limit: { type: sql.Int, value: limit },
+      supplierText: likeText(supplierText),
+      limit: { type: sql.Int, value: limit + 1 },
+      ...params,
     }) : [],
-    term ? searchItems(site, term, { limit: 200 }) : [],
+    where.length ? query(site, `
+      SELECT TOP (@limit) IM.ItemID
+      FROM ItemMaster IM
+      ${ITEM_JOINS}
+      WHERE IM.CompanyID = @companyId AND ISNULL(IM.IsDeleted,0) = 0 AND IM.ISItemActive = 1
+        ${where.map((w) => `AND ${w}`).join(' ')}
+      ORDER BY IM.ItemName
+    `, { companyId: COMPANY_ID, limit: { type: sql.Int, value: ITEM_MATCH_LIMIT + 1 }, ...params }) : [],
   ]);
+  const more = bought.length > limit || found.length > ITEM_MATCH_LIMIT;
+  bought.length = Math.min(bought.length, limit);
+  found.length = Math.min(found.length, ITEM_MATCH_LIMIT);
 
   const ids = [...new Set([...bought.map((r) => Number(r.ItemID)), ...found.map((r) => Number(r.ItemID))])];
-  if (!ids.length) return [];
+  if (!ids.length) return { items: [], more: false };
   const [items, hsn] = await Promise.all([getItems(site, ids), hsnForItems(site, ids)]);
   const itemRow = (id) => items.get(id) || items.get(String(id));
 
@@ -369,11 +392,12 @@ export async function poItems(site, { q = '', supplierLedgerId = null, allSuppli
     withRow.add(id);
     out.push({ ...addItemRow(row, hsn), bought: false, supplierLedgerId: null, supplierName: null, lastPaidRate: null, lastPaidDate: null });
   }
-  return out.sort((a, b) =>
+  out.sort((a, b) =>
     (Number(b.supplierLedgerId === wanted && wanted != null) - Number(a.supplierLedgerId === wanted && wanted != null))
     || (Number(b.bought) - Number(a.bought))
     || a.itemName.localeCompare(b.itemName)
     || String(a.supplierName || '').localeCompare(String(b.supplierName || '')));
+  return { items: out, more };
 }
 
 /** An item for the "Add item" table: what a PO line needs plus its spec columns. */

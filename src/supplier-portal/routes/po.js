@@ -10,6 +10,7 @@
  *   GET  /po/suppliers                 suppliers with a PO since last April, as ERP ledgers
  *   GET  /po/items?q=&supplierLedgerId=&allSuppliers=1  a row per item and supplier bought from in the
  *                                      past year (only that supplier's unless allSuppliers), and any ERP item matching q
+ *                                      and the column filters (itemName=, quality=, gsm=, sizeW=...); more: true when cut
  *   GET  /po/item-form                 every item group's fields, for a new item
  *   POST /po/items                     { groupId, values: { Field: value }, dryRun? }: a new item in ItemMaster
  *   GET  /po/items/:itemId/context?clientId=   last paid rates and buffer stock for a line
@@ -43,6 +44,7 @@ import {
 import { reqLinesHeldByTool } from '../services/po-save.js';
 import { pendingIndents, createPreq } from '../services/preq.js';
 import { itemForm, createItem } from '../services/item-create.js';
+import { ITEM_FILTERS } from '../services/item-search.js';
 import { poClients, searchJobs } from '../services/po-jobs.js';
 import {
   actorOf, createOrder, getOrder, approvalQueue, approveOrder, retrySave, cancelOrder,
@@ -93,7 +95,11 @@ router.get('/items', async (req, res, next) => {
   try {
     const supplierLedgerId = req.query.supplierLedgerId ? Number(req.query.supplierLedgerId) : null;
     const allSuppliers = req.query.allSuppliers === '1' || req.query.allSuppliers === 'true';
-    res.json({ items: await poItems(req.sp.site, { q: req.query.q || '', supplierLedgerId, allSuppliers }) });
+    const filters = {};
+    for (const key of [...ITEM_FILTERS, 'supplierName']) {
+      if (typeof req.query[key] === 'string') filters[key] = req.query[key];
+    }
+    res.json(await poItems(req.sp.site, { q: String(req.query.q || ''), filters, supplierLedgerId, allSuppliers }));
   } catch (err) { next(err); }
 });
 
