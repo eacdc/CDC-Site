@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import XLSX from 'xlsx';
 import { formatAssetId, mergeSubAssemblies, diffMachine } from './services/machines.js';
+import { billPlants } from './config.js';
 import { normaliseMobile, isValidMobile, isValidPin, visiblePlants } from './auth.js';
 import { planImport, rowToBody, normaliseDate, parseSheet, departmentForErp, erpToRow, COLUMNS } from './services/sheet.js';
 import { classifyErpMachine } from './services/erp.js';
@@ -1069,4 +1070,10 @@ test('downtime: stops counted apart from breakdowns, and no hour twice', () => {
 	assert.match(data[1], /^TK-PAN-0001,.*,Breakdown$/);
 	assert.ok(data.some((l) => /^TK-PAN-0004,.*,Still stopped,2:00,.*,Stopped for repair$/.test(l)));
 	assert.ok(!data.some((l) => l.startsWith('TK-PAN-0005')));
+});
+
+test('a bill reaches the POs and machines of plants sharing a PO series', () => {
+	assert.deepEqual(billPlants('PAN'), ['PAN', 'TAN']);
+	assert.deepEqual(billPlants('TAN'), ['TAN', 'PAN']);
+	assert.deepEqual(billPlants('AHM'), ['AHM']);
 });
