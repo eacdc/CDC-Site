@@ -20,6 +20,8 @@ import { qbool } from './orders.js';
 import { parse, z, isoDate } from '../validate.js';
 import { jobCodesOf } from '../erp.js';
 import { syncOrder } from '../fms.js';
+import { changesOf, editUntil, EDIT_DAYS, firstPassed, inEditWeek, keepReasons } from '../bills/edit.js';
+import { istStamp } from '../po.js';
 import { kick, setWorker, queuePositions } from '../bills/queue.js';
 
 const router = Router();
@@ -39,6 +41,15 @@ function notWhileReading(inv) {
 	if (WAITING.includes(inv.read_state)) throw new ApiError(409, 'This bill is still being read. Try again once it is read.');
 }
 
+/** A bill that is not passed yet, or one that passed in the last 7 days. */
+function mustBeEditable(inv, doing) {
+	if (OPEN.includes(inv.status) || inEditWeek(inv)) return;
+	const until = PASSED.includes(inv.status) ? editUntil(inv) : null;
+	throw new ApiError(409, until
+		? `This bill cannot be ${doing} any more. A passed bill can be edited for ${EDIT_DAYS} days, and for this one that ended on ${istStamp(until)}.`
+		: `A ${words(inv.status)} bill cannot be ${doing}`);
+}
+
 async function invoiceFor(id) {
 	const inv = await db().collection('invoices').findOne({ _id: oid(id, 'Bill not found') });
 	if (!inv || inv.legacy) throw new ApiError(404, 'Bill not found');
@@ -50,6 +61,11 @@ async function candidates(vendorId) {
 	return db().collection('orders')
 		.find({ vendor_id: vendorId, billing_status: 'unbilled', cancelled: { $ne: true } }, { projection: ORDER_FIELDS })
 		.sort({ order_date: 1, tool_no: 1 }).toArray();
+}
+
+/** The orders this passed bill has billed. */
+async function ordersOn(inv) {
+	return db().collection('orders').find({ invoice_id: inv._id, billing_status: 'billed' }).sort({ order_date: 1, tool_no: 1 }).toArray();
 }
 
 /** This vendor's other bills that still count (not the rejected ones). */
@@ -127,15 +143,20 @@ export async function invoiceView(inv) {
 	}
 	const orders = {};
 	if (ids.size) for (const o of await d0.collection('orders').find({ _id: { $in: [...ids.values()] } }, { projection: ORDER_FIELDS }).toArray()) orders[String(o._id)] = o;
-	const cands = OPEN.includes(inv.status) && inv.vendor_id ? await candidates(inv.vendor_id) : [];
+	const editWeek = inEditWeek(inv);
+	const open = OPEN.includes(inv.status) || editWeek;
+	// while a passed bill can be edited, its own orders are offered with the open ones
+	const cands = open && inv.vendor_id ? [...(editWeek ? await ordersOn(inv) : []), ...await candidates(inv.vendor_id)] : [];
 	for (const o of cands) if (!orders[String(o._id)]) orders[String(o._id)] = o;
 	d.orders = Object.fromEntries(Object.entries(orders).map(([k, o]) => [k, orderBrief(o)]));
 	d.candidate_ids = cands.map((o) => String(o._id));
-	const readable = OPEN.includes(inv.status) && inv.vendor_id && !WAITING.includes(inv.read_state);
+	const readable = open && inv.vendor_id && !WAITING.includes(inv.read_state);
 	d.same_bills = readable ? sameBills(inv, await otherBills(inv)).map((x) => ({
 		id: x.legacy ? null : String(x._id), invoice_no: x.invoice_no, invoice_date: x.invoice_date ?? null, status: x.status ?? null,
 	})) : [];
 	d.billed_orders = readable ? await billedOrdersOf(inv) : {};
+	d.edit_week = editWeek;
+	d.edit_until = PASSED.includes(inv.status) ? jsonable(editUntil(inv)) : null;
 	const people = { uploaded_by: inv.uploaded_by, approved_by: inv.approved_by, rejected_by: inv.rejected_by, confirmed_by: inv.extraction?.confirmed_by };
 	for (const [key, uid] of Object.entries(people)) {
 		if (!uid) continue;
@@ -282,10 +303,12 @@ const InvoiceIn = z.object({
 	igst: z.number().default(0),
 	round_off: z.number().default(0),
 	total: num,
+	revision: z.number().int().nullish(), // the edit the screen was showing, so that an edit made meanwhile is not lost
 });
 
 function fieldsFrom(body) {
-	const fields = normalise({ ...body });
+	const { revision: _seen, ...typed } = body;
+	const fields = normalise(typed);
 	fields.lines.forEach((ln, i) => {
 		const src = body.lines[i];
 		ln.order_id = src.order_id || null;
@@ -322,16 +345,46 @@ async function evaluate(inv) {
 	return checks;
 }
 
+const UNBILLED = { billing_status: 'unbilled', invoice_id: null, invoice_line_value: null, invoice_no: null, billed_date: null, has_exception: false };
+const BILLING = [...Object.keys(UNBILLED), 'received', 'received_date'];
+
+/** What a billed order was before its bill passed: its billing fields and received mark. */
+async function beforeBill(o) {
+	const was = o.before_bill;
+	if (was) {
+		// it was on another bill before (passed twice, with a reason): back to that one if it still stands
+		const other = was.invoice_id ? await db().collection('invoices').findOne({ _id: was.invoice_id, status: { $in: PASSED } }, { projection: { _id: 1 } }) : null;
+		return was.invoice_id && !other ? { ...was, ...UNBILLED } : was;
+	}
+	// billed before this was kept: received by hand if the date is not the bill's, or if the log says so
+	const byHand = o.received && (o.received_date !== (o.billed_date ?? null) || (await db().collection('audit_log')
+		.find({ entity: 'order', entity_id: String(o._id), action: { $in: ['received', 'not_received'] } }).sort({ time: -1 }).limit(1).toArray())[0]?.action === 'received');
+	return { ...UNBILLED, received: !!byHand, received_date: byHand ? o.received_date ?? null : null };
+}
+
+/** Orders that are no longer on a passed bill go back to what they were before it passed. */
+async function releaseOrders(inv, orders, user) {
+	for (const o of orders) {
+		const upd = { ...await beforeBill(o), before_bill: null };
+		await db().collection('orders').updateOne({ _id: o._id, invoice_id: inv._id }, { $set: upd });
+		await audit(user, 'order', o._id, 'unbilled', { billing_status: o.billing_status ?? null, invoice_no: inv.invoice_no ?? null }, upd);
+		await syncOrder(o);
+	}
+}
+
 /** A passed bill: each mapped order becomes billed with the invoice's value and counts as received. */
 async function applyToOrders(inv, user, remarks) {
 	for (const ln of inv.lines) {
 		if (!ln.order_id) continue;
 		const o = await db().collection('orders').findOne({ _id: idOf(ln.order_id) });
 		if (!o) continue;
+		const again = o.billing_status === 'billed' && String(o.invoice_id || '') === String(inv._id);
+		const was = again ? await beforeBill(o) : Object.fromEntries(BILLING.map((k) => [k, o[k] ?? UNBILLED[k] ?? null]));
 		const upd = {
+			before_bill: was,
 			billing_status: 'billed', invoice_id: inv._id, invoice_line_value: ln.line_total ?? null, invoice_no: inv.invoice_no ?? null,
 			billed_date: inv.invoice_date ?? null, received: true, has_exception: remarks,
-			received_date: o.received ? o.received_date ?? null : inv.invoice_date ?? null,
+			received_date: was.received ? was.received_date : inv.invoice_date ?? null,
 		};
 		await db().collection('orders').updateOne({ _id: o._id }, { $set: upd });
 		await audit(user, 'order', o._id, 'billed', { billing_status: o.billing_status ?? null }, upd);
@@ -339,25 +392,73 @@ async function applyToOrders(inv, user, remarks) {
 	}
 }
 
+/** Passed when nothing failed, passed with remarks when every failed check has its reason, else held. */
+function statusOf(checks) {
+	const failed = checks.filter((c) => !c.passed);
+	if (!failed.length) return 'passed';
+	return failed.every((c) => c.reason && !c.blocking) ? 'passed_with_remarks' : 'held';
+}
+
+/**
+ * Save an edit of a passed bill: the checks run again and it passes again or is
+ * held, and its orders and packet follow. -> the bill as stored after.
+ */
+async function editPassed(inv, fields, seen, user) {
+	const invoices = db().collection('invoices');
+	const revision = inv.revision || 0;
+	if (seen !== null && seen !== undefined && seen !== revision) throw new ApiError(409, 'Somebody else edited this bill meanwhile. Open it again to see their changes.');
+	const next = { ...inv, ...fields };
+	const ids = [...inv.lines, ...next.lines].map((ln) => idOf(ln.order_id || '')).filter(Boolean);
+	const codes = Object.fromEntries((await db().collection('orders').find({ _id: { $in: ids } }, { projection: { order_code: 1 } }).toArray()).map((o) => [String(o._id), o.order_code]));
+	const changes = changesOf(inv, next, codes);
+	if (!changes.length) throw new ApiError(422, 'Nothing was changed on this bill');
+	const checks = await evaluate(next);
+	keepReasons(inv, next, checks);
+	const status = statusOf(checks);
+	const now = utcnow();
+	const set = {
+		...fields, lines: next.lines, checks, status, checked_at: now, revision: revision + 1, revised_at: now, first_passed_at: firstPassed(inv), packet_file: null,
+		'extraction.confirmed_by': user._id, 'extraction.confirmed_at': now,
+		...(status === 'held' ? { approved_by: null, approved_at: null } : { approved_by: user._id, approved_at: now }),
+	};
+	const edit = { revision: revision + 1, at: now, by: user._id, by_name: user.name ?? null, changes, status };
+	// only if it is still the bill that was read above
+	const r = await invoices.updateOne({ _id: inv._id, status: inv.status, approved_at: inv.approved_at }, { $set: set, $push: { edits: edit } });
+	if (!r.matchedCount) throw new ApiError(409, 'Somebody else changed this bill just now. Open it again.');
+	let after = await invoices.findOne({ _id: inv._id });
+	const kept = new Set(status === 'held' ? [] : after.lines.filter((ln) => ln.order_id).map((ln) => String(ln.order_id)));
+	await releaseOrders(inv, (await ordersOn(inv)).filter((o) => !kept.has(String(o._id))), user);
+	if (status !== 'held') {
+		await applyToOrders(after, user, status === 'passed_with_remarks');
+		after = await storePacket(after, user);
+	}
+	await audit(user, 'invoice', inv._id, 'edit_passed', { status: inv.status, total: inv.total ?? null, invoice_no: inv.invoice_no ?? null, lines: inv.lines },
+		{ status, total: after.total ?? null, invoice_no: after.invoice_no ?? null, lines: after.lines, changes });
+	return after;
+}
+
 router.post('/invoices/:id/confirm', coordinator, h(async (req, res) => {
 	// The coordinator confirms the bill and its mapping; the checks run and the bill passes or is held.
 	const inv = await invoiceFor(req.params.id);
-	if (!OPEN.includes(inv.status)) throw new ApiError(409, `A ${words(inv.status)} bill cannot be confirmed again`);
+	mustBeEditable(inv, 'changed');
 	notWhileReading(inv);
 	const body = parse(InvoiceIn, req.body);
 	const fields = fieldsFrom(body);
+	if (PASSED.includes(inv.status)) return res.json(await invoiceView(await editPassed(inv, fields, body.revision, req.user)));
 	if (body.vendor_id && inv.status === 'draft') fields.vendor_id = oid(body.vendor_id, 'Vendor not found');
+	const before = { ...inv };
 	Object.assign(inv, fields);
 	const checks = await evaluate(inv);
+	if (inv.first_passed_at) keepReasons(before, inv, checks);
 	const failed = checks.filter((c) => !c.passed);
-	const status = failed.length ? 'held' : 'passed';
+	const status = statusOf(checks);
 	const now = utcnow();
 	const upd = { ...fields, lines: inv.lines, checks, status, 'extraction.confirmed_by': req.user._id, 'extraction.confirmed_at': now, checked_at: now };
-	if (status === 'passed') Object.assign(upd, { approved_by: req.user._id, approved_at: now });
+	if (status !== 'held') Object.assign(upd, { approved_by: req.user._id, approved_at: now, first_passed_at: inv.first_passed_at || now });
 	await db().collection('invoices').updateOne({ _id: inv._id }, { $set: upd });
 	let after = await db().collection('invoices').findOne({ _id: inv._id });
-	if (status === 'passed') {
-		await applyToOrders(after, req.user, false);
+	if (status !== 'held') {
+		await applyToOrders(after, req.user, status === 'passed_with_remarks');
 		after = await storePacket(after, req.user);
 	}
 	await audit(req.user, 'invoice', inv._id, 'confirm', null, { status, failed: failed.map((c) => c.key), total: after.total ?? null });
@@ -383,7 +484,7 @@ router.post('/invoices/:id/reasons', coordinator, h(async (req, res) => {
 	}
 	const open = checks.filter((c) => !c.passed && !c.reason);
 	const upd = { checks };
-	if (!open.length) Object.assign(upd, { status: 'passed_with_remarks', approved_by: req.user._id, approved_at: now });
+	if (!open.length) Object.assign(upd, { status: 'passed_with_remarks', approved_by: req.user._id, approved_at: now, first_passed_at: inv.first_passed_at || now });
 	await db().collection('invoices').updateOne({ _id: inv._id }, { $set: upd });
 	let after = await db().collection('invoices').findOne({ _id: inv._id });
 	await audit(req.user, 'invoice', inv._id, 'reasons', null, { reasons: Object.fromEntries(Object.entries(body.reasons).filter(([, v]) => v)), status: after.status });
@@ -395,12 +496,15 @@ router.post('/invoices/:id/reasons', coordinator, h(async (req, res) => {
 }));
 
 router.post('/invoices/:id/reject', coordinator, h(async (req, res) => {
-	// Return the bill to the vendor. Its orders stay open for a corrected bill.
+	// Return the bill to the vendor. Its orders stay open for a corrected bill, also
+	// when it had passed (in the last 7 days): they become unbilled again.
 	const body = parse(z.object({ reason: z.string().trim().min(3) }), req.body);
 	const inv = await invoiceFor(req.params.id);
-	if (!OPEN.includes(inv.status)) throw new ApiError(409, `A ${words(inv.status)} bill cannot be rejected`);
+	mustBeEditable(inv, 'rejected');
 	const upd = { status: 'rejected', rejected_reason: body.reason, rejected_by: req.user._id, rejected_at: utcnow() };
-	await db().collection('invoices').updateOne({ _id: inv._id }, { $set: upd });
+	const r = await db().collection('invoices').updateOne({ _id: inv._id, status: inv.status }, { $set: upd });
+	if (!r.matchedCount) throw new ApiError(409, 'Somebody else changed this bill just now. Open it again.');
+	if (PASSED.includes(inv.status)) await releaseOrders(inv, await ordersOn(inv), req.user);
 	await audit(req.user, 'invoice', inv._id, 'reject', { status: inv.status }, upd);
 	res.json(await invoiceView(await db().collection('invoices').findOne({ _id: inv._id })));
 }));

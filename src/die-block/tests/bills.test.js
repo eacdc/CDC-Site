@@ -222,7 +222,7 @@ describe('bills through the API', () => {
 		assert.equal(v.approved_by_name, 'Admin');
 		const got = (await c.get(`/orders/${o2.id}`)).body;
 		assert.deepEqual([got.status, got.invoice_line_value, got.received_date, got.has_exception, got.invoice.invoice_no], ['billed', 2593.78, '2026-11-28', true, 'A-101/26-27']);
-		assert.equal((await c.post(`/invoices/${v.id}/confirm`, bodyFrom(v))).status, 409); // done
+		assert.equal((await c.post(`/invoices/${v.id}/confirm`, bodyFrom(v))).status, 422); // done, and nothing was changed
 	});
 
 	test('a plate bill split per order by size and job, which passes; the same bill again is a duplicate', async () => {

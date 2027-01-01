@@ -53,9 +53,10 @@ export async function approvalSheet(inv, vendorName, orders, people, company) {
 		[b('Total'), big(inMoney(inv.total)), b('Status'), big(status), b('Approved'), `${people.approved_by || ''} ${when(inv.approved_at)}`],
 		[b('Extraction confirmed'), `${people.confirmed_by || ''} ${when(inv.extraction?.confirmed_at)}`, b('Uploaded'), `${people.uploaded_by || ''} ${when(inv.uploaded_at)}`,
 			b('Read by'), inv.extraction?.model || 'typed by hand'],
+		...(inv.revision ? [[b('Revised'), big(`REVISION ${inv.revision}`), b('On'), when(inv.revised_at), b('Note'), 'Replaces the packet made before this date']] : []),
 	], {
 		widths: [32, 62, 22, 62, 22, 73].map((w) => w * MM),
-		bg: (i, j) => (i === 1 && j === 3 ? (inv.status === 'passed_with_remarks' ? YELLOW : hex('#D8F5D0')) : null),
+		bg: (i, j) => (i === 3 ? YELLOW : i === 1 && j === 3 ? (inv.status === 'passed_with_remarks' ? YELLOW : hex('#D8F5D0')) : null),
 	});
 
 	L.para('Lines', 'h2');
@@ -142,7 +143,7 @@ export async function mergePacket(sheet, scan, pos) {
 export const PASSED = ['passed', 'passed_with_remarks'];
 
 export function packetName(vendorName, inv) {
-	return `Approval ${vendorName} ${String(inv.invoice_no || '').replace(/\//g, '-')}.pdf`;
+	return `Approval ${vendorName} ${String(inv.invoice_no || '').replace(/\//g, '-')}${inv.revision ? ` Revised ${inv.revision}` : ''}.pdf`;
 }
 
 /** Build the packet for a passed bill and keep it on the invoice. -> the invoice as stored after. */
