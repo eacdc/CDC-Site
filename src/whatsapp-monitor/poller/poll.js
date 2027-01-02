@@ -277,6 +277,8 @@ async function runPollCycle() {
     host: WHO,
     groupsPolled: 0,
     groupsSkipped: 0,
+    // Where the cycle's time went, so a slow cycle says which step was slow.
+    phaseMs: {},
     messagesIngested: 0,
     concernsRaised: 0,
     voiceTranscribed: 0,
@@ -329,13 +331,20 @@ async function runPollCycle() {
   // resolution check sits between them for the same reason: a thread that says
   // the machine is running again should not produce an escalation DM seconds
   // later.
-  run.concernsAcknowledged = await runAckPoll();
+  let mark = Date.now();
+  const lap = (name) => { run.phaseMs[name] = Date.now() - mark; mark = Date.now(); };
+  run.phaseMs.groups = mark - run.startedAt.getTime();
+  run.concernsAcknowledged = await runAckPoll(active);
+  lap('ack');
   run.concernsPossiblyResolved = await runResolutionChecks();
+  lap('resolution');
   // First alerts go after the resolution check, so a thread that has just said
   // "running" suppresses its own alert in this same cycle, and before
   // escalations, so nothing is escalated in the cycle it was first alerted.
   run.concernsAlerted = await runFirstAlerts();
+  lap('firstAlerts');
   run.concernsEscalated = await runEscalations();
+  lap('escalations');
 
   run.finishedAt = new Date();
   await runs().insertOne(run);
