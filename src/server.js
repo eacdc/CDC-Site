@@ -30,6 +30,7 @@ import purchaseBillsRoutes from './routes-purchase-bills.js';
 import cdcBillsAuthRoutes from './routes-cdc-bills-auth.js';
 import supplierPortalRoutes from './supplier-portal/routes/index.js';
 import issueToolRoutes from './issue-tool/routes.js';
+import plateIssueRoutes from './plate-issue/routes.js';
 import maintenanceRoutes from './maintenance/routes.js';
 import { closeMaintenance } from './maintenance/db.js';
 import { startMaintenanceJobs } from './maintenance/jobs.js';
@@ -192,6 +193,11 @@ app.use('/api/whatsapp-monitor', whatsappMonitorRoutes);
 // the production entry tool. Every post is a dry run until
 // ISSUE_TOOL_ALLOW_WRITES=true.
 app.use('/api/issue-tool', issueToolRoutes);
+
+// CDC Plate Issue Tool — plates issued against a job card, with a reason for
+// extras. PLATE_ISSUE_ALLOW_WRITES=true switches it on and takes plates out of
+// the Stock Issue Tool in the same moment; until then it only dry-runs.
+app.use('/api/plate-issue', plateIssueRoutes);
 
 // CDC Maintenance Module — machine register and tickets.
 // Own Mongo database (MAINT_DB_NAME), own mobile + PIN users. /m/:assetId is

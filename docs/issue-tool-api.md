@@ -83,6 +83,7 @@ Some codes add fields (`details`, `warnings`).
 | 409 | `WARNINGS_NOT_ACKNOWLEDGED` | The issue has warnings; see section 5.8. Body has `warnings`. |
 | 409 | `VOUCHER_NUMBER_CONFLICT` | The ERP took the same voucher number three times running. Nothing was saved. Save again with the same `requestId`. |
 | 409 | `ALREADY_DELETED` / `ISSUE_CONSUMED` | Delete refused. |
+| 409 | `PLATES_NOT_ALLOWED` | A line is a printing plate. Plates are issued from the Plate Issue Tool (`/api/plate-issue`) once `PLATE_ISSUE_ALLOW_WRITES=true`; `GET /items` stops listing them too. Nothing was saved. |
 | 409 | `OVER_BATCH_STOCK` | A batch would give more than it holds (several lines on one batch are summed, against stock recomputed at save time). Never allowed: issue at most the batch stock and take the rest from another batch. Nothing was saved. |
 | 409 | `PICKLIST_LINE_CLOSED` | Picklist line is already closed (`IsCompleted`): posting against it, or closing it again. |
 | 409 | `PICKLIST_LINE_DELETED` / `PICKLIST_LINE_CANCELLED` | Close refused: the picklist was deleted or the line cancelled. |

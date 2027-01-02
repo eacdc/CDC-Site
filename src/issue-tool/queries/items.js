@@ -7,6 +7,7 @@ import { ITEM_COLUMNS, mapItem, qty, str, unitKey } from './shared.js';
 import { contentRequirements } from './job-contents.js';
 import { toIsoDate } from '../dates.js';
 import { ApiError } from '../errors.js';
+import { PLATE_SUB_GROUP_ID, plateWritesEnabled } from '../../plate-issue/config.js';
 
 const MAX_ITEMS = 200;
 /** Most items the in-stock list returns. */
@@ -51,6 +52,11 @@ export async function searchItems({ site, companyId, search, jobContentId, inSto
 			)`;
 		});
 		if (inStock) conditions.push('ISNULL(IM.PhysicalStock, 0) > 0');
+		// Plates are issued from the Plate Issue Tool once it is switched on.
+		if (plateWritesEnabled()) {
+			conditions.push('ISNULL(IM.ItemSubGroupID, 0) <> @plateSubGroup');
+			params.plateSubGroup = [sql.BigInt, PLATE_SUB_GROUP_ID];
+		}
 		const rows = await query(site, `
 			SELECT TOP (${limit + 1}) ${ITEM_COLUMNS}
 			FROM dbo.ItemMaster IM
